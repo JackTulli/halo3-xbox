@@ -760,7 +760,7 @@ static int check_setup_ready(char *reason, size_t reason_cap) {
     join_path(pe, PATH_CAP, g_cfg.data_dir, "default.pe");
     join_path(xex, PATH_CAP, g_cfg.disc_path, "default.xex");
     if (!valid_pe(pe) || file_is_newer(xex, pe) ||
-        strcmp(external_disc_path(g_cfg.disc_path), g_cfg.saved_disc_path) != 0) {
+        strcmp(external_disc_path(g_cfg.disc_path), external_disc_path(g_cfg.saved_disc_path)) != 0) {
         if (reason) snprintf(reason, reason_cap, "Updating retail executable data...");
         return 0;
     }
@@ -2848,7 +2848,7 @@ static void print_help(void) {
         "  --guests 0..3           Sign in 0-3 local guest players\n"
         "  --coop-4p               Allow up to 4 local players in Campaign co-op\n"
 #endif
-        "  --gamertag NAME         Set local profile / SlopBoxLive gamertag\n"
+        "  --gamertag NAME         Set local profile / SlopBox Live gamertag\n"
 #ifndef HALO3_RELEASE_BUILD
         "  --guide MODE            Guide UI mode (interactive or auto)\n"
         "  --guide-render MODE     Guide renderer (ingame or window)\n"
@@ -2864,7 +2864,7 @@ static void print_help(void) {
         "  --lan-slots N           Local console slots for multi-instance LAN\n"
         "  --lan-peer IP[:PORT]    Additional broadcast peer(s) for System Link\n"
 #endif
-        "  --live URL              Connect to a SlopBoxLive server URL\n"
+        "  --live URL              Connect to a SlopBox Live server URL\n"
 #ifndef HALO3_RELEASE_BUILD
         "  --live-account PATH     Path to persist Xbox Live account token JSON\n"
         "  --map NAME              Quick-boot directly into a map (e.g. 010_jungle)\n"
@@ -3184,18 +3184,30 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    // Preflight 2: XWayland check on pure Wayland sessions
-    if (!g_cfg.headless && (!getenv("DISPLAY") || !getenv("DISPLAY")[0]) &&
-        getenv("WAYLAND_DISPLAY") && getenv("WAYLAND_DISPLAY")[0]) {
-        show_fatal_error("Halo 3 - XWayland Required",
-                         "WAYLAND_DISPLAY is set, but DISPLAY is not set.\n"
-                         "Halo 3 currently opens an X11 window (via XWayland on Wayland desktops).");
+    // Preflight 2: Display server check when non-headless
+    const char *wl_env = getenv("WAYLAND_DISPLAY");
+    const char *x11_env = getenv("DISPLAY");
+    const char *ws_env = getenv("HALO3_WINDOW_SYSTEM");
+    if (!ws_env || !ws_env[0]) ws_env = getenv("HALO3_WINDOW_BACKEND");
+    int force_x11 = ws_env && (strcmp(ws_env, "x11") == 0 || strcmp(ws_env, "xlib") == 0 ||
+                               strcmp(ws_env, "X11") == 0 || strcmp(ws_env, "XLIB") == 0);
+    int force_wayland = ws_env && (strcmp(ws_env, "wayland") == 0 || strcmp(ws_env, "WAYLAND") == 0);
+    int has_wayland = !force_x11 && wl_env && wl_env[0] != 0;
+    int has_x11 = x11_env && x11_env[0] != 0;
+    if (!g_cfg.headless && force_x11 && !has_x11) {
+        show_fatal_error("Halo 3 - X11 Display Required",
+                         "X11 window system requested, but DISPLAY is not set.");
+        return 1;
+    }
+    if (!g_cfg.headless && force_wayland && (!wl_env || !wl_env[0])) {
+        show_fatal_error("Halo 3 - Wayland Display Required",
+                         "Wayland window system requested, but WAYLAND_DISPLAY is not set.");
         return 1;
     }
 
     int ready = check_setup_ready(NULL, 0);
 
-    int can_gui = (!g_cfg.headless && getenv("DISPLAY") && getenv("DISPLAY")[0] != 0);
+    int can_gui = (!g_cfg.headless && has_x11);
 
     if (!can_gui) {
         if (!ready || g_cfg.odst_dlc_src[0]) {
@@ -3206,7 +3218,7 @@ int main(int argc, char **argv) {
     }
 
     int show_launcher = !ready || g_cfg.force_setup || g_cfg.odst_dlc_src[0] ||
-                        !g_cfg.skip_launcher || x11_shift_held();
+                        !g_cfg.skip_launcher || (!has_wayland && x11_shift_held());
 
     if (show_launcher) {
         int auto_start = 0;

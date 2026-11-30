@@ -276,13 +276,13 @@ void c_gui_screen_pregame_selection::shift_subitem_menu()
     if (focus_list != 0 && item_list != 0 && first_group != 0 && second_group != 0) {
         long item_count = item_list->get_item_count(true);
         long indexed_count = item_list->get_item_count(false);
-        long steps = focus_list->m_focused_item_index - (indexed_count - 1) / 2 - focus_list->m_scroll_position;
-        long first = steps < 0 ? 0 : steps;
+        if (item_count == 0)
+            return;
+        long category_row = focus_list->m_focused_item_index - focus_list->m_scroll_position;
         long max_steps = item_count - indexed_count;
-        if (first > max_steps) steps = max_steps; else if (steps < 0) steps = 0;
-#if !defined(_XBOX) || defined(__clang__)
-        if (m_selection_type == _gui_selected_item_map && item_count >= 2) {
-            // Measure the slot pitch in display coordinates. Bitmap and text extents can overhang a slot.
+        long steps = PIN(category_row - (indexed_count - 1) / 2, 0L, max_steps);
+        if ((m_selection_type == _gui_selected_item_map || m_selection_type == _gui_selected_item_game_variant) && item_count >= 2) {
+            // Slot origins are already in render coordinates. Child icon and text bounds can overhang them.
             c_gui_widget *first_item = gui_widget_find_child_by_name(item_list, _gui_list_item_widget);
             c_gui_widget *next_item = gui_widget_get_next_sibling_of_type(first_item, _gui_list_item_widget);
             real_rectangle2d first_bounds;
@@ -294,7 +294,6 @@ void c_gui_screen_pregame_selection::shift_subitem_menu()
             offset_widget_recursive(second_group, 0.0f, row_spacing * (steps + indexed_count));
             return;
         }
-#endif
         long step_size;
         {
             /* bounds is a short-lived temporary used only to derive the item height */

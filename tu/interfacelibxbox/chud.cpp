@@ -183,6 +183,7 @@ struct s_chud_widget_collection;
 #include "simulation/simulation_world.h"
 #include "interface/chud/chud_navpoints.h"
 #include "render/views/player_view_types.h"
+#include "../../port/sdk/runtime/port_config.h"
 #include "interface/chud/chud_sampler_filter_mode.h"
 #include "multithreading/thread_tls.h"
 #include "interface/chud/chud_external_input_types.h"
@@ -1977,7 +1978,7 @@ struct c_chud_messaging_manager;
         update_state_messages(user_index);
     }
 
-    
+
 
 static __forceinline void chud_directional_damage_reset(c_chud_directional_damage *damage)
 {
@@ -4600,7 +4601,8 @@ extern "C" unsigned char chud_initialize_draw_state(long user_index, float globa
 
     s_chud_persistent_display_state *persistent_user_data =
         &c_chud_manager::x_persistent_user_data[user_index].m_display_state;
-    const render_camera *rasterizer_camera = c_player_view::get_current()->get_rasterizer_camera();
+    const c_player_view *view = c_player_view::get_current();
+    const render_camera *rasterizer_camera = view->get_rasterizer_camera();
 
     g_chud_draw_globals.user_index = user_index;
     g_chud_draw_globals.skin_index = chud_get_user_skin_index(user_index);
@@ -4632,7 +4634,7 @@ extern "C" unsigned char chud_initialize_draw_state(long user_index, float globa
             (real)rasterizer_camera->fullscreen_title_safe_pixel_bounds.x1 / (real)rasterizer_camera->fullscreen_pixel_bounds.x1),
         g_chud_draw_globals.display_bounds.y1 *(
             (real)rasterizer_camera->fullscreen_title_safe_pixel_bounds.y0 / (real)rasterizer_camera->fullscreen_pixel_bounds.y1),
-        g_chud_draw_globals.display_bounds.y1 * ((real)rasterizer_camera->fullscreen_title_safe_pixel_bounds.y1 / 
+        g_chud_draw_globals.display_bounds.y1 * ((real)rasterizer_camera->fullscreen_title_safe_pixel_bounds.y1 /
             (real)rasterizer_camera->fullscreen_pixel_bounds.y1));
     set_real_rectangle2d(&g_chud_draw_globals.display_window_bounds,
         g_chud_draw_globals.display_bounds.x1 *((real)(rasterizer_camera->window_pixel_bounds.x0 + rasterizer_camera->window_offset.x) /
@@ -4668,7 +4670,11 @@ extern "C" unsigned char chud_initialize_draw_state(long user_index, float globa
     g_chud_draw_globals.height = (real)g_chud_draw_globals.curvature_info->virtual_height;
     g_chud_draw_globals.global_hud_alpha = global_hud_alpha;
 
-    if (g_chud_draw_globals.curvature_info->safe_bounds_scale.i != 0.0f && g_chud_draw_globals.curvature_info->safe_bounds_scale.j != 0.0f)
+    // Split-screen camera bounds already include the per-view HUD margin. Only the retail layout
+    // clips them again against the HUD tag's fullscreen TV safe area.
+    if (g_chud_draw_globals.curvature_info->safe_bounds_scale.i != 0.0f &&
+        g_chud_draw_globals.curvature_info->safe_bounds_scale.j != 0.0f &&
+        (view->window_count <= 1 || !port_config_splitscreen_symmetric_hud()))
     {
         real margin_x = (1.0f - g_chud_draw_globals.curvature_info->safe_bounds_scale.i) * 0.5f;
         real margin_y = (1.0f - g_chud_draw_globals.curvature_info->safe_bounds_scale.j) * 0.5f;

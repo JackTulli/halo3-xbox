@@ -667,21 +667,13 @@ static __forceinline bool c_player_profile_gamer_has_achievement_by_name(e_contr
     return false;
 }
 
-#if !defined(_XBOX) || defined(__clang__)
-extern "C" long port_achievements_earned_gamerscore(long user_index);
-#endif
-
 // 0x47e070
 bool c_player_profile_interface::get_hidden_unlockable_unlocked(long unlockable) const
 {
     bool unlocked;
     switch (unlockable) {
     case _player_profile_string_community:
-        unlocked = c_player_profile_ui_controller_test_flag(controller_index, 3) || c_player_profile_unlock_all_hidden_unlockables()
-#if !defined(_XBOX) || defined(__clang__)
-            || port_achievements_earned_gamerscore(controller_index) >= 1750
-#endif
-            ;
+        unlocked = c_player_profile_ui_controller_test_flag(controller_index, 3) || c_player_profile_unlock_all_hidden_unlockables();
         break;
     case _player_profile_string_community2:
         unlocked = c_player_profile_ui_controller_test_flag(controller_index, 4) || c_player_profile_unlock_all_hidden_unlockables();

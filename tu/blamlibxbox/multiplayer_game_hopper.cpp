@@ -11,6 +11,9 @@
 #include "shell/shell.h"
 #include "game/map_variant.h"
 #include "cseries/crt_xdk.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "cseries/byte_swapping.h"
+#endif
 #include <string.h>
 #include <math.h>
 #include <stdlib.h>
@@ -749,6 +752,13 @@ const utf8 *multiplayer_game_hopper_get_description(unsigned short hopper_identi
   }
   return description;
 }
+
+#if !defined(_XBOX) || defined(__clang__)
+static __forceinline unsigned __int64 multiplayer_game_hopper_swap_time(unsigned __int64 value)
+{
+  return ((unsigned __int64)byte_swap_long((unsigned long)value) << 32) | byte_swap_long((unsigned long)(value >> 32));
+}
+#endif
 
 // @address 0x57cf88 ?multiplayer_game_hopper_decode@@YA_NPAVc_bitstream@@PAUs_hopper_configuration_table@@@Z
 bool multiplayer_game_hopper_decode(c_bitstream *stream, s_hopper_configuration_table *table)

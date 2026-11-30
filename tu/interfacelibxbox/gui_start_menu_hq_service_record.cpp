@@ -27,6 +27,7 @@
 #include "interface/experience_grade_types.h"
 #include "interface/ui_allocation_marker_types.h"
 #include "networking/tools/network_blf.h"
+#include "networking/tools/network_blf_payload.h"
 #include "interface/user_interface_allocation.h"
 #include "text/text_group.h"
 #include "interface/user_interface_controller.h"

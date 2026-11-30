@@ -1196,30 +1196,47 @@ extern "C" void game_results_try_and_grant_achievement(short player_index, e_ach
 }
 
 
-// match: 0x245320: retain the accepted external results view; direct owner access changes the team copy to memcpy.
-// @address 0xa33f80 g_game_results_incremental_storage
-#if !defined(_XBOX) || defined(__clang__)
-// PC link only: on Xbox this name is the absolute 0xa33f80 alias of g_current_game_results.
-s_game_results_incremental_storage g_game_results_incremental_storage;
-#endif
-
-// match: simulation.cpp still declares this C bridge with an erased argument.
+// PC link: unify incremental replication with g_current_game_results (on Xbox both share 0xa33f80).
+static_assert(sizeof(c_game_results) == sizeof(s_game_results_incremental_storage),
+    "c_game_results and s_game_results_incremental_storage size must match");
+static_assert(offsetof(c_game_results, initialized) == offsetof(s_game_results_incremental_storage, initialized),
+    "initialized offset must match");
+static_assert(offsetof(c_game_results, finalized) == offsetof(s_game_results_incremental_storage, finalized),
+    "finalized offset must match");
+static_assert(offsetof(c_game_results, summary_valid) == offsetof(s_game_results_incremental_storage, summary_valid),
+    "summary_valid offset must match");
+static_assert(offsetof(c_game_results, end_reason) == offsetof(s_game_results_incremental_storage, end_reason),
+    "end_reason offset must match");
+static_assert(offsetof(c_game_results, finish_valid) == offsetof(s_game_results_incremental_storage, finish_valid),
+    "finish_valid offset must match");
+static_assert(offsetof(c_game_results, finish_value) == offsetof(s_game_results_incremental_storage, finish_value) &&
+    offsetof(c_game_results, finish_value) == 0x428,
+    "finish_value offset must match 0x428");
+static_assert(offsetof(c_game_results, players) == offsetof(s_game_results_incremental_storage, players) &&
+    offsetof(c_game_results, players) == 0x430,
+    "players offset must match 0x430");
+static_assert(offsetof(c_game_results, teams) == offsetof(s_game_results_incremental_storage, teams),
+    "teams offset must match");
+static_assert(offsetof(c_game_results, statistics) == offsetof(s_game_results_incremental_storage, statistics),
+    "statistics offset must match");
+static_assert(offsetof(c_game_results, entries) == offsetof(s_game_results_incremental_storage, entries),
+    "entries offset must match");
 
 // @address 0x245320 ?game_results_set_incremental@@YAXPBUs_game_results_incremental@@@Z
 void game_results_set_incremental(struct s_game_results_incremental const * incremental)
 {
-    if (!g_game_results_incremental_storage.finalized) {
-        g_game_results_incremental_storage.summary_valid = incremental->summary_valid;
-        g_game_results_incremental_storage.end_reason = incremental->summary_value;
-        g_game_results_incremental_storage.finish_valid = incremental->finish_valid;
-        g_game_results_incremental_storage.finish_value = incremental->finish_value;
-        memcpy(g_game_results_incremental_storage.players, &incremental->players, sizeof(g_game_results_incremental_storage.players));
-        memcpy(&g_game_results_incremental_storage.statistics, &incremental->statistics, sizeof(g_game_results_incremental_storage.statistics));
-        g_game_results_incremental_storage.teams = incremental->teams;
-        memcpy(g_game_results_incremental_storage.entries, &incremental->machines, sizeof(g_game_results_incremental_storage.entries));
+    if (!g_current_game_results.finalized) {
+        g_current_game_results.summary_valid = incremental->summary_valid;
+        g_current_game_results.end_reason = incremental->summary_value;
+        g_current_game_results.finish_valid = incremental->finish_valid;
+        g_current_game_results.finish_value = incremental->finish_value;
+        memcpy(g_current_game_results.players, &incremental->players, sizeof(g_current_game_results.players));
+        memcpy(&g_current_game_results.statistics, &incremental->statistics, sizeof(g_current_game_results.statistics));
+        g_current_game_results.teams = incremental->teams;
+        memcpy(g_current_game_results.entries, &incremental->machines, sizeof(g_current_game_results.entries));
         if (incremental->finalized) {
-            g_game_results_incremental_storage.finalized = true;
-            game_results_grant_top_player_achievement((c_game_results *)&g_game_results_incremental_storage);
+            g_current_game_results.finalized = true;
+            game_results_grant_top_player_achievement(&g_current_game_results);
         }
     }
 }
