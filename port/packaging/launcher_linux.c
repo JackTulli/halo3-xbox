@@ -106,6 +106,7 @@ typedef struct {
 } LauncherConfig;
 
 static LauncherConfig g_cfg;
+static int prepare_only, direct_play;
 
 enum {
     BTN_NONE = 0,
@@ -786,6 +787,10 @@ static void ui_set_status(int pct, int err, const char *stage, const char *detai
     if (stage) snprintf(g_ui.stage_text, sizeof(g_ui.stage_text), "%s", stage);
     if (detail) snprintf(g_ui.detail_text, sizeof(g_ui.detail_text), "%s", detail);
     pthread_mutex_unlock(&g_ui.lock);
+    if (prepare_only && stage && !err && pct >= 0) {
+        printf("progress %.2g %s\n", pct / 100.0, stage);
+        fflush(stdout);
+    }
     ui_wake();
 }
 
@@ -902,6 +907,8 @@ static int prepare_setup_file(SetupFile *file, const char *dir, const char *name
         file->tmp[0] = 0;
         return 0;
     }
+    // A killed publisher can leave a backup of a generated file it kept in place.
+    if (prepare_only && file_exists(file->path) && !remove_setup_file(file->backup)) return 0;
     return remove_setup_file(file->tmp);
 }
 
@@ -1032,11 +1039,13 @@ finish:
     return ok;
 }
 
+#include "launcher_prepare.h"
+
 static void *setup_worker_proc(void *arg) {
     (void)arg;
-    SetupFile files[5] = {0};
+    SetupFile files[6] = {0};
     size_t count = 0;
-    char cached_disc[PATH_CAP], staged_disc[PATH_CAP] = {0}, disc_backup[PATH_CAP] = {0};
+    char publish_dir[PATH_CAP], staged_dir[PATH_CAP] = {0}, backup_dir[PATH_CAP] = {0};
     char pack_manifest[PATH_CAP] = {0}, last_err[512] = {0};
     int ok = 0, rc = 0;
     int lock = -1;
@@ -1046,7 +1055,7 @@ static void *setup_worker_proc(void *arg) {
     char lock_path[PATH_CAP], log_path[PATH_CAP];
     if (!join_path(lock_path, PATH_CAP, g_cfg.data_dir, ".setup.lock") ||
         !join_path(log_path, PATH_CAP, g_cfg.data_dir, "setup.log") ||
-        !join_path(cached_disc, PATH_CAP, g_cfg.data_dir, "disc"))
+        !join_path(publish_dir, PATH_CAP, g_cfg.data_dir, "disc"))
         goto staging_failed;
     lock = open(lock_path, O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (lock < 0) goto staging_failed;
@@ -1073,6 +1082,26 @@ static void *setup_worker_proc(void *arg) {
         strcpy(dlc_root, env_dlc);
     } else if (!join_path(dlc_root, PATH_CAP, g_cfg.data_dir, "dlc")) {
         goto staging_failed;
+    }
+
+    if (prepare_only) {
+        char intro[PATH_CAP];
+        if (need_extract || !has_base || !join_path(intro, PATH_CAP, g_cfg.disc_path, "maps/005_intro.map") ||
+            !file_exists(intro)) {
+            ui_set_status(0, 1, "Invalid Halo 3 Disc",
+                          "Choose the extracted retail Halo 3 game disc with maps/005_intro.map.");
+            goto finish;
+        }
+        if (!prepare_dlc_selection(dlc_root, publish_dir, staged_dir, backup_dir)) goto staging_failed;
+        if (prepared_version_current() && !g_cfg.odst_dlc_src[0] && check_setup_ready(NULL, 0)) {
+            ui_set_status(100, 0, "Already built", NULL);
+            ok = 1;
+            goto finish;
+        }
+        char marker[PATH_CAP];
+        if (!join_path(marker, PATH_CAP, g_cfg.data_dir, "setup.ready") || !remove_setup_file(marker))
+            goto staging_failed;
+        g_cfg.rebuild_shaders = 1;
     }
 
     if (g_cfg.odst_dlc_src[0]) {
@@ -1110,12 +1139,12 @@ static void *setup_worker_proc(void *arg) {
         char xiso[PATH_CAP], disc_tmp[PATH_CAP];
         if (!join_path(xiso, PATH_CAP, g_cfg.bin_dir, "xiso") ||
             !join_path(disc_tmp, PATH_CAP, g_cfg.data_dir, "disc.tmp") ||
-            !join_path(disc_backup, PATH_CAP, g_cfg.data_dir, "disc.bak"))
+            !join_path(backup_dir, PATH_CAP, g_cfg.data_dir, "disc.bak"))
             goto staging_failed;
         remove_disc_tree(disc_tmp, 32);
         if (!(mkdir(disc_tmp, 0755) == 0)) goto staging_failed;
-        strcpy(staged_disc, disc_tmp);
-        disc = staged_disc;
+        strcpy(staged_dir, disc_tmp);
+        disc = staged_dir;
         const char *label = "Step 1 of 2 - Extracting Halo 3 ISO";
         ui_set_status(did_odst ? 38 : 1, 0, label, "Scanning Xbox 360 disc image...");
         const char *argv[] = { xiso, "extract", "--progress", g_cfg.iso_path, disc, NULL };
@@ -1213,20 +1242,25 @@ static void *setup_worker_proc(void *arg) {
             !write_launcher_prefs_stream(fopen(prefs->tmp, "wb"), external))
             goto staging_failed;
     }
-    if (!publish_setup(files, count, cached_disc, staged_disc, disc_backup)) goto staging_failed;
+    if (prepare_only) {
+        SetupFile *marker = &files[count++];
+        if (!prepare_setup_file(marker, g_cfg.data_dir, "setup.ready") ||
+            !write_small_text_file(marker->tmp, SETUP_VERSION)) goto staging_failed;
+    }
+    if (!publish_setup(files, count, publish_dir, staged_dir, backup_dir)) goto staging_failed;
     if (pack_manifest[0]) {
         char manifest[PATH_CAP];
         if (snprintf(manifest, PATH_CAP, "%s.tsv", g_cfg.shader_pack) < PATH_CAP)
             move_setup_path(pack_manifest, manifest);
     }
     if (need_extract) {
-        strcpy(g_cfg.disc_path, cached_disc);
+        strcpy(g_cfg.disc_path, publish_dir);
         g_cfg.iso_path[0] = 0;
         g_cfg.reextract = 0;
     }
     if (disc_changed) strcpy(g_cfg.saved_disc_path, external);
     g_cfg.rebuild_shaders = 0;
-    ui_set_status(0, 0, "Ready to Play",
+    ui_set_status(prepare_only ? 100 : 0, 0, "Ready to Play",
                   did_odst ? "ODST Disc 2 DLC and Vulkan shaders ready." : "Retail disc and Vulkan shaders ready.");
     ok = 1;
     goto finish;
@@ -1246,7 +1280,7 @@ finish:
         if (files[i].tmp[0]) remove_setup_file(files[i].tmp);
     }
     if (pack_manifest[0]) remove_setup_file(pack_manifest);
-    if (staged_disc[0]) remove_disc_tree(staged_disc, 32);
+    if (staged_dir[0]) remove_disc_tree(staged_dir, 32);
     if (!ok && !g_ui.busy) fprintf(stderr, "halo3: %s %s\n", g_ui.stage_text, g_ui.detail_text);
     if (log_file) fclose(log_file);
     if (lock >= 0) close(lock);
@@ -2779,7 +2813,7 @@ static int run_setup_gui(int auto_start, int error_only, const char *err_title, 
 
 static void show_fatal_error(const char *title, const char *msg) {
     fprintf(stderr, "%s\n%s\n", title, msg);
-    if (!g_cfg.headless && getenv("DISPLAY") && getenv("DISPLAY")[0]) {
+    if (!prepare_only && !direct_play && !g_cfg.headless && getenv("DISPLAY") && getenv("DISPLAY")[0]) {
         run_setup_gui(0, 1, title, msg);
     }
 }
@@ -2807,6 +2841,8 @@ static void print_help(void) {
         "cached in your standard XDG user data folder; subsequent launches start immediately.\n"
         "\n"
         "Disc & Setup:\n"
+        "  --prepare               Prepare --disc DIR and optional --odst-dlc=ISO without a window, then exit\n"
+        "  --play                  Start the prepared game directly\n"
         "  --setup                 Open the Setup & Maintenance window\n"
         "  --iso PATH              Retail Halo 3 Xbox 360 .iso (XGD2 / Redump / raw XISO)\n"
         "  --disc PATH             Already-extracted retail Halo 3 disc directory\n"
@@ -2904,7 +2940,8 @@ static int init_defaults(void) {
     join_path(f, sizeof(f), g_cfg.share_dir, "SHADER_ABI");
     read_small_text_file(f, g_cfg.shader_abi, sizeof(g_cfg.shader_abi));
 
-    const char *env_data = getenv("HALO3_DATA");
+    const char *env_data = getenv("RECOMPLAUNCHER_DATA");
+    if (!env_data || !*env_data) env_data = getenv("HALO3_DATA");
     if (env_data && env_data[0]) {
         if (strlen(env_data) >= sizeof(g_cfg.data_dir)) return 0;
         strcpy(g_cfg.data_dir, env_data);
@@ -2949,6 +2986,10 @@ static int parse_args(int argc, char **argv) {
         } else if (strcmp(a, "--version") == 0) {
             print_version();
             return 100;
+        } else if (strcmp(a, "--prepare") == 0) {
+            prepare_only = 1;
+        } else if (strcmp(a, "--play") == 0) {
+            direct_play = 1;
         } else if (strcmp(a, "--setup") == 0) {
             g_cfg.force_setup = 1;
         } else if (strcmp(a, "--iso") == 0 && v) {
@@ -2957,6 +2998,9 @@ static int parse_args(int argc, char **argv) {
         } else if (strcmp(a, "--disc") == 0 && v) {
             if (strlen(v) >= sizeof(g_cfg.disc_path)) goto path_error;
             strcpy(g_cfg.disc_path, v); i++;
+        } else if (strncmp(a, "--odst-dlc=", 11) == 0) {
+            if (!a[11] || strlen(a + 11) >= PATH_CAP) goto path_error;
+            strcpy(g_cfg.odst_dlc_src, a + 11);
         } else if (strcmp(a, "--odst-dlc") == 0 && v) {
             if (strlen(v) >= sizeof(g_cfg.odst_dlc_src)) goto path_error;
             strcpy(g_cfg.odst_dlc_src, v); i++;
@@ -3071,6 +3115,13 @@ static int parse_args(int argc, char **argv) {
         }
         strcpy(g_cfg.data_dir, data);
     }
+    const char *managed = getenv("RECOMPLAUNCHER_DATA");
+    if (managed && *managed && !getenv("HALO3_CONFIG")) {
+        char config[PATH_CAP];
+        if (!join_path(config, PATH_CAP, g_cfg.data_dir, "halo3.ini") ||
+            setenv("HALO3_CONFIG", config, 1) != 0) goto path_error;
+    }
+    if (prepare_only || direct_play) g_cfg.custom_shader_pack = 0;
     if (!g_cfg.custom_shader_pack &&
         !join_path(g_cfg.shader_pack, sizeof(g_cfg.shader_pack), g_cfg.data_dir, "shaders/halo3_shaders.pack"))
         goto path_error;
@@ -3163,6 +3214,9 @@ static int launch_game(void) {
 }
 
 int main(int argc, char **argv) {
+    // Easy Setup passes the mode first. Initialization errors must be windowless too.
+    prepare_only = argc > 1 && strcmp(argv[1], "--prepare") == 0;
+    direct_play = argc > 1 && strcmp(argv[1], "--play") == 0;
     if (!init_defaults()) {
         show_fatal_error("Halo 3 - Path Error", "A Halo 3 environment path is too long.");
         return 1;
@@ -3172,6 +3226,7 @@ int main(int argc, char **argv) {
     if (pr != 0) return pr;
 
     load_launcher_prefs();
+    if (prepare_only) return (int)(intptr_t)setup_worker_proc(NULL);
 
     // Preflight 1: 64-bit Vulkan loader check
     const char *vk_env = getenv("HALO3_VULKAN");
@@ -3205,6 +3260,13 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    if (direct_play) {
+        char reason[256];
+        if (!prepared_version_current()) snprintf(reason, sizeof(reason), "Run Easy Setup to prepare Halo 3.");
+        else if (check_setup_ready(reason, sizeof(reason))) return launch_game();
+        fprintf(stderr, "halo3: %s\n", reason);
+        return 78;
+    }
     int ready = check_setup_ready(NULL, 0);
 
     int can_gui = (!g_cfg.headless && has_x11);

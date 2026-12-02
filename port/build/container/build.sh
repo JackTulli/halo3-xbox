@@ -9,11 +9,11 @@
 # Targets:
 #   linux        (default) Playable 0-stub 64-bit x86_64 Linux binary -> build-pc/lin64/probe/halo3_probe
 #   windows      Playable 0-stub 64-bit x86_64 Windows binary         -> build-pc/win64/probe/halo3_probe.exe
-#   appimage     Release 64-bit portable Linux AppImage + .sha256     -> build-pc/dist/Halo3-x86_64.AppImage
+#   appimage     Release portable Linux AppImage and .tar.gz with SHA-256 checksums
 #   flatpak      Release 64-bit Linux Flatpak bundle + .sha256        -> build-pc/dist/Halo3-x86_64.flatpak
 #   windows-exe  Release 64-bit Windows per-user NSIS installer       -> build-pc/dist/Halo3-Setup.exe
 #   windows-zip  Release 64-bit Windows portable zip + .sha256        -> build-pc/dist/Halo3-Windows-Portable.zip
-#   release      Build & verify ALL 4 release packages (AppImage, Flatpak, Windows Setup EXE, Windows Portable ZIP)
+#   release      Build all release packages (Linux AppImage, tarball and Flatpak, Windows Setup EXE and Portable ZIP)
 #   shell        Open an interactive shell inside the pinned build image
 #
 # Environment:
@@ -195,9 +195,9 @@ fi
         > "$bdir/configure.log" 2>&1 \
         || { tail -40 "$bdir/configure.log"; exit 1; }
       echo "==> ninja (linux x86_64, $build_type, -j$jobs)"
-      ninja -C "$bdir" -j "$jobs" "$@"
+      JOBS="$jobs" ninja -C "$bdir" -j "$jobs" "$@"
       echo "==> probe64 (0-stub playable x86_64 Linux binary)"
-      PROBE64_BUILD="$bdir" PROBE64_OUT="$odir" bash /src/port/probe/probe64.sh
+      JOBS="$jobs" PROBE64_JOBS="$jobs" PROBE64_BUILD="$bdir" PROBE64_OUT="$odir" bash /src/port/probe/probe64.sh
     }
 
     configure_and_build_windows() {
@@ -216,9 +216,9 @@ fi
         > "$bdir/configure.log" 2>&1 \
         || { tail -40 "$bdir/configure.log"; exit 1; }
       echo "==> ninja (windows x86_64, $build_type, -j$jobs)"
-      ninja -C "$bdir" -j "$jobs" "$@"
+      JOBS="$jobs" ninja -C "$bdir" -j "$jobs" "$@"
       echo "==> winprobe (0-stub playable 64-bit Windows binary, debug=$dbg)"
-      WINPROBE_BUILD="$bdir" WINPROBE_OUT="$odir" WINPROBE_DEBUG="$dbg" WINPROBE_RES="$res_file" \
+      JOBS="$jobs" WINPROBE_JOBS="$jobs" WINPROBE_BUILD="$bdir" WINPROBE_OUT="$odir" WINPROBE_DEBUG="$dbg" WINPROBE_RES="$res_file" \
         bash /src/port/probe/winprobe.sh
     }
 
@@ -226,6 +226,7 @@ fi
       local dest=$1
       local src=/src/port/data/fonts
       install -Dm644 "$src/halo3.otf" "$dest/halo3.otf"
+      install -Dm644 "$src/halo3_body.otf" "$dest/halo3_body.otf"
       if [[ -f "$src/D-DIN.ttf" ]]; then
         install -m644 "$src/D-DIN.ttf" "$src/COPYING.txt" "$dest/"
       fi
@@ -441,6 +442,7 @@ fi
       printf "%s\n" "$version"               > "$appdir/usr/share/halo3/VERSION"
       printf "%s\n" "$shader_abi"            > "$appdir/usr/share/halo3/SHADER_ABI"
       cp /etc/halo3-build-manifest           "$appdir/usr/share/halo3/BUILD_MANIFEST"
+      install -m644 /src/recomplauncher.json "$appdir/recomplauncher.json"
       cp /src/port/packaging/AppRun          "$appdir/AppRun"
       cp /src/port/packaging/halo3.desktop   "$appdir/halo3.desktop"
       cp /src/port/packaging/halo3.svg       "$appdir/halo3.svg"
@@ -473,6 +475,14 @@ fi
       (cd "$dist" && sha256sum Halo3-x86_64.AppImage > Halo3-x86_64.AppImage.sha256)
       echo "==> Built $out_img ($(du -h "$out_img" | cut -f1))"
       cat "$dist/Halo3-x86_64.AppImage.sha256"
+
+      # The same runnable AppDir for archive installers and players without FUSE.
+      local archive="Halo3-${version//[^[:alnum:]._-]/_}-Linux-x86_64.tar.gz"
+      tar --sort=name --owner=0 --group=0 --numeric-owner -C "$appdir" -cf - . | gzip -n > "$dist/$archive"
+      tar -xzOf "$dist/$archive" ./recomplauncher.json | cmp - /src/recomplauncher.json
+      touch -d "@$SOURCE_DATE_EPOCH" "$dist/$archive"
+      (cd "$dist" && sha256sum "$archive" > "$archive.sha256")
+      echo "==> Built $dist/$archive"
     }
 
     package_flatpak() {
@@ -509,6 +519,7 @@ EOF
       printf "%s\n" "$version"               > "$fpdir/files/share/halo3/VERSION"
       printf "%s\n" "$shader_abi"            > "$fpdir/files/share/halo3/SHADER_ABI"
       cp /etc/halo3-build-manifest           "$fpdir/files/share/halo3/BUILD_MANIFEST"
+      install -m644 /src/recomplauncher.json "$fpdir/files/recomplauncher.json"
 
       cp "/src/port/packaging/${app_id}.desktop"      "$fpdir/files/share/applications/${app_id}.desktop"
       cp "/src/port/packaging/${app_id}.metainfo.xml" "$fpdir/files/share/metainfo/${app_id}.metainfo.xml"
@@ -607,6 +618,7 @@ EOF
       printf "%s\n" "$version"                    > "$WIN_STAGE/VERSION"
       printf "%s\n" "$shader_abi"                 > "$WIN_STAGE/SHADER_ABI"
       cp /etc/halo3-build-manifest                "$WIN_STAGE/BUILD_MANIFEST.txt"
+      install -m644 /src/recomplauncher.json "$WIN_STAGE/recomplauncher.json"
 
       chmod 0755 "$WIN_STAGE" "$WIN_STAGE/bin" "$WIN_STAGE/Halo3.exe" \
                  "$WIN_STAGE/bin/halo3.exe" "$WIN_STAGE/bin/xiso.exe" \
@@ -632,7 +644,7 @@ EOF
         > "$WIN_STAGE/portable.txt"
       chmod 0644 "$WIN_STAGE/portable.txt"
       touch -h -d "@$SOURCE_DATE_EPOCH" "$WIN_STAGE/portable.txt"
-      (cd "$WIN_STAGE_PARENT" && find Halo3-Windows-Portable -type f | LC_ALL=C sort | zip -9 -X -q "$tmp_zip" -@)
+      (cd "$WIN_STAGE" && find . -type f -printf "%P\n" | LC_ALL=C sort | zip -9 -X -q "$tmp_zip" -@)
       rm -f "$WIN_STAGE/portable.txt"
       cp "$tmp_zip" "$out_zip"
       touch -d "@$SOURCE_DATE_EPOCH" "$out_zip"

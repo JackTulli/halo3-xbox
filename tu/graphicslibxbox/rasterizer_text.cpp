@@ -39,7 +39,6 @@
 #include "bitmaps/bitmap_data.h"
 #include "bitmaps/bitmaps.h"
 #include <xtl.h>
-#include <math.h>
 #include <string.h>
 #include "interface/chud/chud_draw.h"
 #include "interface/interface_constants.h"
@@ -67,9 +66,11 @@
 #include "render/views/player_view_types.h"
 #include "rasterizer/rasterizer_vertex_definitions.h"
 #include "render_methods/render_method_definitions.h"
+#if !defined(_XBOX) || defined(__clang__)
 #include "text/draw_string.h"
 #include "text/font_package_types.h"
 #include "../../port/probe/extra/hd_text_atlas.h"
+#endif
 
 // @address 0x10b0 k_font_cache_vtable
 
@@ -1071,50 +1072,101 @@ static __forceinline void rasterizer_text_texture_unlock(long handle)
         D3DTexture_UnlockRect(d3d_texture, 0);
 }
 
-struct s_rasterizer_text_ink_bounds
+#if !defined(_XBOX) || defined(__clang__)
+struct s_rasterizer_text_hd_slot
 {
-    bool measured;
-    real_rectangle2d bounds;
+    e_port_hd_font_family family;
+    int strike_size;
+    short width, height, top;
+    float ink_center_x;
 };
 
-static s_rasterizer_text_ink_bounds g_rasterizer_text_ink_bounds[512];
+static s_rasterizer_text_hd_slot g_hd_glyph_slots[512];
 
-static const real_rectangle2d &rasterizer_text_get_ink_bounds(
-    c_font_cache *font_cache, e_font_id font, utf32 character, long hardware_index)
+static int rasterizer_text_hd_strike(const char *name, e_port_hd_font_family *family)
 {
-    s_rasterizer_text_ink_bounds &entry = g_rasterizer_text_ink_bounds[hardware_index];
-    if (!entry.measured)
+    if (!strncmp(name, "conduit-", 8))
     {
-        entry.measured = true;
-        const s_font_character *metrics =
-            g_rasterizer_text_glyph_cache.entries[hardware_index].font_character_pointer;
-        unsigned short pixels[16384];
-        if (metrics && metrics->width > 0 && metrics->height > 0 &&
-            metrics->width * metrics->height <= (int)(sizeof(pixels) / sizeof(*pixels)) &&
-            font_cache->get_pixels(font, character, metrics, pixels))
-        {
-            long left = metrics->width, top = metrics->height;
-            long right = 0, bottom = 0;
-            for (long y = 0; y < metrics->height; ++y)
-                for (long x = 0; x < metrics->width; ++x)
-                    if (pixels[y * metrics->width + x] & 0xf000)
-                    {
-                        if (x < left)
-                            left = x;
-                        if (y < top)
-                            top = y;
-                        if (right <= x)
-                            right = x + 1;
-                        if (bottom <= y)
-                            bottom = y + 1;
-                    }
-            set_rectangle2d_corners(&entry.bounds, (float)left, (float)right, (float)top, (float)bottom);
-        }
-        else
-            entry.bounds = {};
+        name += 8;
+        *family = PORT_HD_FONT_DISPLAY;
     }
-    return entry.bounds;
+    else if (!strncmp(name, "tvnord-", 7))
+    {
+        name += 7;
+        *family = PORT_HD_FONT_BODY;
+    }
+    else
+        return 0;
+    int size = 0;
+    while (*name >= '0' && *name <= '9' && size < 192)
+        size = size * 10 + *name++ - '0';
+    return *name == 0 && size <= 192 ? size : 0;
 }
+
+int port_hd_hud_slot(const real_rectangle2d &texels)
+{
+    const s_hardware_character_cache_globals &cache = g_rasterizer_text_glyph_cache;
+    // Clipping can move the UVs inside the tile. Use the dimensions saved at
+    // upload so drawing queued HUD geometry never dereferences CPU glyph data.
+    for (long i = cache.head_index; i != cache.tail_index; i = (i + 1) & 511)
+    {
+        const s_hardware_character &tile = cache.entries[i];
+        const s_rasterizer_text_hd_slot &hd = g_hd_glyph_slots[i];
+        if (hd.strike_size && tile.key != 0xffffffff &&
+            texels.x0 >= tile.x && texels.y0 >= tile.y &&
+            texels.x1 <= tile.x + hd.width && texels.y1 <= tile.y + hd.height)
+            return i;
+    }
+    return -1;
+}
+
+// Map the outline's ink into the retail bitmap before applying the existing clip.
+// Both rectangles describe the same visible piece of the retail glyph. This also
+// works for a curved HUD quad whose local coordinates have already been scaled.
+D3DTexture *port_hd_place_glyph(int slot, float screen_scale, real_rectangle2d *position,
+    const real_rectangle2d *retail_texels, real_rectangle2d *uv)
+{
+    const s_rasterizer_text_hd_slot &retail = g_hd_glyph_slots[slot];
+    const s_hardware_character &tile = g_rasterizer_text_glyph_cache.entries[slot];
+    if (!retail.strike_size || retail.ink_center_x == 0 || screen_scale <= 0)
+        return NULL;
+    const float texel_width = retail_texels->x1 - retail_texels->x0;
+    const float texel_height = retail_texels->y1 - retail_texels->y0;
+    if (texel_width <= 0 || texel_height <= 0)
+        return NULL;
+    const float px = retail.strike_size * screen_scale;
+    const unsigned int height = px >= 192.0f ? 192 : (unsigned int)(px + 0.5f);
+    s_port_ui_hd_glyph hd;
+    D3DTexture *texture = port_ui_hd_text_glyph(retail.family, height, tile.key & 0xffff, &hd, uv);
+    if (!texture || hd.ink_center_x == 0)
+        return NULL;
+
+    const float sx = (position->x1 - position->x0) / texel_width;
+    const float sy = (position->y1 - position->y0) / texel_height;
+    // A strike has one scale for every outline. Bitmap antialiasing widens narrow stems.
+    const float strike_texels_per_pixel = (float)retail.strike_size / height;
+    const float dx = sx * strike_texels_per_pixel;
+    const float dy = sy * strike_texels_per_pixel;
+    const float x = position->x0 + (tile.x - retail_texels->x0 + retail.ink_center_x) * sx - hd.ink_center_x * dx;
+    // The sharpened display atlas has its half-coverage baseline slightly above retail.
+    const float baseline_offset = retail.family == PORT_HD_FONT_DISPLAY ? 0.0625f : 0.0f;
+    const float baseline_y = position->y0 + (tile.y - retail_texels->y0 + retail.top + baseline_offset) * sy;
+    const float y = baseline_y - hd.bearing_y * dy;
+    const float w = hd.width * dx, h = hd.height * dy;
+    real_rectangle2d clipped;
+    set_rectangle2d_corners(&clipped, MAX(position->x0, x), MIN(position->x1, x + w),
+        MAX(position->y0, y), MIN(position->y1, y + h));
+    if (clipped.x1 <= clipped.x0 || clipped.y1 <= clipped.y0)
+        return NULL;
+    const float du = (uv->x1 - uv->x0) / w, dv = (uv->y1 - uv->y0) / h;
+    uv->x1 = uv->x0 + (clipped.x1 - x) * du;
+    uv->y1 = uv->y0 + (clipped.y1 - y) * dv;
+    uv->x0 += (clipped.x0 - x) * du;
+    uv->y0 += (clipped.y0 - y) * dv;
+    *position = clipped;
+    return texture;
+}
+#endif
 
 // @address 0x4550d0 rasterizer_text_allocate_and_upload_glyph
 extern "C" long rasterizer_text_allocate_and_upload_glyph(
@@ -1180,7 +1232,13 @@ extern "C" long rasterizer_text_allocate_and_upload_glyph(
     }
     s_hardware_character *hardware_character = &g_rasterizer_text_glyph_cache.entries[g_rasterizer_text_glyph_cache.tail_index];
     long hardware_character_index = g_rasterizer_text_glyph_cache.tail_index;
-    g_rasterizer_text_ink_bounds[hardware_character_index].measured = false;
+#if !defined(_XBOX) || defined(__clang__)
+    s_rasterizer_text_hd_slot &hd_slot = g_hd_glyph_slots[hardware_character_index];
+    hd_slot.strike_size = 0;
+    hd_slot.width = font_character->width;
+    hd_slot.height = font_character->height;
+    hd_slot.top = font_character->top;
+#endif
     if (!g_font_globals.disabled)
         font_cache->character_data_set_hardware_block_index((e_character_data_index)data_index, g_rasterizer_text_glyph_cache.tail_index);
     hardware_character->key = key;
@@ -1192,6 +1250,21 @@ extern "C" long rasterizer_text_allocate_and_upload_glyph(
     unsigned short pixels[16384];
     if (font_cache->get_pixels((e_font_id)key, rasterizer_text_make_utf32(data_index), font_character, pixels))
     {
+#if !defined(_XBOX) || defined(__clang__)
+        const s_font_package *package = g_font_globals.package;
+        const unsigned long physical_font = key >> 16;
+        const unsigned int codepoint = key & 0xffff;
+        if (package && physical_font < (unsigned long)package->font_count &&
+            codepoint >= 0x20 && (codepoint < 0xe000 || codepoint > 0xf8ff) &&
+            codepoint != 0x2610 && codepoint != 0x2611) // retail checkboxes have a translucent frame
+        {
+            // The cache key identifies the actual strike, including language and fallback selection.
+            const s_font_header *header = (const s_font_header *)((const char *)package + package->fonts[physical_font].header_offset);
+            hd_slot.strike_size = rasterizer_text_hd_strike(header->name, &hd_slot.family);
+            if (hd_slot.strike_size)
+                hd_slot.ink_center_x = port_ui_retail_glyph_center_x(pixels, font_character->width, font_character->height);
+        }
+#endif
         c_rasterizer_texture_ref texture_ref(-1);
         reinterpret_cast<rasterizer_sampler_texture_reference_call>(&c_rasterizer::set_sampler_texture)(0, texture_ref);
         long flags = 0;
@@ -1251,29 +1324,6 @@ static __forceinline real_vector2d rasterizer_text_get_aspect_ratio_scaling()
     return g_interface_aspect_ratio_scaling;
 }
 
-static int rasterizer_text_conduit_size(long font)
-{
-    switch (font)
-    {
-    case 1: case 2: case 3: case 4: case 6: case 8: case 9:
-        break;
-    default:
-        return 0;
-    }
-    const s_font_header *header = font_get_header(font);
-    if (!header)
-        return 0;
-    if (!strcmp(header->name, "conduit-16"))
-        return 16;
-    if (!strcmp(header->name, "conduit-18"))
-        return 18;
-    if (!strcmp(header->name, "conduit-23"))
-        return 23;
-    if (!strcmp(header->name, "conduit-32"))
-        return 32;
-    return 0;
-}
-
 // @address 0x455a58 ?render_glyphs_with_color_and_offset@c_rasterizer_draw_string@@AAA_NPAVc_font_cache@@KPBTreal_vector2d@@@Z
 bool c_rasterizer_draw_string::render_glyphs_with_color_and_offset(c_font_cache *font_cache, unsigned long color, const real_vector2d *offset)
 {
@@ -1286,9 +1336,9 @@ bool c_rasterizer_draw_string::render_glyphs_with_color_and_offset(c_font_cache 
         float scale = get_scale_internal();
         float cosine_rotation = m_cosine;
         real_vector2d render_scale = rasterizer_text_get_aspect_ratio_scaling();
-        const int conduit_size = port_ui_hd_text_enabled() ? rasterizer_text_conduit_size(texture_index) : 0;
-        const unsigned int pixel_height = conduit_size > 0 && port_ui_hd_text_prepare_atlas()
-            ? (unsigned int)(conduit_size * scale * render_scale.j + 0.5f) : 0;
+#if !defined(_XBOX) || defined(__clang__)
+        const bool hd_enabled = port_ui_hd_text_enabled() && port_ui_hd_text_prepare_atlas();
+#endif
         rectangle2d bounds;
         if (c_player_view::get_current())
             bounds = c_player_view::get_current()->rasterizer_camera.window_pixel_bounds;
@@ -1300,16 +1350,15 @@ bool c_rasterizer_draw_string::render_glyphs_with_color_and_offset(c_font_cache 
         float inv_height = 1.0f / (float)(double)(bounds.y1 - window_y0);
         rasterizer_vertex_screen corners[4];
         rasterizer_vertex_screen out_vertices[384];
+#if !defined(_XBOX) || defined(__clang__)
         D3DTexture *hd_textures[64];
         bool has_hd_glyphs = false;
+#endif
         for (long i = 0; i < m_glyph_group_render_data.index_count; i++)
         {
             long hardware_index;
             utf32 character;
             character.character = m_glyph_group_render_data.glyphs[i].character;
-            // Halo 3 already advanced the cursor for spaces. They have no outline to draw.
-            if (pixel_height && (character.character == ' ' || character.character == 0xa0))
-                continue;
             if (!rasterizer_text_try_and_get_glyph(font_cache, (e_font_id)texture_index, character, true, 0, &hardware_index))
             {
                 success = false;
@@ -1324,97 +1373,33 @@ bool c_rasterizer_draw_string::render_glyphs_with_color_and_offset(c_font_cache 
             float ty = m_glyph_group_render_data.glyphs[i].ty;
             float width = m_glyph_group_render_data.glyphs[i].width;
             float height = m_glyph_group_render_data.glyphs[i].height;
-            float right = width * scale + left;
-            float bottom = height * scale + top;
             float u_base = (float)(double)hardware_character->x + tx;
             float v_base = (float)(double)hardware_character->y + ty;
-            real_rectangle2d hd_uv;
-            D3DTexture *hd_texture = NULL;
-            if (pixel_height && character.character >= 0x20 && character.character < 0xe000 &&
-                hardware_character->font_character_pointer)
-            {
-                const s_font_character *metrics = hardware_character->font_character_pointer;
-                s_port_ui_hd_glyph hd = {};
-                hd_texture = port_ui_hd_text_glyph(pixel_height, character.character, &hd, &hd_uv);
-                if (hd_texture && hd.width > 0 && hd.height > 0 && render_scale.i > 0.0f && render_scale.j > 0.0f)
-                {
-                    // Place every HD vector glyph at its true undistorted FreeType size on Halo 3's exact
-                    // mathematical baseline (m_cursor.y = y + metrics->top * scale) and centered gently inside
-                    // Halo 3's exact character advance box so baselines are dead-flat and stroke weight is uniform.
-                    float off_i = offset->i * scale;
-                    float off_j = offset->j * scale;
-                    if (get_drop_shadow_style() == 2 && (off_i != 0.0f || off_j != 0.0f))
-                    {
-                        const float outline_px = 1.0f + (render_scale.j > 1.0f ? (render_scale.j - 1.0f) * 0.25f : 0.0f);
-                        const float max_i = outline_px / render_scale.i;
-                        const float max_j = outline_px / render_scale.j;
-                        if (off_i > max_i) off_i = max_i;
-                        else if (off_i < -max_i) off_i = -max_i;
-                        if (off_j > max_j) off_j = max_j;
-                        else if (off_j < -max_j) off_j = -max_j;
-                    }
-                    const float cursor_x = (off_i + x) - (float)metrics->bearing * scale - tx;
-                    float baseline_y = (off_j + y) + (float)metrics->top * scale - ty;
-                    const float gx_w = (float)hd.width / render_scale.i;
-                    const float gx_h = (float)hd.height / render_scale.j;
-                    const float gx_bx = (float)hd.bearing_x / render_scale.i;
-                    const float gx_by = (float)hd.bearing_y / render_scale.j;
-                    const float hd_adv = hd.advance / render_scale.i;
-                    const float orig_adv = (float)metrics->advance * scale;
-                    const float center_shift = (orig_adv - hd_adv) * 0.5f;
-                    float gx0 = cursor_x + center_shift + gx_bx;
-                    // If draw_string clipped only the negative left sidebearing at the start of a line (e.g. 'j'),
-                    // nudge the HD glyph onto the left margin instead of slicing its left edge off.
-                    const bool bearing_only_left_clip =
-                        tx > 0.0f && metrics->bearing < 0 && tx <= -(float)metrics->bearing * scale + 1.0f;
-                    if (bearing_only_left_clip && gx0 < left)
-                        gx0 = left;
-                    if (sine_rotation == 0.0f)
-                    {
-                        baseline_y = floorf(baseline_y * render_scale.j + 0.5f) / render_scale.j;
-                        gx0 = floorf(gx0 * render_scale.i + 0.5f) / render_scale.i;
-                    }
-                    const float gx1 = gx0 + gx_w;
-                    const float gy0 = baseline_y - gx_by;
-                    const float gy1 = gy0 + gx_h;
-
-                    // Preserve any horizontal or vertical scissor clipping applied by draw_string.
-                    const bool clipped_left = tx > 0.0f && !bearing_only_left_clip;
-                    const bool clipped_right = tx + width < (float)metrics->width - 0.5f;
-                    const bool clipped_top = ty > 0.0f;
-                    const bool clipped_bottom = ty + height < (float)metrics->height - 0.5f;
-                    const float u0 = hd_uv.x0, u1 = hd_uv.x1, v0 = hd_uv.y0, v1 = hd_uv.y1;
-                    float cx0 = clipped_left && left > gx0 ? left : gx0;
-                    float cx1 = clipped_right && right < gx1 ? right : gx1;
-                    float cy0 = clipped_top && top > gy0 ? top : gy0;
-                    float cy1 = clipped_bottom && bottom < gy1 ? bottom : gy1;
-                    if (cx0 < cx1 && cy0 < cy1)
-                    {
-                        hd_uv.x0 = u0 + (u1 - u0) * ((cx0 - gx0) / gx_w);
-                        hd_uv.x1 = u0 + (u1 - u0) * ((cx1 - gx0) / gx_w);
-                        hd_uv.y0 = v0 + (v1 - v0) * ((cy0 - gy0) / gx_h);
-                        hd_uv.y1 = v0 + (v1 - v0) * ((cy1 - gy0) / gx_h);
-                        left = cx0;
-                        right = cx1;
-                        top = cy0;
-                        bottom = cy1;
-                    }
-                    else
-                    {
-                        hd_texture = NULL;
-                    }
-                }
-            }
-            if (pixel_height)
-            {
-                hd_textures[triangle_count / 2] = hd_texture;
-                has_hd_glyphs |= hd_texture != NULL;
-            }
             corners[0].color = corners[1].color = corners[2].color = corners[3].color = color;
             corners[0].x = corners[3].x = left;
-            corners[1].x = corners[2].x = right;
+            corners[1].x = corners[2].x = width * scale + left;
             corners[0].y = corners[1].y = top;
-            corners[2].y = corners[3].y = bottom;
+            corners[2].y = corners[3].y = height * scale + top;
+#if !defined(_XBOX) || defined(__clang__)
+            real_rectangle2d hd_uv;
+            D3DTexture *hd_texture = NULL;
+            if (hd_enabled)
+            {
+                real_rectangle2d position, texels;
+                set_rectangle2d_corners(&position, left, corners[1].x, top, corners[2].y);
+                set_rectangle2d_corners(&texels, u_base, u_base + width, v_base, v_base + height);
+                hd_texture = port_hd_place_glyph(hardware_index, scale * render_scale.j, &position, &texels, &hd_uv);
+                if (hd_texture)
+                {
+                    corners[0].x = corners[3].x = position.x0;
+                    corners[1].x = corners[2].x = position.x1;
+                    corners[0].y = corners[1].y = position.y0;
+                    corners[2].y = corners[3].y = position.y1;
+                    has_hd_glyphs = true;
+                }
+                hd_textures[triangle_count / 2] = hd_texture;
+            }
+#endif
             if (sine_rotation != k_rasterizer_text_zero)
             {
                 float delta_x;
@@ -1439,6 +1424,7 @@ bool c_rasterizer_draw_string::render_glyphs_with_color_and_offset(c_font_cache 
             corners[1].u = corners[2].u = (u_base + width) * g_rasterizer_text_glyph_cache.texture_scale_x;
             corners[0].v = corners[1].v = v_base * g_rasterizer_text_glyph_cache.texture_scale_y;
             corners[2].v = corners[3].v = (v_base + height) * g_rasterizer_text_glyph_cache.texture_scale_y;
+#if !defined(_XBOX) || defined(__clang__)
             if (hd_texture)
             {
                 corners[0].u = corners[3].u = hd_uv.x0;
@@ -1446,6 +1432,7 @@ bool c_rasterizer_draw_string::render_glyphs_with_color_and_offset(c_font_cache 
                 corners[0].v = corners[1].v = hd_uv.y0;
                 corners[2].v = corners[3].v = hd_uv.y1;
             }
+#endif
             rasterizer_scale_screen_vertices(corners, 4, &render_scale);
             float x_scale = inv_width * 2.0f;
             float y_scale = inv_height * 2.0f;
@@ -1467,11 +1454,9 @@ bool c_rasterizer_draw_string::render_glyphs_with_color_and_offset(c_font_cache 
             out_vertices[vertex_index + 5] = corners[3];
             triangle_count += 2;
         }
-        if (success && triangle_count > 0)
-        {
-            if (!has_hd_glyphs)
-                c_rasterizer::draw_textured_screen_triangle_list(out_vertices, triangle_count);
-            else
+        if (success ? triangle_count > 0 : false)
+#if !defined(_XBOX) || defined(__clang__)
+            if (has_hd_glyphs)
             {
                 texture_bindings bindings;
                 const c_rasterizer_texture_ref bitmap = rasterizer_text_texture_ref_get(bindings.invalid);
@@ -1488,7 +1473,9 @@ bool c_rasterizer_draw_string::render_glyphs_with_color_and_offset(c_font_cache 
                 }
                 c_rasterizer::set_sampler_texture(0, bitmap);
             }
-        }
+            else
+#endif
+                c_rasterizer::draw_textured_screen_triangle_list(out_vertices, triangle_count);
     }
     return success;
 }

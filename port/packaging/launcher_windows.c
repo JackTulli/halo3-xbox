@@ -147,6 +147,7 @@ typedef struct {
 } UiState;
 
 static LauncherConfig g_cfg;
+static int prepare_only, direct_play;
 static UiState        g_ui;
 
 static int s_px(int v) {
@@ -631,6 +632,17 @@ static void write_console_or_stdout(const char *utf8) {
     }
 }
 
+static void launcher_error(const wchar_t *message, const wchar_t *title) {
+    if (prepare_only || direct_play) {
+        char text[4096];
+        if (WideCharToMultiByte(CP_UTF8, 0, message, -1, text, sizeof(text), NULL, NULL))
+            write_console_or_stdout(text);
+        write_console_or_stdout("\r\n");
+    } else {
+        MessageBoxW(NULL, message, title, MB_ICONERROR);
+    }
+}
+
 static void print_version(void) {
     char ver[128], abi[64], buf[512];
     WideCharToMultiByte(CP_UTF8, 0, g_cfg.local_version, -1, ver, sizeof(ver), NULL, NULL);
@@ -651,6 +663,8 @@ static void print_help(void) {
         "Xbox 360 .iso and play). Hold Shift while launching or pass --setup to reopen Setup.\r\n"
         "\r\n"
         "Disc & Setup:\r\n"
+        "  --prepare               Prepare --disc DIR and optional --odst-dlc=ISO without a window, then exit\r\n"
+        "  --play                  Start the prepared game directly\r\n"
         "  --setup                 Open the Setup & Maintenance window\r\n"
         "  --iso PATH              Retail Halo 3 Xbox 360 .iso (XGD2/Redump/raw XISO)\r\n"
         "  --disc PATH             Extracted Halo 3 disc directory\r\n"
@@ -881,6 +895,13 @@ static void ui_set_status(int pct, int err, const wchar_t *stage, const wchar_t 
         g_ui.detail_text[511] = 0;
     }
     LeaveCriticalSection(&g_ui.lock);
+    if (prepare_only && stage && !err && pct >= 0) {
+        char label[1024], line[1100];
+        if (WideCharToMultiByte(CP_UTF8, 0, stage, -1, label, sizeof(label), NULL, NULL)) {
+            snprintf(line, sizeof(line), "progress %.2g %s\r\n", pct / 100.0, label);
+            write_console_or_stdout(line);
+        }
+    }
     if (g_ui.hwnd) {
         PostMessageW(g_ui.hwnd, WM_APP_PROGRESS, 0, 0);
     }
@@ -1053,6 +1074,8 @@ static int prepare_setup_file(SetupFile *file, const wchar_t *dir, const wchar_t
         file->tmp[0] = 0;
         return 0;
     }
+    // A killed publisher can leave a backup of a generated file it kept in place.
+    if (prepare_only && file_exists(file->path) && !remove_setup_file(file->backup)) return 0;
     return remove_setup_file(file->tmp);
 }
 
@@ -1162,11 +1185,13 @@ finish:
     return ok;
 }
 
+#include "launcher_prepare.h"
+
 static DWORD WINAPI setup_worker_proc(LPVOID param) {
     (void)param;
-    SetupFile files[5] = {0};
+    SetupFile files[6] = {0};
     size_t count = 0;
-    wchar_t cached_disc[PATH_CAP], staged_disc[PATH_CAP] = {0}, disc_backup[PATH_CAP] = {0};
+    wchar_t publish_dir[PATH_CAP], staged_dir[PATH_CAP] = {0}, backup_dir[PATH_CAP] = {0};
     wchar_t pack_manifest[PATH_CAP] = {0}, last_err[512] = {0};
     int ok = 0, rc = 0;
     HANDLE lock = INVALID_HANDLE_VALUE, log_file = INVALID_HANDLE_VALUE;
@@ -1175,7 +1200,7 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
     wchar_t lock_path[PATH_CAP], log_path[PATH_CAP];
     if (!join_path(lock_path, PATH_CAP, g_cfg.data_dir, L".setup.lock") ||
         !join_path(log_path, PATH_CAP, g_cfg.data_dir, L"setup.log") ||
-        !join_path(cached_disc, PATH_CAP, g_cfg.data_dir, L"disc"))
+        !join_path(publish_dir, PATH_CAP, g_cfg.data_dir, L"disc"))
         goto staging_failed;
     lock = CreateFileW(lock_path, GENERIC_WRITE, 0, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (lock == INVALID_HANDLE_VALUE) {
@@ -1205,6 +1230,26 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
     DWORD dlc_len = GetEnvironmentVariableW(L"HALO3_DLC", dlc_root, PATH_CAP);
     if (dlc_len >= PATH_CAP) goto staging_failed;
     if (!dlc_len && !join_path(dlc_root, PATH_CAP, g_cfg.data_dir, L"dlc")) goto staging_failed;
+
+    if (prepare_only) {
+        wchar_t intro[PATH_CAP];
+        if (need_extract || !has_base || !join_path(intro, PATH_CAP, g_cfg.disc_path, L"maps/005_intro.map") ||
+            !file_exists(intro)) {
+            ui_set_status(0, 1, L"Invalid Halo 3 Disc",
+                          L"Choose the extracted retail Halo 3 game disc with maps/005_intro.map.");
+            goto finish;
+        }
+        if (!prepare_dlc_selection(dlc_root, publish_dir, staged_dir, backup_dir)) goto staging_failed;
+        if (prepared_version_current() && !g_cfg.odst_dlc_src[0] && check_setup_ready(NULL, 0)) {
+            ui_set_status(100, 0, L"Already built", NULL);
+            ok = 1;
+            goto finish;
+        }
+        wchar_t marker[PATH_CAP];
+        if (!join_path(marker, PATH_CAP, g_cfg.data_dir, L"setup.ready") || !remove_setup_file(marker))
+            goto staging_failed;
+        g_cfg.rebuild_shaders = 1;
+    }
 
     if (g_cfg.odst_dlc_src[0]) {
         wchar_t dlc_out[PATH_CAP], odst_tool[PATH_CAP];
@@ -1241,12 +1286,12 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
         wchar_t xiso[PATH_CAP], disc_tmp[PATH_CAP];
         if (!join_path(xiso, PATH_CAP, g_cfg.bin_dir, L"xiso.exe") ||
             !join_path(disc_tmp, PATH_CAP, g_cfg.data_dir, L"disc.tmp") ||
-            !join_path(disc_backup, PATH_CAP, g_cfg.data_dir, L"disc.bak"))
+            !join_path(backup_dir, PATH_CAP, g_cfg.data_dir, L"disc.bak"))
             goto staging_failed;
         remove_disc_tree(disc_tmp, 32);
         if (!CreateDirectoryW(disc_tmp, NULL)) goto staging_failed;
-        wcscpy(staged_disc, disc_tmp);
-        disc = staged_disc;
+        wcscpy(staged_dir, disc_tmp);
+        disc = staged_dir;
         const wchar_t *label = L"Step 1 of 2 - Extracting Halo 3 ISO";
         ui_set_status(did_odst ? 38 : 1, 0, label, L"Scanning Xbox 360 disc image...");
         const wchar_t *argv[] = { xiso, L"extract", L"--progress", g_cfg.iso_path, disc, NULL };
@@ -1344,20 +1389,25 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
             !write_launcher_prefs(prefs->tmp, external))
             goto staging_failed;
     }
-    if (!publish_setup(files, count, cached_disc, staged_disc, disc_backup)) goto staging_failed;
+    if (prepare_only) {
+        SetupFile *marker = &files[count++];
+        if (!prepare_setup_file(marker, g_cfg.data_dir, L"setup.ready") ||
+            !write_small_text_file(marker->tmp, SETUP_VERSION)) goto staging_failed;
+    }
+    if (!publish_setup(files, count, publish_dir, staged_dir, backup_dir)) goto staging_failed;
     if (pack_manifest[0]) {
         wchar_t manifest[PATH_CAP];
         if (format_wide(manifest, PATH_CAP, L"%ls.tsv", g_cfg.shader_pack))
             move_setup_path(pack_manifest, manifest);
     }
     if (need_extract) {
-        wcscpy(g_cfg.disc_path, cached_disc);
+        wcscpy(g_cfg.disc_path, publish_dir);
         g_cfg.iso_path[0] = 0;
         g_cfg.reextract = 0;
     }
     if (disc_changed) wcscpy(g_cfg.saved_disc_path, external);
     g_cfg.rebuild_shaders = 0;
-    ui_set_status(0, 0, L"Ready to Play",
+    ui_set_status(prepare_only ? 100 : 0, 0, L"Ready to Play",
                   did_odst ? L"ODST Disc 2 DLC and Vulkan shaders ready." : L"Retail disc and Vulkan shaders ready.");
     ok = 1;
     goto finish;
@@ -1377,8 +1427,9 @@ finish:
         if (files[i].tmp[0]) remove_setup_file(files[i].tmp);
     }
     if (pack_manifest[0]) remove_setup_file(pack_manifest);
-    if (staged_disc[0]) remove_disc_tree(staged_disc, 32);
-    if (g_cfg.headless && !ok) fwprintf(stderr, L"%ls: %ls\n", g_ui.stage_text, g_ui.detail_text);
+    if (staged_dir[0]) remove_disc_tree(staged_dir, 32);
+    if (prepare_only && !ok) launcher_error(g_ui.detail_text, g_ui.stage_text);
+    else if (g_cfg.headless && !ok) fwprintf(stderr, L"%ls: %ls\n", g_ui.stage_text, g_ui.detail_text);
     if (log_file != INVALID_HANDLE_VALUE) CloseHandle(log_file);
     if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
     if (g_ui.hwnd) PostMessageW(g_ui.hwnd, WM_APP_DONE, (WPARAM)ok, 0);
@@ -2008,7 +2059,7 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
                                         s_px(16), s_px(16), LR_DEFAULTCOLOR);
 
     static const struct { const wchar_t *path, *face; } fonts[] = {
-        { L"fonts\\halo3.otf", L"Halo 3 Conduit" },
+        { L"fonts\\halo3.otf", L"Halo 3 Display" },
         { L"fonts\\D-DIN.ttf", L"D-DIN" },
     };
     wchar_t font_path[PATH_CAP];
@@ -2154,6 +2205,8 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
 }
 
 static void maybe_auto_update(void) {
+    wchar_t managed[2];
+    if (GetEnvironmentVariableW(L"RECOMPLAUNCHER", managed, 2) == 1 && managed[0] == L'1') return;
     wchar_t relaunched[2];
     if (GetEnvironmentVariableW(L"HALO3_UPDATE_RELAUNCHED", relaunched, 2) == 1 && relaunched[0] == L'1') {
         SetEnvironmentVariableW(L"HALO3_UPDATE_RELAUNCHED", NULL);
@@ -2255,8 +2308,7 @@ static int launch_game(void) {
         wchar_t acct[PATH_CAP];
         if (!join_path(acct, PATH_CAP, g_cfg.data_dir, L"live_account.json") ||
             !SetEnvironmentVariableW(L"HALO3_LIVE_ACCOUNT", acct)) {
-            MessageBoxW(NULL, L"Could not set the Live account path in the data folder.",
-                        L"Halo 3 - Data Path Error", MB_ICONERROR);
+            launcher_error(L"Could not set the Live account path in the data folder.", L"Halo 3 - Data Path Error");
             return 1;
         }
     }
@@ -2264,7 +2316,7 @@ static int launch_game(void) {
     wchar_t game_exe[PATH_CAP];
     join_path(game_exe, PATH_CAP, g_cfg.bin_dir, L"halo3.exe");
     if (!file_exists(game_exe)) {
-        MessageBoxW(NULL, L"bin\\halo3.exe was not found next to Halo3.exe.", L"Halo 3 - Missing Binary", MB_ICONERROR);
+        launcher_error(L"bin\\halo3.exe was not found next to Halo3.exe.", L"Halo 3 - Missing Binary");
         return 1;
     }
 
@@ -2304,7 +2356,7 @@ static int launch_game(void) {
         if (log_file != INVALID_HANDLE_VALUE) CloseHandle(log_file);
         wchar_t msg[512];
         format_wide(msg, 512, L"Failed to start Halo 3 (Windows error %lu).", err);
-        MessageBoxW(NULL, msg, L"Halo 3 - Launch Failed", MB_ICONERROR);
+        launcher_error(msg, L"Halo 3 - Launch Failed");
         return 1;
     }
 
@@ -2323,7 +2375,7 @@ static int launch_game(void) {
                    L"If this is your first launch, ensure your GPU drivers support Vulkan 1.3.\n\n"
                    L"Log file:\n%ls\\halo3.log",
                    exit_code, g_cfg.data_dir);
-        MessageBoxW(NULL, msg, L"Halo 3 - Launch Error", MB_ICONERROR);
+        launcher_error(msg, L"Halo 3 - Launch Error");
     }
     return (int)exit_code;
 }
@@ -2347,7 +2399,8 @@ static int init_defaults(void) {
     join_path(f, PATH_CAP, g_cfg.here_dir, L"portable.txt");
     g_cfg.portable_mode = file_exists(f);
 
-    len = GetEnvironmentVariableW(L"HALO3_DATA", g_cfg.data_dir, PATH_CAP);
+    len = GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", g_cfg.data_dir, PATH_CAP);
+    if (!len) len = GetEnvironmentVariableW(L"HALO3_DATA", g_cfg.data_dir, PATH_CAP);
     if (len >= PATH_CAP) return 0;
     if (!len) {
         if (g_cfg.portable_mode) {
@@ -2388,6 +2441,10 @@ static int parse_args(int argc, wchar_t **argv) {
         } else if (_wcsicmp(a, L"--version") == 0) {
             print_version();
             return 100;
+        } else if (_wcsicmp(a, L"--prepare") == 0) {
+            prepare_only = 1;
+        } else if (_wcsicmp(a, L"--play") == 0) {
+            direct_play = 1;
         } else if (_wcsicmp(a, L"--setup") == 0) {
             g_cfg.force_setup = 1;
         } else if (_wcsicmp(a, L"--iso") == 0 && v) {
@@ -2396,6 +2453,8 @@ static int parse_args(int argc, wchar_t **argv) {
         } else if (_wcsicmp(a, L"--disc") == 0 && v) {
             if (!absolute_path(g_cfg.disc_path, v)) goto path_error;
             i++;
+        } else if (_wcsnicmp(a, L"--odst-dlc=", 11) == 0) {
+            if (!a[11] || !absolute_path(g_cfg.odst_dlc_src, a + 11)) goto path_error;
         } else if (_wcsicmp(a, L"--odst-dlc") == 0 && v) {
             if (!absolute_path(g_cfg.odst_dlc_src, v)) goto path_error;
             i++;
@@ -2497,7 +2556,7 @@ static int parse_args(int argc, wchar_t **argv) {
             } else {
                 wchar_t msg[PATH_CAP + 64];
                 format_wide(msg, PATH_CAP + 64, L"Path not found:\n%ls", a);
-                MessageBoxW(NULL, msg, L"Halo 3 - Path Not Found", MB_ICONERROR);
+                launcher_error(msg, L"Halo 3 - Path Not Found");
                 return 1;
             }
         }
@@ -2508,13 +2567,15 @@ static int parse_args(int argc, wchar_t **argv) {
         goto path_error;
     if (!game_path_supported(g_cfg.data_dir, sizeof("\\shaders\\halo3_shaders.abi6.pack") - 1))
         goto game_path_error;
+    if (prepare_only || direct_play) g_cfg.custom_shader_pack = 0;
     if (g_cfg.custom_shader_pack) {
         if (!absolute_path(g_cfg.shader_pack, g_cfg.shader_pack)) goto path_error;
         if (!game_path_supported(g_cfg.shader_pack, 0)) goto game_path_error;
     } else if (!join_path(g_cfg.shader_pack, PATH_CAP, g_cfg.data_dir, L"shaders\\halo3_shaders.pack")) {
         goto path_error;
     }
-    if (g_cfg.portable_mode && GetEnvironmentVariableW(L"HALO3_CONFIG", NULL, 0) == 0) {
+    if ((g_cfg.portable_mode || GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", NULL, 0)) &&
+        GetEnvironmentVariableW(L"HALO3_CONFIG", NULL, 0) == 0) {
         wchar_t portable_cfg[PATH_CAP];
         if (!join_path(portable_cfg, PATH_CAP, g_cfg.data_dir, L"halo3.ini") ||
             !SetEnvironmentVariableW(L"HALO3_CONFIG", portable_cfg))
@@ -2532,33 +2593,47 @@ static int parse_args(int argc, wchar_t **argv) {
     return 0;
 
 path_error:
-    MessageBoxW(NULL, L"A Halo 3 path could not be resolved within the launcher’s path limit.",
-                L"Halo 3 - Path Error", MB_ICONERROR);
+    launcher_error(L"A Halo 3 path could not be resolved within the launcher’s path limit.", L"Halo 3 - Path Error");
     return 1;
 
 game_path_error:
-    MessageBoxW(NULL, L"The game data or shader pack path is too long or uses characters outside the Windows system code page.",
-                L"Halo 3 - Path Error", MB_ICONERROR);
+    launcher_error(L"The game data or shader pack path is too long or uses characters outside the Windows system code page.", L"Halo 3 - Path Error");
     return 1;
 }
 
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdShow) {
     (void)hPrev; (void)lpCmdLine; (void)nCmdShow;
 
+    int argc = 0;
+    LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    // Easy Setup passes the mode first. Initialization errors must be windowless too.
+    prepare_only = argc > 1 && _wcsicmp(argv[1], L"--prepare") == 0;
+    direct_play = argc > 1 && _wcsicmp(argv[1], L"--play") == 0;
     if (!init_defaults()) {
-        MessageBoxW(NULL, L"The installation path or a Halo 3 environment path is too long.",
-                    L"Halo 3 - Path Error", MB_ICONERROR);
+        LocalFree(argv);
+        launcher_error(L"The installation path or a Halo 3 environment path is too long.", L"Halo 3 - Path Error");
         return 1;
     }
 
-    int argc = 0;
-    LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     int pr = parse_args(argc, argv);
     if (argv) LocalFree(argv);
     if (pr == 100) return 0;
     if (pr != 0) return pr;
 
     load_launcher_prefs();
+    if (prepare_only) {
+        InitializeCriticalSection(&g_ui.lock);
+        DWORD rc = setup_worker_proc(NULL);
+        DeleteCriticalSection(&g_ui.lock);
+        return (int)rc;
+    }
+    if (direct_play) {
+        wchar_t reason[256];
+        if (!prepared_version_current()) wcscpy(reason, L"Run Easy Setup to prepare Halo 3.");
+        else if (check_setup_ready(reason, 256)) return launch_game();
+        launcher_error(reason, L"Halo 3 Setup Required");
+        return 78;
+    }
 
     // Hold Shift on launch to reopen launcher even when "Skip launcher" is checked
     if (!g_cfg.headless && (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) {

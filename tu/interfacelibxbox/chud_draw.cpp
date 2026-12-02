@@ -101,6 +101,10 @@
 #include "math/real_math.h"
 #include "objects/object_header_access.h"
 #include "memory/datum_index.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "rasterizer/rasterizer_text_glyph_cache_types.h"
+#include "../../port/probe/extra/hd_text_atlas.h"
+#endif
 
 class c_rasterizer_texture_ref;
 struct s_widget_geometry;
@@ -1840,6 +1844,54 @@ void chud_geometry_build_transform(s_widget_geometry *geometry, real_matrix4x3 *
     matrix3x3_transform_vector(&rotation, &matrix->up, &matrix->up);
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+
+static void chud_draw_hd_characters(D3DDevice *device, const s_widget_geometry *geometry, float screen_scale)
+{
+    s_widget_geometry_character quads[96];
+    D3DTexture *textures[96];
+    for (long i = 0; i < geometry->character_count; ++i) {
+        quads[i] = geometry->characters[i];
+        textures[i] = 0;
+        s_widget_geometry_vertex *vertices = quads[i].vertices;
+        const real_rectangle2d texels = {
+            vertices[0].texcoord.x * 512.0f, vertices[2].texcoord.x * 512.0f,
+            vertices[0].texcoord.y * 512.0f, vertices[2].texcoord.y * 512.0f
+        };
+        if (texels.x1 <= texels.x0 || texels.y1 <= texels.y0)
+            continue;
+        int slot = port_hd_hud_slot(texels);
+        if (slot < 0)
+            continue;
+        real_rectangle2d position = { vertices[0].position.x, vertices[2].position.x,
+                                      vertices[0].position.y, vertices[2].position.y };
+        float scale = screen_scale * (position.y1 - position.y0) / (texels.y1 - texels.y0);
+        real_rectangle2d uv;
+        textures[i] = port_hd_place_glyph(slot, scale, &position, &texels, &uv);
+        if (textures[i]) {
+            vertices[0].position.x = vertices[3].position.x = position.x0;
+            vertices[1].position.x = vertices[2].position.x = position.x1;
+            vertices[0].position.y = vertices[1].position.y = position.y0;
+            vertices[2].position.y = vertices[3].position.y = position.y1;
+            vertices[0].texcoord.x = vertices[3].texcoord.x = uv.x0;
+            vertices[1].texcoord.x = vertices[2].texcoord.x = uv.x1;
+            vertices[0].texcoord.y = vertices[1].texcoord.y = uv.y0;
+            vertices[2].texcoord.y = vertices[3].texcoord.y = uv.y1;
+        }
+    }
+    const c_rasterizer_texture_ref retail(geometry->texture_handle);
+    for (long first = 0; first < geometry->character_count;) {
+        long end = first + 1;
+        while (end < geometry->character_count && textures[end] == textures[first])
+            ++end;
+        c_rasterizer::set_sampler_texture(0, textures[first] ? c_rasterizer_texture_ref(textures[first]) : retail);
+        D3DDevice_DrawVerticesUP(device, D3DPT_QUADLIST, (end - first) * 4, &quads[first], sizeof(s_widget_geometry_vertex));
+        first = end;
+    }
+    c_rasterizer::set_sampler_texture(0, retail);
+}
+#endif
+
 // @address 0x49ed78 ?chud_draw_widget_geometry@@YAXPAUs_widget_geometry@@PAUreal_matrix4x3@@_N2@Z
 void chud_draw_widget_geometry(s_widget_geometry *widget_geometry, real_matrix4x3 *anchor_basis, bool p2, bool p3)
 {
@@ -1894,6 +1946,15 @@ void chud_draw_widget_geometry(s_widget_geometry *widget_geometry, real_matrix4x
     normalize3d(&transform[1].xyz);
     normalize3d(&transform[2].xyz);
     g_rasterizer_device->SetPixelShaderConstantF(50, (const float *)transform, 3);
+#if !defined(_XBOX) || defined(__clang__)
+    bool hd_text = has_texture && g_rasterizer_text_glyph_cache.initialized &&
+        widget_geometry->texture_handle == g_rasterizer_text_glyph_cache.handle &&
+        widget_geometry->character_count > 0 && widget_geometry->character_count <= 96 &&
+        g_chud_draw_globals.height > 0.0f && port_ui_hd_text_enabled() && port_ui_hd_text_prepare_atlas();
+    float screen_scale = hd_text ? magnitude3d(&matrix.left) *
+        (g_chud_draw_globals.display_window_bounds.y1 - g_chud_draw_globals.display_window_bounds.y0) /
+        g_chud_draw_globals.height : 0.0f;
+#endif
     long outer_count = (p3 != 0) + 1;
     long inner_count = (p2 != 0) + 1;
     for (long i = 0; i < outer_count; i++) {
@@ -1908,6 +1969,11 @@ void chud_draw_widget_geometry(s_widget_geometry *widget_geometry, real_matrix4x
             g_rasterizer_device->SetVertexShaderConstantF(30, (const float *)&constants, 1);
             g_rasterizer_device->SetPixelShaderConstantF(53, (const float *)&constants, 1);
             D3DDevice_SetIndices(device, 0);
+#if !defined(_XBOX) || defined(__clang__)
+            if (hd_text)
+                chud_draw_hd_characters(device, widget_geometry, screen_scale);
+            else
+#endif
             if (widget_geometry->character_count > 0)
                 D3DDevice_DrawVerticesUP(device, D3DPT_QUADLIST, widget_geometry->character_count << 2, widget_geometry->characters, 16);
         }

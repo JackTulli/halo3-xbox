@@ -73,6 +73,7 @@ Section "Halo 3 (Required)" SecMain
 
   ; Install launcher, metadata, and bin/ tools
   File "${STAGE_DIR}\Halo3.exe"
+  File "${STAGE_DIR}\recomplauncher.json"
   File "${STAGE_DIR}\VERSION"
   File "${STAGE_DIR}\SHADER_ABI"
   File "${STAGE_DIR}\BUILD_MANIFEST.txt"
@@ -127,6 +128,7 @@ Section "Uninstall"
   ; Remove installed program binaries (user saves/data in %LOCALAPPDATA%\halo3 are preserved)
   Delete "$INSTDIR\Halo3.exe"
   Delete "$INSTDIR\Halo3.exe.old"
+  Delete "$INSTDIR\recomplauncher.json"
   Delete "$INSTDIR\VERSION"
   Delete "$INSTDIR\SHADER_ABI"
   Delete "$INSTDIR\BUILD_MANIFEST.txt"
