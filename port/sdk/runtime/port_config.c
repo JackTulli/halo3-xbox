@@ -52,7 +52,7 @@ static const char *const k_vsync_modes[] = { "auto", "1", "0", 0 };
 #ifdef __APPLE__
 static const char *const k_renderers[] = { "auto", "vulkan", "metal", 0 };
 #else
-static const char *const k_renderers[] = { "auto", "vulkan", "d3d12", 0 };
+static const char *const k_renderers[] = { "auto", "vulkan", 0 };
 #endif
 static const char *const k_draw_distances[] = { "1", "2", "4", 0 };
 static const char *const k_anisotropies[] = { "0", "4", "8", "16", 0 };
@@ -88,7 +88,7 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
 #ifdef __APPLE__
       "the graphics API: auto, metal, or vulkan" },
 #else
-      "the graphics API: auto (Vulkan), vulkan, or d3d12 (Direct3D 12, Windows; Vulkan when it cannot start)" },
+      "the graphics API: auto (Vulkan) or vulkan" },
 #endif
     { k_section_display, "hd_text", "HALO3_HD_TEXT", k_kind_flag, 1, 0, 0, 0, "1",
       "1: use high-resolution fonts, menu logos, and map icons where available; 0: use the original assets" },
@@ -122,8 +122,6 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
       "the game folder (with maps/ and bink/ in it), or its maps folder" },
     { k_section_paths, "shaders_pack", "HALO3_SHADER_PACK", k_kind_path, 0, 0, 0, 0, "",
       "the shader pack file (halo3_shaders_xenos.pack)" },
-    { k_section_paths, "shaders_pack_dxil", "HALO3_SHADER_PACK_DXIL", k_kind_path, 0, 0, 0, 0, "",
-      "the Direct3D 12 renderer's shader pack file (halo3_shaders_dxil.pack; Windows)" },
     { k_section_paths, "userdata_dir", "HALO3_DATA", k_kind_path, 0, 0, 0, 0, "",
       "the folder for profiles, saved games and caches" },
     { k_section_input, "raw_mouse", "HALO3_RAW_MOUSE", k_kind_flag, 1, 0, 0, 0, "1",
@@ -1014,19 +1012,12 @@ static int find_pack_file(const char *variable, const char *const *names, unsign
     return 0;
 }
 
-// The shader packs, when neither the launch nor halo3.ini names them: the Xenos pack (then the others) for every
-// renderer, and on Windows the Direct3D 12 renderer's own DXIL pack (gpu_backend_shader_pack), each beside the
+// The shader pack, when neither the launch nor halo3.ini names it: the Xenos pack (then the others), beside the
 // executable, in the portable game folder or in the data folder.
 static void find_shader_pack(const char *exe_directory, const char *data_directory)
 {
     static const char *const k_names[] = { "halo3_shaders_xenos.pack", "halo3_shaders_all.pack", "halo3_shaders.pack",
                                            "halo3_shaders_performance.pack" };
-    int dxil = 0;
-#if defined(_WIN32)
-    static const char *const k_dxil_names[] = { "halo3_shaders_dxil.pack" };
-    dxil = find_pack_file("HALO3_SHADER_PACK_DXIL", k_dxil_names, 1, exe_directory, data_directory,
-                          "Direct3D 12 shader pack");
-#endif
     // The renderer handles shaders/ in the effective data directory. Keep the Vulkan path automatic here
     // so it can try halo3_shaders.abi6.pack before falling back to the managed ABI 5 pack.
     const char *data_override = port_config_host_getenv("HALO3_DATA");
@@ -1038,10 +1029,6 @@ static void find_shader_pack(const char *exe_directory, const char *data_directo
     if (find_pack_file("HALO3_SHADER_PACK", k_names, sizeof(k_names) / sizeof(k_names[0]), exe_directory,
                        data_directory, "shader pack"))
         return;
-    if (dxil) {
-        port_write_error("port: config: no Vulkan shader pack found (halo3_shaders_xenos.pack): Direct3D 12 only\n");
-        return;
-    }
     port_write_error("port: config: no shader pack found (halo3_shaders_xenos.pack beside the executable");
     if (data_directory[0] != 0) {
         port_write_error(" or in ");
@@ -1799,6 +1786,8 @@ int PORT_MS_ABI port_hd_map_icon_read(const char *blf_path, void **out_data, uns
     unsigned int len = 0;
     while (base[len] != '\0' && len < sizeof(stem))
         len++;
+    if (base[len] != '\0')
+        return 0;
     if (len >= 4 &&
         base[len - 4] == '.' &&
         (base[len - 3] == 'b' || base[len - 3] == 'B') &&
@@ -1839,9 +1828,16 @@ int PORT_MS_ABI port_hd_map_icon_read(const char *blf_path, void **out_data, uns
         }
     }
 
+    char user_dir[PORT_STORAGE_PATH];
     const char *data_dir = port_config_host_getenv("HALO3_DATA");
-    if (!data_dir || !data_dir[0])
-        data_dir = "userdata";
+    if (!data_dir || !data_dir[0]) {
+        if (g_config.portable && g_config.root[0] != 0 && join(user_dir, g_config.root, "userdata"))
+            data_dir = user_dir;
+        else if (port_host_user_data_directory(user_dir, (unsigned long)sizeof(user_dir)))
+            data_dir = user_dir;
+        else
+            data_dir = "userdata";
+    }
 
     char exe_dir[512];
     int has_exe_dir = port_host_executable_directory(exe_dir, (unsigned long)sizeof(exe_dir));

@@ -3,9 +3,13 @@ package io.github.summers_aaron.halo3;
 import android.app.*;
 import android.content.*;
 import android.content.pm.*;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.os.Build;
 import java.io.*;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.zip.ZipFile;
 
 final class Updates {
@@ -29,6 +33,70 @@ final class Updates {
     void bundle(File root, DiscImport.Progress progress) throws IOException {
         bundlePack(root, DiscImport.PERFORMANCE, "performance.sha256", "bundle", progress);
         bundlePack(root, DiscImport.XENOS, "original.sha256", "bundle.original", progress);
+    }
+
+    void bundleHdMapIcons(File userData, DiscImport.Progress progress) throws IOException {
+        if (userData == null) return;
+        String sha;
+        try {
+            String line = assetLine("hd_map_icons.sha256");
+            if (line == null) return;
+            sha = line.trim();
+            if (sha.isEmpty()) return;
+        } catch (FileNotFoundException absent) {
+            return;
+        }
+        File destDir = new File(userData, "hd_map_icons");
+        File stampFile = new File(destDir, ".bundle.sha256");
+        if (stampFile.isFile()) {
+            try {
+                String existing = new String(Files.readAllBytes(stampFile.toPath()), StandardCharsets.UTF_8).trim();
+                String[] existingJpgs = destDir.list((d, name) -> name.endsWith(".jpg"));
+                if (sha.equals(existing) && existingJpgs != null && existingJpgs.length > 0) return;
+            } catch (IOException ignored) {}
+        }
+        String[] entries = app.getAssets().list("hd_map_icons_webp");
+        if (entries == null || entries.length == 0) return;
+        if (!destDir.isDirectory() && !destDir.mkdirs()) return;
+        int total = 0;
+        for (String name : entries) {
+            if (name.endsWith(".webp") && name.length() > 5) total++;
+        }
+        int done = 0;
+        boolean allOk = total > 0;
+        for (String name : entries) {
+            if (!name.endsWith(".webp") || name.length() <= 5) continue;
+            String stem = name.substring(0, name.length() - 5);
+            if (stem.contains("/") || stem.contains("\\") || stem.contains("..")) continue;
+            progress.show("Preparing HD map banners", done, total);
+            Bitmap bmp = null;
+            try (InputStream in = app.getAssets().open("hd_map_icons_webp/" + name)) {
+                bmp = BitmapFactory.decodeStream(in);
+            }
+            if (bmp == null) {
+                allOk = false;
+                continue;
+            }
+            File outFile = new File(destDir, stem + ".jpg");
+            File tmpFile = new File(destDir, stem + ".jpg.tmp");
+            try (OutputStream out = new FileOutputStream(tmpFile)) {
+                if (!bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)) {
+                    allOk = false;
+                    Files.deleteIfExists(tmpFile.toPath());
+                    continue;
+                }
+            } finally {
+                bmp.recycle();
+            }
+            Files.move(tmpFile.toPath(), outFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            done++;
+        }
+        if (allOk && done == total) {
+            File tmpStamp = new File(destDir, ".bundle.sha256.tmp");
+            Files.write(tmpStamp.toPath(), (sha + "\n").getBytes(StandardCharsets.UTF_8));
+            Files.move(tmpStamp.toPath(), stampFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
+        progress.show("Preparing HD map banners", total, total);
     }
 
     private void bundlePack(File root, String name, String manifest, String bundleKey,

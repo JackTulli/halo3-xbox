@@ -150,6 +150,7 @@ struct s_port_device
     s_port_vk_draw draw;
     uint64_t dirty_mask;
     uint32_t resource_touch_epoch;
+    uint32_t resource_map_seq;
     const s_vertex_shader_binding *cached_binding;
     uint32_t vs_chunk_gen[64];
     uint32_t ps_chunk_gen[64];
@@ -788,9 +789,19 @@ bool texture_info(D3DBaseTexture *texture, s_port_vk_texture *out)
     return port_d3d_texture_get_source(texture, &out->source) != 0;
 }
 
+inline uint32_t current_tag_map_seq()
+{
+#ifdef HALO3_64BIT
+    return __atomic_load_n(&port_tag_map_seq, __ATOMIC_ACQUIRE);
+#else
+    return 0u;
+#endif
+}
+
 // Header words used to derive a bound texture's description. The description itself lives in the HAL packet.
 struct s_texture_header {
     const D3DBaseTexture *texture;
+    uint32_t map_seq;
     DWORD common, identifier;
     DWORD format[6];
 };
@@ -798,7 +809,9 @@ s_texture_header g_texture_headers[PORT_VK_SAMPLER_COUNT];
 
 bool texture_header_unchanged(const s_texture_header &header, const D3DBaseTexture *texture)
 {
-    return header.texture == texture && header.common == texture->Common && header.identifier == texture->Identifier &&
+    const uint32_t seq = current_tag_map_seq();
+    return (seq & 1u) == 0u && header.map_seq == seq &&
+           header.texture == texture && header.common == texture->Common && header.identifier == texture->Identifier &&
            __builtin_memcmp(header.format, texture->Format.dword, sizeof(header.format)) == 0;
 }
 
@@ -952,6 +965,7 @@ void publish_window(s_port_device *pd)
 struct s_stream_info_cache_entry {
     const D3DVertexBuffer *vb;
     uint32_t touch_epoch;
+    uint32_t map_seq;
     DWORD common, identifier;
     DWORD base_addr, fmt_size;
     const void *data;
@@ -985,10 +999,12 @@ bool publish_stream(s_port_device *pd, DWORD index)
     const DWORD fmt_size = (DWORD)vb->Format.Size;
     if (__builtin_expect((common & D3DCOMMON_D3DCREATED) == 0, 1)) {
         const uint32_t cur_epoch = __atomic_load_n(&g_port_vk_resource_touch_epoch, __ATOMIC_ACQUIRE);
+        const uint32_t cur_seq = current_tag_map_seq();
         const DWORD identifier = vb->Identifier;
         const uint64_t sh = (uintptr_t)vb * 11400714819323198485ull;
         auto &sc = g_stream_info_cache[(uint32_t)(sh >> 56) & (k_stream_info_cache_size - 1u)];
         if (__builtin_expect(sc.vb == vb && sc.touch_epoch == cur_epoch &&
+                             (cur_seq & 1u) == 0u && sc.map_seq == cur_seq &&
                              sc.common == common && sc.identifier == identifier &&
                              sc.base_addr == base_addr && sc.fmt_size == fmt_size, 1)) {
             stream.data = sc.data;
@@ -1000,16 +1016,19 @@ bool publish_stream(s_port_device *pd, DWORD index)
             stream.key = port_vk_buffer_was_mapped(vb, stream.data) ? 0 : vb;
             stream.size = fmt_size * 4u;
             stream.big_endian = xenos_order(vb);
-            sc.vb = vb;
-            sc.touch_epoch = cur_epoch;
-            sc.common = common;
-            sc.identifier = identifier;
-            sc.base_addr = base_addr;
-            sc.fmt_size = fmt_size;
-            sc.data = stream.data;
-            sc.key = stream.key;
-            sc.size = stream.size;
-            sc.big_endian = stream.big_endian;
+            if ((cur_seq & 1u) == 0u && current_tag_map_seq() == cur_seq) {
+                sc.vb = vb;
+                sc.touch_epoch = cur_epoch;
+                sc.map_seq = cur_seq;
+                sc.common = common;
+                sc.identifier = identifier;
+                sc.base_addr = base_addr;
+                sc.fmt_size = fmt_size;
+                sc.data = stream.data;
+                sc.key = stream.key;
+                sc.size = stream.size;
+                sc.big_endian = stream.big_endian;
+            }
         }
     } else {
         // CPU-created buffers may be persistently mapped and rewritten without another Lock.
@@ -1133,6 +1152,7 @@ void dirty_sampler(s_port_device *pd, DWORD slot, uint64_t bits)
 struct s_texture_info_cache_entry {
     const D3DBaseTexture *texture;
     uint32_t touch_epoch;
+    uint32_t map_seq;
     DWORD common, identifier;
     DWORD format[6];
     bool bound;
@@ -1155,6 +1175,8 @@ void publish_texture(s_port_device *pd, DWORD slot)
     bool bound = false;
     header.texture = texture;
     if (texture) {
+        const uint32_t cur_seq = current_tag_map_seq();
+        header.map_seq = cur_seq;
         header.common = texture->Common;
         header.identifier = texture->Identifier;
         __builtin_memcpy(header.format, texture->Format.dword, sizeof(header.format));
@@ -1162,19 +1184,26 @@ void publish_texture(s_port_device *pd, DWORD slot)
         const uint64_t th = (uintptr_t)texture * 11400714819323198485ull;
         auto &tc = g_texture_info_cache[(uint32_t)(th >> 55) & (k_texture_info_cache_size - 1u)];
         if (tc.texture == texture && tc.touch_epoch == cur_epoch &&
+            (cur_seq & 1u) == 0u && tc.map_seq == cur_seq &&
             tc.common == header.common && tc.identifier == header.identifier &&
             __builtin_memcmp(tc.format, header.format, sizeof(header.format)) == 0) {
             bound = tc.bound;
             info = tc.info;
         } else {
             bound = texture_info(texture, &info);
-            tc.texture = texture;
-            tc.touch_epoch = cur_epoch;
-            tc.common = header.common;
-            tc.identifier = header.identifier;
-            __builtin_memcpy(tc.format, header.format, sizeof(header.format));
-            tc.bound = bound;
-            tc.info = info;
+            const uint32_t after_seq = current_tag_map_seq();
+            if ((cur_seq & 1u) == 0u && after_seq == cur_seq) {
+                tc.texture = texture;
+                tc.touch_epoch = cur_epoch;
+                tc.map_seq = cur_seq;
+                tc.common = header.common;
+                tc.identifier = header.identifier;
+                __builtin_memcpy(tc.format, header.format, sizeof(header.format));
+                tc.bound = bound;
+                tc.info = info;
+            } else {
+                header.map_seq = 1u; // writer overlapped decode; force re-check next time
+            }
         }
     } else if (st.unbound_valid[slot]) {
         bound = true;
@@ -1247,11 +1276,13 @@ void publish_draw(s_port_device *pd)
 void refresh_placed_resources(s_port_device *pd)
 {
     const uint32_t epoch = __atomic_load_n(&g_port_vk_resource_touch_epoch, __ATOMIC_ACQUIRE);
-    if (pd->resource_touch_epoch == epoch)
+    const uint32_t seq = current_tag_map_seq();
+    if (pd->resource_touch_epoch == epoch && (seq & 1u) == 0u && pd->resource_map_seq == seq)
         return;
     if (epoch < pd->resource_touch_epoch)
         port_vk_invalidate_draw_caches();
     pd->resource_touch_epoch = epoch;
+    pd->resource_map_seq = (seq & 1u) == 0u ? seq : 1u;
     for (DWORD i = 0; i < PORT_VK_SAMPLER_COUNT; i++)
         if (pd->state.textures[i])
             publish_texture(pd, i);

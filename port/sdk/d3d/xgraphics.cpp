@@ -668,6 +668,7 @@ VOID WINAPI XGOffsetResourceAddress(IDirect3DResource9 *pResource, VOID *pBaseAd
         tex->Format.BaseAddress += (base >> 12);
         if (tex->Format.MipAddress != 0)
             tex->Format.MipAddress += (base >> 12);
+        port_vk_texture_header_changed();
         break;
     }
     default:
@@ -683,6 +684,8 @@ VOID WINAPI XGOffsetBaseTextureAddress(IDirect3DBaseTexture9 *pTexture, VOID *pB
         pTexture->Format.BaseAddress += (port_tag_encode(pBaseAddress) >> 12);
     if (pMipAddress && pTexture->Format.MaxMipLevel > 0)
         pTexture->Format.MipAddress += (port_tag_encode(pMipAddress) >> 12);
+    if (pBaseAddress || (pMipAddress && pTexture->Format.MaxMipLevel > 0))
+        port_vk_texture_header_changed();
 }
 
 VOID WINAPI XGOffsetSurfaceAddress(IDirect3DSurface9 *pSurface, INT SurfaceOffset, INT HierarchicalZOffset)

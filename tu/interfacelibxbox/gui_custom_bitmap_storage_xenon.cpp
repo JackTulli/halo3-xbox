@@ -203,6 +203,7 @@ extern "C" void gui_custom_bitmap_storage_set_buffer(
 
 #if !defined(_XBOX) || defined(__clang__)
 extern void user_interface_free(const void *ptr);
+extern "C" int port_config_hd_text(void);
 #endif
 
 extern "C" bool gui_custom_bitmap_storage_decode_image(s_gui_custom_bitmap_storage_xenon *storage, long unused, const void *image_data,
@@ -214,19 +215,27 @@ extern "C" bool gui_custom_bitmap_storage_decode_image(s_gui_custom_bitmap_stora
     {
 #if !defined(_XBOX) || defined(__clang__)
         s_gui_custom_bitmap_storage_xenon_image_info probe_info;
-        if (D3DXGetImageInfoFromFileInMemory(image_data, image_size, &probe_info) >= 0 &&
-            probe_info.width > 0 && probe_info.height > 0 &&
-            probe_info.width <= 4096 && probe_info.height <= 2160 &&
-            ((long)probe_info.width > (long)storage->m_bitmap.width || (long)probe_info.height > (long)storage->m_bitmap.height))
+        if (D3DXGetImageInfoFromFileInMemory(image_data, image_size, &probe_info) < 0 ||
+            probe_info.width == 0 || probe_info.height == 0 ||
+            probe_info.width > 4096 || probe_info.height > 2160)
         {
-            unsigned long new_w = (probe_info.width + 3u) & ~3u;
-            unsigned long new_h = (probe_info.height + 3u) & ~3u;
-            // Try uncompressed A8R8G8B8 first for crispest UI rendering; fall back to DXT5 if UI heap is tight.
-            bool use_comp = storage->m_use_compressed_format;
+            return false;
+        }
+        const bool want_hd = aspect_index == 0 && port_config_hd_text() != 0 &&
+            ((long)probe_info.width > (long)storage->m_bitmap.width ||
+             (long)probe_info.height > (long)storage->m_bitmap.height);
+        const unsigned long target_w = want_hd ? ((probe_info.width + 3u) & ~3u) : (unsigned long)storage->m_bitmap.width;
+        const unsigned long target_h = want_hd ? ((probe_info.height + 3u) & ~3u) : (unsigned long)storage->m_bitmap.height;
+        // Prefer uncompressed A8R8G8B8 for HD map icons (falling back to DXT5 if the UI heap is tight);
+        // restore compressed DXT5 when reverting a map banner back to its retail dimensions.
+        bool want_comp = want_hd ? false : (aspect_index == 0 ? true : storage->m_use_compressed_format);
+        if (target_w != storage->m_width || target_h != storage->m_height || want_comp != storage->m_use_compressed_format)
+        {
+            bool use_comp = want_comp;
             int format = ((use_comp ? -1 : 0) & 5) + 11;
             unsigned long hardware_format = c_rasterizer::bitmap_format_to_hardware_format((short)format, true, false, false);
             unsigned char tmp_header[64];
-            unsigned int tex_size = XGSetTextureHeader((short)new_w, (short)new_h, 1, 4, hardware_format, 1, 0, -1, 0, tmp_header, 0, 0);
+            unsigned int tex_size = XGSetTextureHeader((short)target_w, (short)target_h, 1, 4, hardware_format, 1, 0, -1, 0, tmp_header, 0, 0);
             uintptr_t new_addr = 0;
             unsigned int alloc_size = 0;
             if (tex_size != 0)
@@ -239,7 +248,7 @@ extern "C" bool gui_custom_bitmap_storage_decode_image(s_gui_custom_bitmap_stora
                 use_comp = true;
                 format = 16; // DXT5 (~4x smaller in UI heap)
                 hardware_format = c_rasterizer::bitmap_format_to_hardware_format((short)format, true, false, false);
-                tex_size = XGSetTextureHeader((short)new_w, (short)new_h, 1, 4, hardware_format, 1, 0, -1, 0, tmp_header, 0, 0);
+                tex_size = XGSetTextureHeader((short)target_w, (short)target_h, 1, 4, hardware_format, 1, 0, -1, 0, tmp_header, 0, 0);
                 if (tex_size != 0)
                 {
                     alloc_size = tex_size + 0x1000;
@@ -262,12 +271,20 @@ extern "C" bool gui_custom_bitmap_storage_decode_image(s_gui_custom_bitmap_stora
                 short orig_h = storage->m_bitmap.height;
                 storage->m_use_compressed_format = use_comp;
                 // Keep m_bitmap.width/height at retail UI layout dimensions (e.g. 463x152) while the GPU texture
-                // header holds the full HD dimensions (e.g. 1852x608) so the quad stays in its exact lobby box.
+                // header holds target_w x target_h so the quad stays in its exact lobby box.
                 bitmap_2d_initialize(&storage->m_bitmap, orig_w, orig_h, 0, (short)format, 48, 1, 0);
                 storage->m_bitmap.curve = 3;
-                XGSetTextureHeader((short)new_w, (short)new_h, 1, 4, hardware_format, 1, 0, -1, 0, storage->m_texture_header, 0, 0);
-                gui_custom_bitmap_storage_set_buffer(storage, new_w, new_h, new_addr, (long)alloc_size);
+                XGSetTextureHeader((short)target_w, (short)target_h, 1, 4, hardware_format, 1, 0, -1, 0, storage->m_texture_header, 0, 0);
+                gui_custom_bitmap_storage_set_buffer(storage, target_w, target_h, new_addr, (long)alloc_size);
             }
+        }
+        else
+        {
+            int format = ((storage->m_use_compressed_format ? -1 : 0) & 5) + 11;
+            unsigned long hardware_format = c_rasterizer::bitmap_format_to_hardware_format((short)format, true, false, false);
+            XGSetTextureHeader((short)storage->m_width, (short)storage->m_height, 1, 4, hardware_format, 1, 0, -1, 0,
+                storage->m_texture_header, 0, 0);
+            XGOffsetResourceAddress(storage->m_texture_header, pointer_from_address(storage->m_allocated_size));
         }
 #endif
         storage->m_hardware_format_bitmap = c_rasterizer_texture_ref((D3DBaseTexture *)storage->m_texture_header);

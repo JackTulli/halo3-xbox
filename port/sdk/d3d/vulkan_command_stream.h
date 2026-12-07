@@ -373,7 +373,7 @@ struct s_vulkan_command_stream {
     {
         static_assert(__is_trivially_copyable(F) && alignof(F) <= 8, "Vulkan command payload");
         if (!primary || cmd != primary || !data) return nullptr;
-        const size_t fixed = sizeof(s_header) + sizeof(void *) + aligned(sizeof(F));
+        const size_t fixed = sizeof(s_header) + 8u + aligned(sizeof(F));
         if (extra > capacity - fixed || used + fixed + extra > capacity) {
             flush();
             if (extra > capacity - fixed) return nullptr;
@@ -384,6 +384,7 @@ struct s_vulkan_command_stream {
         void (*run)(const void *, VkCommandBuffer) = [](const void *payload, VkCommandBuffer cb) {
             (*static_cast<const F *>(payload))(cb);
         };
+        static_assert(sizeof(run) <= 8u, "Vulkan command function pointer");
         uint8_t *body = reinterpret_cast<uint8_t *>(op + 1);
         memcpy(body, &run, sizeof(run));
         used += op->size;

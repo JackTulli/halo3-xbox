@@ -108,11 +108,18 @@ elif [[ -n ${HALO3_ANDROID_ORIGINAL_PACK:-} ]]; then
   echo "Requested Original shader pack is missing: $original" >&2; exit 1
 fi
 printf '%s\n' "${HALO3_UPDATE_URL:-https://api.github.com/repos/summers-aaron/halo-3/releases?per_page=20}" > "$stage/assets/update-url.txt"
+hd_icons_dir=${HALO3_HD_MAP_ICONS_DIR-"$root/play/userdata/hd_map_icons"}
+if [[ -n $hd_icons_dir && -d $hd_icons_dir ]]; then
+  python3 "$root/port/packaging/encode_hd_map_icons.py" "$hd_icons_dir" "$stage/assets/hd_map_icons_webp"
+  if [[ -s "$stage/assets/hd_map_icons_webp/hd_map_icons.sha256" ]]; then
+    mv "$stage/assets/hd_map_icons_webp/hd_map_icons.sha256" "$stage/assets/hd_map_icons.sha256"
+  fi
+fi
 
 "$tools/aapt2" compile --dir "$here/res" -o "$stage/resources.zip"
 "$tools/aapt2" link --manifest "$here/AndroidManifest.xml" --java "$stage/generated" \
   "${debug[@]}" --version-name "$version" --version-code "$code" --min-sdk-version "$minimum_api" \
-  --target-sdk-version "$target_api" -I "$platform" -A "$stage/assets" -0 pack \
+  --target-sdk-version "$target_api" -I "$platform" -A "$stage/assets" -0 pack -0 webp \
   -o "$stage/unsigned.apk" "$stage/resources.zip"
 sources=("$here"/src/io/github/summers_aaron/halo3/*.java "$stage"/generated/io/github/summers_aaron/halo3/R.java)
 "$jdk/bin/javac" -J-Djava.io.tmpdir="$TMPDIR" --release 8 -encoding UTF-8 -Xlint:all -Werror \
@@ -133,8 +140,15 @@ if (( release )); then debuggable=false; fi
 "$tools/aapt2" dump xmltree --file AndroidManifest.xml "$stage/signed.apk" > "$stage/manifest.txt"
 grep -Eq "android:debuggable\([^)]*\)=$debuggable$" "$stage/manifest.txt"
 for asset in "$stage"/assets/*; do
+  [[ -f $asset ]] || continue
   unzip -p "$stage/signed.apk" "assets/$(basename "$asset")" | cmp - "$asset"
 done
+if [[ -d "$stage/assets/hd_map_icons_webp" ]]; then
+  for asset in "$stage"/assets/hd_map_icons_webp/*.webp; do
+    [[ -f $asset ]] || continue
+    unzip -p "$stage/signed.apk" "assets/hd_map_icons_webp/$(basename "$asset")" | cmp - "$asset"
+  done
+fi
 mv "$stage/signed.apk" "$stage/$apk"
 if (( release )); then
   (cd "$stage" && sha256sum "$apk" > "$apk.sha256")

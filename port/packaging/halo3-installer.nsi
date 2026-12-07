@@ -14,6 +14,7 @@ SetDateSave off
 
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
+!include "Sections.nsh"
 
 !ifndef APP_VERSION
   !define APP_VERSION "0.0.0"
@@ -32,6 +33,10 @@ SetDateSave off
 !define APP_FULL_NAME "Halo 3 (Native PC Port)"
 !define APP_PUBLISHER "Halo 3 PC Port"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Halo3PCPort"
+!define SHORTCUT_REV 1
+
+Var IsUpgrade
+Var PrevShortcutRev
 
 Name "${APP_NAME} ${APP_VERSION}"
 Caption "${APP_FULL_NAME} Setup"
@@ -84,11 +89,27 @@ Section "Halo 3 (Required)" SecMain
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
-  ; Start Menu shortcuts
+  ; Start Menu shortcuts: on updates, only refresh shortcuts that still exist
+  ; (unless a future release bumps SHORTCUT_REV to introduce new or renamed entries).
+  IntCmp $IsUpgrade 0 create_sm_shortcuts
+  IntCmp $PrevShortcutRev ${SHORTCUT_REV} refresh_sm_shortcuts create_sm_shortcuts refresh_sm_shortcuts
+
+  create_sm_shortcuts:
   CreateDirectory "$SMPROGRAMS\Halo 3"
   CreateShortcut "$SMPROGRAMS\Halo 3\Halo 3.lnk" "$INSTDIR\Halo3.exe" "" "$INSTDIR\Halo3.exe" 0
   CreateShortcut "$SMPROGRAMS\Halo 3\Halo 3 Setup.lnk" "$INSTDIR\Halo3.exe" "--setup" "$INSTDIR\Halo3.exe" 0
   CreateShortcut "$SMPROGRAMS\Halo 3\Uninstall Halo 3.lnk" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\Uninstall.exe" 0
+  Goto done_sm_shortcuts
+
+  refresh_sm_shortcuts:
+  IfFileExists "$SMPROGRAMS\Halo 3\Halo 3.lnk" 0 +2
+    CreateShortcut "$SMPROGRAMS\Halo 3\Halo 3.lnk" "$INSTDIR\Halo3.exe" "" "$INSTDIR\Halo3.exe" 0
+  IfFileExists "$SMPROGRAMS\Halo 3\Halo 3 Setup.lnk" 0 +2
+    CreateShortcut "$SMPROGRAMS\Halo 3\Halo 3 Setup.lnk" "$INSTDIR\Halo3.exe" "--setup" "$INSTDIR\Halo3.exe" 0
+  IfFileExists "$SMPROGRAMS\Halo 3\Uninstall Halo 3.lnk" 0 +2
+    CreateShortcut "$SMPROGRAMS\Halo 3\Uninstall Halo 3.lnk" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\Uninstall.exe" 0
+
+  done_sm_shortcuts:
 
   ; Add / Remove Programs (per-user HKCU)
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
@@ -103,12 +124,46 @@ Section "Halo 3 (Required)" SecMain
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoModify"        1
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair"        1
   WriteRegDWORD HKCU "${UNINST_KEY}" "EstimatedSize"   $0
+  WriteRegDWORD HKCU "${UNINST_KEY}" "ShortcutRevision" ${SHORTCUT_REV}
 SectionEnd
 
 Section "Desktop Shortcut" SecDesktop
   SetShellVarContext current
   CreateShortcut "$DESKTOP\Halo 3.lnk" "$INSTDIR\Halo3.exe" "" "$INSTDIR\Halo3.exe" 0
 SectionEnd
+
+Function .onInit
+  StrCpy $IsUpgrade 0
+  StrCpy $PrevShortcutRev 0
+
+  ReadRegStr $0 HKCU "${UNINST_KEY}" "InstallLocation"
+  StrCmp $0 "" check_existing_exe
+    StrCpy $IsUpgrade 1
+    Goto check_shortcut_rev
+  check_existing_exe:
+  IfFileExists "$INSTDIR\Halo3.exe" 0 check_backup_exe
+    StrCpy $IsUpgrade 1
+    Goto check_shortcut_rev
+  check_backup_exe:
+  IfFileExists "$INSTDIR\Halo3.exe.old" 0 check_shortcut_rev
+    StrCpy $IsUpgrade 1
+
+  check_shortcut_rev:
+  ClearErrors
+  ReadRegDWORD $PrevShortcutRev HKCU "${UNINST_KEY}" "ShortcutRevision"
+  IfErrors 0 +2
+    StrCpy $PrevShortcutRev 0
+
+  ; Existing v0.9.x installations already had revision 1 shortcuts created at initial install.
+  IntCmp $IsUpgrade 1 0 done_init done_init
+    IntCmp $PrevShortcutRev 0 0 +2 +2
+      StrCpy $PrevShortcutRev 1
+    ; Do not re-add the Desktop shortcut on updates if the user removed it.
+    SetShellVarContext current
+    IfFileExists "$DESKTOP\Halo 3.lnk" done_init 0
+      !insertmacro UnselectSection ${SecDesktop}
+  done_init:
+FunctionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecMain} "Installs Halo 3, the native setup launcher, ISO extractor, and Vulkan shader translator."

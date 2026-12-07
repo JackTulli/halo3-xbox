@@ -714,9 +714,9 @@ extern "C" e_async_completion network_storage_cache_load_bitmap_file(s_cache_loa
 #if !defined(_XBOX) || defined(__clang__)
             // the chunk payload's version and size are big-endian file data, which the Xbox loads natively;
             // a little-endian host must swap them (0x59c2 would read as 0xc2590000 and reject the image)
-            const long chunk_version = chunk ? (long)byte_swap_long((unsigned long)chunk->version) : 0;
-            const long chunk_data_size = chunk ? (long)byte_swap_long((unsigned long)chunk->size) : 0;
-            if (chunk && (long)chunk_size > 8 && chunk_data_size == (long)chunk_size - 8 &&
+            const long chunk_version = (chunk && chunk_size > 8u) ? (long)byte_swap_long((unsigned long)chunk->version) : -1;
+            const long chunk_data_size = (chunk && chunk_size > 8u) ? (long)byte_swap_long((unsigned long)chunk->size) : 0;
+            if (chunk && (long)chunk_size > 8 && chunk_data_size > 0 && chunk_data_size == (long)chunk_size - 8 &&
                 chunk_version >= 0 && chunk_version < 2 &&
                 network_storage_cache_load_bitmap_slot(&g_gui_custom_bitmap_storage_data, operation->destination,
                     chunk->data, chunk_data_size, operation->context))

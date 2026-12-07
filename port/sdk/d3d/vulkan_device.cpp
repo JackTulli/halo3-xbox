@@ -559,6 +559,7 @@ s_shader_pack *g_primary_pack;    // stable for prewarm workers
 s_shader_pack *g_alt_pack;
 bool g_alt_ready;
 unsigned int g_active_pack_slot; // owned by the recording thread
+uint32_t g_pack_serial = 1u;     // monotonic across init, shutdown, and F10 switches
 unsigned int g_menu_pack_toggle;
 static int vk_shader_pack_info(unsigned int *active_slot, int *alt_ready, int *primary_is_performance)
 {
@@ -679,6 +680,7 @@ s_gpu_buffer *storage_buffer_of(const s_port_vk_storage *storage, uint32_t *out_
 bool g_xenos;
 bool xenos_startup();
 void xenos_shutdown();
+void water_caches_shutdown();
 // pipeline libraries and their prewarm (shader pack version 3)
 void prewarm_start(const char *launcher_pack = nullptr, uint32_t launcher_begin = 0, uint32_t launcher_end = ~0u);
 void prewarm_stop();
@@ -710,6 +712,7 @@ void xe_readback_slot_reused(uint32_t slot);
 void xe_readback_shutdown();
 #endif
 uint32_t g_xe_texture_exports; // exports a texture's BeginExport made (0: texture binds skip the export lookup)
+uint32_t g_xe_tex_export_serial = 1; // changes when a texture export (e.texture != 0) changes state/contents
 void xe_apply_placements();
 
 // port_vk_memory_placed runs on the thread that fixes up the game's resources (the main thread),
@@ -1511,20 +1514,21 @@ struct s_record_decl {
     s_xenos_d3d_vertex_element elements[XENOS_VERTEX_MAX_ELEMENTS + 1];
 };
 s_record_decl *g_record_decls[128];
+const void *g_record_last_decl_ptr;
+const s_xenos_d3d_vertex_element *g_record_last_decl_canon;
+size_t g_record_last_decl_bytes;
 
 const void *record_declaration(const void *pointer)
 {
     if (!pointer) return nullptr;
-    static const void *s_last_ptr = nullptr;
-    static const s_xenos_d3d_vertex_element *s_last_canon = nullptr;
-    static size_t s_last_bytes = 0;
     const auto *elements = (const s_xenos_d3d_vertex_element *)pointer;
-    if (__builtin_expect(pointer == s_last_ptr && s_last_canon != nullptr &&
-                         memcmp(s_last_canon, elements, s_last_bytes) == 0, 1))
-        return s_last_canon;
     unsigned n = 0;
     while (n < XENOS_VERTEX_MAX_ELEMENTS && elements[n].stream != 0xff) ++n;
     const size_t bytes = (n + 1) * sizeof(*elements);
+    if (__builtin_expect(pointer == g_record_last_decl_ptr && g_record_last_decl_canon != nullptr &&
+                         bytes == g_record_last_decl_bytes &&
+                         memcmp(g_record_last_decl_canon, elements, bytes) == 0, 1))
+        return g_record_last_decl_canon;
     uint64_t h = bytes;
     const uint64_t *w = (const uint64_t *)elements;
     for (size_t i = 0; i < bytes / 8u; ++i)
@@ -1532,9 +1536,9 @@ const void *record_declaration(const void *pointer)
     auto &bucket = g_record_decls[h & 127u];
     for (auto *d = bucket; d; d = d->next) {
         if (d->bytes == bytes && !memcmp(d->elements, elements, bytes)) {
-            s_last_ptr = pointer;
-            s_last_canon = d->elements;
-            s_last_bytes = bytes;
+            g_record_last_decl_ptr = pointer;
+            g_record_last_decl_canon = d->elements;
+            g_record_last_decl_bytes = bytes;
             return d->elements;
         }
     }
@@ -1544,9 +1548,9 @@ const void *record_declaration(const void *pointer)
     d->bytes = bytes;
     memcpy(d->elements, elements, bytes);
     bucket = d;
-    s_last_ptr = pointer;
-    s_last_canon = d->elements;
-    s_last_bytes = bytes;
+    g_record_last_decl_ptr = pointer;
+    g_record_last_decl_canon = d->elements;
+    g_record_last_decl_bytes = bytes;
     return d->elements;
 }
 
@@ -1984,6 +1988,7 @@ static __attribute__((noinline)) bool any_chunk_newer_wide(const uint32_t *chunk
 // Fast check whether any chunk in `dirty` has stamp > `gen` (unsigned).
 static __attribute__((always_inline)) inline bool any_chunk_newer(const uint32_t *chunks, uint64_t dirty, uint32_t gen)
 {
+    if (!dirty) return false;
     if (__builtin_expect(!chunks, 0)) return true;
     if (chunks[__builtin_ctzll(dirty)] > gen) return true;
     dirty &= dirty - 1u;
@@ -2544,8 +2549,27 @@ int record_poll_query(const void *key, uint32_t *samples)
     return ready;
 }
 
+void record_reset_tex_tracking()
+{
+    g_record_bound_textures = 0;
+    memset(g_record_textures, 0, sizeof(g_record_textures));
+    memset(g_record_texture_desc, 0, sizeof(g_record_texture_desc));
+    for (uint32_t s = 0; s < PORT_VK_SAMPLER_COUNT; ++s)
+        for (uint32_t k = 0; k < 2; ++k)
+            g_record_tex_slot[s][k] = {0, 0, -1, false};
+    g_record_tex_small_n = 0;
+    g_record_tex_exact_n = 0;
+    g_record_tex_list_overflow = false;
+    __atomic_store_n(&g_read_tex_exact_count, 0u, __ATOMIC_RELEASE);
+    memset(g_read_tex_exact_hash, 0, sizeof(g_read_tex_exact_hash));
+}
+
 void record_start()
 {
+    g_record_last_decl_ptr = nullptr;
+    g_record_last_decl_canon = nullptr;
+    g_record_last_decl_bytes = 0;
+    record_reset_tex_tracking();
     const char *setting = getenv("HALO3_VK_THREAD");
     if (!g_vk || (setting && strcmp(setting, "0") == 0)) return;
     g_record.monitor = port_gpu_monitor_create();
@@ -2631,6 +2655,10 @@ void record_stop(s_record_command terminal)
             free(d);
         }
     }
+    g_record_last_decl_ptr = nullptr;
+    g_record_last_decl_canon = nullptr;
+    g_record_last_decl_bytes = 0;
+    record_reset_tex_tracking();
     g_record.monitor = nullptr;
     g_record.slabs[0] = nullptr;
     g_record.slabs[1] = nullptr;
@@ -3044,7 +3072,7 @@ gpu_sampler g_lut_sampler;
 
 // ---- logging ----
 
-// The name the renderer's log lines start with: the backend's (caps.name: "vulkan", "d3d12"; the Vulkan lines read as
+// The name the renderer's log lines start with: the backend's (caps.name: "vulkan", "metal"; the Vulkan lines read as
 // they did before the backend seam), before one is up the one being started.
 const char *g_log_name = "vulkan";
 
@@ -4995,12 +5023,14 @@ void texture_scratch_release(void *pixels, uint32_t size)
 // `resolved`: resolved_entry of the texture (slot_resolved for a draw's sampler).
 gpu_view texture_view_resolved(const s_port_vk_texture *texture, uint32_t image_dim, s_texture_entry *resolved,
                                bool *out_skip_gamma = 0, bool *cacheable = 0, s_gpu_image **out_image = 0,
-                               bool source_fetch = false)
+                               bool source_fetch = false, uint32_t *out_entry_index = 0)
 {
     if (out_skip_gamma != 0)
         *out_skip_gamma = false;
     if (out_image)
         *out_image = 0;
+    if (out_entry_index)
+        *out_entry_index = 0;
     auto view_of = [&](s_gpu_image *img) -> gpu_view {
         if (out_image)
             *out_image = img;
@@ -5016,10 +5046,15 @@ gpu_view texture_view_resolved(const s_port_vk_texture *texture, uint32_t image_
     };
     // memory a texture export wrote (version 3 pack): sampled from the export's copy, where the GPU's writes are
     gpu_view exported = GPU_NULL_HANDLE;
-    if (g_xe_texture_exports != 0 && xe_exported_texture_view(texture, image_dim, &exported, out_image))
+    if (g_xe_texture_exports != 0 && xe_exported_texture_view(texture, image_dim, &exported, out_image)) {
+        if (cacheable)
+            *cacheable = false;
         return exported;
+    }
     if (resolved != 0) {
         resolved->last_used_frame = g_presented;
+        if (out_entry_index)
+            *out_entry_index = (uint32_t)(resolved - g_textures.items) + 1u;
         if (image_dim == k_shader_pack_image_2d_array) {
             materialize_pending_7e3(resolved);
             return view_of(resolved->image);
@@ -5029,6 +5064,8 @@ gpu_view texture_view_resolved(const s_port_vk_texture *texture, uint32_t image_
     s_texture_entry *entry = texture_entry(texture->key, false);
     if (entry && entry->resolved && entry->image) {
         entry->last_used_frame = g_presented;
+        if (out_entry_index)
+            *out_entry_index = (uint32_t)(entry - g_textures.items) + 1u;
         if (image_dim == k_shader_pack_image_2d_array) {
             materialize_pending_7e3(entry);
             return view_of(entry->image);
@@ -5040,6 +5077,8 @@ gpu_view texture_view_resolved(const s_port_vk_texture *texture, uint32_t image_
     if (!entry)
         return GPU_NULL_HANDLE;
     entry->last_used_frame = g_presented;
+    if (out_entry_index)
+        *out_entry_index = (uint32_t)(entry - g_textures.items) + 1u;
     const s_xenos_texture_desc &desc = texture->source.desc;
     const uint32_t generation = touch_generation(texture->key) + texture->generation;
     // A 3D texture the DX11 shader declares as a Texture2DArray (the lightmaps: lightprobe_texture_array and
@@ -5764,17 +5803,20 @@ void write_pc_members(s_shader_entry *entry, uint32_t binding, const s_port_vk_d
         write_pc_member(entry, k, binding, data, size, g_index_range, 8);
 }
 
+struct s_decl_fast { const void *key; uint32_t index_1based; };
+s_decl_fast g_decl_fast[64];
+
 const s_xenos_vertex_declaration *declaration_for(const void *elements, uint32_t *out_hash)
 {
     if (elements == 0)
         return 0;
-    struct s_decl_fast { const void *key; uint32_t index_1based; };
-    static s_decl_fast g_decl_fast[64];
     auto &slot = g_decl_fast[(((uintptr_t)elements * 11400714819323198485ull) >> 58) & 63u];
     if (__builtin_expect(slot.key == elements && slot.index_1based != 0 && slot.index_1based <= g_declarations.count, 1)) {
         const auto &e = g_declarations.items[slot.index_1based - 1u];
-        *out_hash = e.hash;
-        return &e.declaration;
+        if (__builtin_expect(e.key == elements, 1)) {
+            *out_hash = e.hash;
+            return &e.declaration;
+        }
     }
     uint32_t index;
     if (map_find(&g_declaration_index, key_of(elements), &index)) {
@@ -6011,7 +6053,8 @@ bool upload_vertices(const s_port_vk_stream &stream, const s_xenos_vertex_declar
                 }
                 if (ls.entry_index <= g_buffers.count) {
                     s_buffer_entry *fast = &g_buffers.items[ls.entry_index - 1u];
-                    if (__builtin_expect(fast->buffer != 0 && !fast->dynamic && fast->key == stream.key &&
+                    if (__builtin_expect(fast->buffer != 0 && fast->buffer == ls.buffer &&
+                                         !fast->dynamic && fast->key == stream.key &&
                                          (fast->touch_epoch == touch_epoch || fast->generation == touch_generation(stream.key)), 1)) {
                         if (fast->touch_epoch != touch_epoch) fast->touch_epoch = touch_epoch;
                         if (fast->last_used_frame != g_presented) fast->last_used_frame = g_presented;
@@ -6041,7 +6084,8 @@ bool upload_vertices(const s_port_vk_stream &stream, const s_xenos_vertex_declar
             }
             if (vc->entry_index <= g_buffers.count) {
                 s_buffer_entry *fast = &g_buffers.items[vc->entry_index - 1u];
-                if (fast->buffer != 0 && !fast->dynamic && fast->key == stream.key &&
+                if (fast->buffer != 0 && fast->buffer == vc->buffer &&
+                    !fast->dynamic && fast->key == stream.key &&
                     (fast->touch_epoch == touch_epoch || fast->generation == touch_generation(stream.key))) {
                     if (fast->touch_epoch != touch_epoch) fast->touch_epoch = touch_epoch;
                     if (fast->last_used_frame != g_presented) fast->last_used_frame = g_presented;
@@ -6065,9 +6109,9 @@ bool upload_vertices(const s_port_vk_stream &stream, const s_xenos_vertex_declar
     const uint8_t *source = vertex_bytes(stream, s, stream.offset);
     if (stream.key == 0) // user-pointer data (DrawVerticesUP): this draw only
         return upload_vertices_to_ring(stream, declaration, s, packed_prt, vertices, range, out);
-    const uint64_t key = key_of(stream.key) ^ (uint64_t)mix32(stream.offset * 31u + s);
     const uint32_t signature =
         stream_layout_hash(declaration, s) ^ mix32(stream.stride) ^ (stream.big_endian ? 0x80000000u : 0u);
+    const uint64_t key = key_of(stream.key) ^ (uint64_t)mix32(stream.offset * 31u + s) ^ ((uint64_t)signature << 32);
     const uint32_t generation = touch_generation(stream.key);
     uint32_t index;
     s_buffer_entry *entry = 0;
@@ -6244,7 +6288,7 @@ bool upload_indices(const s_port_vk_indices &indices, uint32_t first, uint32_t c
         const uint64_t key = key_of(indices.key) ^ (uint64_t)mix32(signature);
         uint32_t &cached = g_index_cache[mix64(key) & (k_index_cache_size - 1u)];
         uint32_t index;
-        if (cached && g_buffers.items[cached - 1].key == indices.key &&
+        if (cached && cached <= g_buffers.count && g_buffers.items[cached - 1].key == indices.key &&
             g_buffers.items[cached - 1].signature == signature) {
             entry = &g_buffers.items[cached - 1];
         } else if (map_find(&g_index_buffer_index, key, &index)) {
@@ -6811,6 +6855,7 @@ static bool identity_fetch_scale_offset(uint32_t *offset)
 
 struct s_source_tex_slot_cache {
     uint32_t view_epoch, touch_epoch, sampler_gen, generation;
+    uint32_t export_serial, entry_index;
     const void *key, *base, *mip;
     s_texture_entry *resolved_ptr, *textures_base;
     uint32_t resolve_epoch, resolve_serial, res_scale;
@@ -6833,6 +6878,7 @@ struct s_source_tex_key_cache {
     const void *key, *base, *mip;
     gpu_view view;
     uint32_t view_epoch, touch_epoch, generation, image_dim;
+    uint32_t export_serial, entry_index;
     bool want_linear, has_custom_scale;
     // Warm metadata + per-stage table indices
     s_xenos_texture_desc desc;
@@ -6856,6 +6902,22 @@ struct s_source_samp_slot_cache {
     gpu_sampler table_sampler[2];
 };
 static s_source_samp_slot_cache g_source_samp_cache[PORT_VK_SAMPLER_COUNT];
+
+struct s_source_draw_cache {
+    uint32_t pack_serial;
+    uint64_t fmt_sig, state_frame;
+    uint32_t bias_sig, stencil_format;
+    uint32_t vs_index, ps_index, decl_hash, topology, slots, state_gen, scale, fc0, fc1;
+    uint32_t fill_mode, blend_factor;
+    uint32_t blend_control[4], color_write_enable[4];
+    uint32_t cull_mode, z_enable, z_write_enable, z_func, depth_bias, slope_scale_depth_bias, stencil_enable;
+    uint32_t used_streams, stage_mask;
+    bool restart, is_dynamic;
+    s_gpu_pipeline *pipeline;
+    s_gpu_fp_dynamic_state dynamic;
+};
+static s_source_draw_cache g_src_draw_cache[256][2];
+static uint8_t g_src_draw_lru[256];
 
 static void write_source_descriptor(gpu_bind_group set, const s_gpu_fp_descriptor &d)
 {
@@ -7192,7 +7254,7 @@ bool write_stage_set(s_draw_geometry draw, const s_gpu_pipeline *pipeline, uint3
             uint64_t dirty = shader->stage_float_chunks;
             if (dirty && stage_float_gen == 0) {
                 dirty = 1;
-            } else if (stage_float_gen == shader->stage_cache_float_gen) {
+            } else if (!dirty || stage_float_gen == shader->stage_cache_float_gen) {
                 dirty = 0;
             } else {
                 const uint32_t *chunks = stage ? draw->ps_chunk_gen : draw->vs_chunk_gen;
@@ -7452,6 +7514,7 @@ bool write_stage_set(s_draw_geometry draw, const s_gpu_pipeline *pipeline, uint3
                         const bool fast_gen_hit = g_vk && tc.view != GPU_NULL_HANDLE &&
                             sgen != 0 && tc.sampler_gen == sgen &&
                             tc.view_epoch == view_epoch && tc.resolve_epoch == resolve_epoch &&
+                            tc.export_serial == g_xe_tex_export_serial &&
                             tc.image_dim == image_dim && tc.want_linear == want_fetch &&
                             (tc.resolved_ptr == nullptr
                                 ? (tc.touch_epoch == touch_epoch ||
@@ -7468,13 +7531,19 @@ bool write_stage_set(s_draw_geometry draw, const s_gpu_pipeline *pipeline, uint3
                                tc.resolve_serial == resolved->resolve_serial && tc.res_scale == res_scale &&
                                resolved->pending_7e3_owner == 0 && resolved->pending_7e3_image == 0));
                         if (fast_gen_hit || (g_vk && tc.view != GPU_NULL_HANDLE &&
-                            tc.view_epoch == view_epoch && resolved_ok &&
+                            tc.view_epoch == view_epoch && tc.export_serial == g_xe_tex_export_serial && resolved_ok &&
                             tc.key == texture.key && tc.base == texture.source.base && tc.mip == texture.source.mip &&
                             tc.image_dim == image_dim && tc.want_linear == want_fetch &&
                             texture_desc_equal(tc.desc, texture.source.desc) &&
                             fetch_equal(tc.fetch, texture.source.fetch_constant))) {
-                            if (resolved) resolved->last_used_frame = g_presented;
-                            else { tc.touch_epoch = touch_epoch; tc.resolve_epoch = resolve_epoch; }
+                            if (resolved) {
+                                resolved->last_used_frame = g_presented;
+                            } else {
+                                tc.touch_epoch = touch_epoch;
+                                tc.resolve_epoch = resolve_epoch;
+                                if (tc.entry_index != 0 && tc.entry_index <= g_textures.count)
+                                    g_textures.items[tc.entry_index - 1u].last_used_frame = g_presented;
+                            }
                             if (!fast_gen_hit) tc.sampler_gen = sgen;
                             view = tc.view;
                             tex_slot_cached = true;
@@ -7495,12 +7564,15 @@ bool write_stage_set(s_draw_geometry draw, const s_gpu_pipeline *pipeline, uint3
                                           (k_source_tex_key_cache_size - 1u);
                                 auto &tk = g_source_tex_key_cache[tk_slot];
                                 if (tk.key == texture.key && tk.view != GPU_NULL_HANDLE && tk.view_epoch == view_epoch &&
+                                    tk.export_serial == g_xe_tex_export_serial &&
                                     tk.base == texture.source.base && tk.mip == texture.source.mip &&
                                     tk.image_dim == image_dim && tk.want_linear == want_fetch &&
                                     texture_desc_equal(tk.desc, texture.source.desc) &&
                                     fetch_equal(tk.fetch, texture.source.fetch_constant) &&
                                     (tk.touch_epoch == touch_epoch || tk.generation == touch_generation(texture.key))) {
                                     tk.touch_epoch = touch_epoch;
+                                    if (tk.entry_index != 0 && tk.entry_index <= g_textures.count)
+                                        g_textures.items[tk.entry_index - 1u].last_used_frame = g_presented;
                                     view = tk.view;
                                     key_hit = true;
                                     if (want_fetch && tk.has_custom_scale) {
@@ -7516,6 +7588,8 @@ bool write_stage_set(s_draw_geometry draw, const s_gpu_pipeline *pipeline, uint3
                                     tc.touch_epoch = touch_epoch;
                                     tc.sampler_gen = sgen;
                                     tc.generation = tk.generation;
+                                    tc.export_serial = tk.export_serial;
+                                    tc.entry_index = tk.entry_index;
                                     tc.key = tk.key;
                                     tc.base = tk.base;
                                     tc.mip = tk.mip;
@@ -7542,9 +7616,12 @@ bool write_stage_set(s_draw_geometry draw, const s_gpu_pipeline *pipeline, uint3
                             }
                             if (!key_hit) {
                                 bool linear = false;
+                                bool view_cacheable = true;
+                                uint32_t tex_entry_idx = 0;
                                 called_texture_view = true;
                                 view = texture_view_resolved(&texture, image_dim, resolved,
-                                                             want_fetch ? &linear : 0, 0, 0, want_fetch);
+                                                             want_fetch ? &linear : 0, &view_cacheable, 0, want_fetch,
+                                                             &tex_entry_idx);
                                 bool row_custom = false;
                                 float row_scale[4] = {1.0f, 1.0f, 1.0f, 1.0f};
                                 if (want_fetch) {
@@ -7566,14 +7643,16 @@ bool write_stage_set(s_draw_geometry draw, const s_gpu_pipeline *pipeline, uint3
                                         memcpy(fetch_scale[bind_slot - 100u], row_scale, sizeof(row_scale));
                                     }
                                 }
-                                const bool can_cache_resolved = resolved == nullptr ||
-                                    (resolved->pending_7e3_owner == 0 && resolved->pending_7e3_image == 0);
+                                const bool can_cache_resolved = view_cacheable && (resolved == nullptr ||
+                                    (resolved->pending_7e3_owner == 0 && resolved->pending_7e3_image == 0));
                                 if (g_vk && view != GPU_NULL_HANDLE && can_cache_resolved) {
                                     const uint32_t tgen = (!resolved && texture.key) ? touch_generation(texture.key) : 0u;
                                     tc.view_epoch = view_epoch;
                                     tc.touch_epoch = touch_epoch;
                                     tc.sampler_gen = sgen;
                                     tc.generation = tgen;
+                                    tc.export_serial = g_xe_tex_export_serial;
+                                    tc.entry_index = tex_entry_idx;
                                     tc.key = texture.key;
                                     tc.base = texture.source.base;
                                     tc.mip = texture.source.mip;
@@ -7595,6 +7674,8 @@ bool write_stage_set(s_draw_geometry draw, const s_gpu_pipeline *pipeline, uint3
                                         tk.view_epoch = view_epoch;
                                         tk.touch_epoch = touch_epoch;
                                         tk.generation = tgen;
+                                        tk.export_serial = g_xe_tex_export_serial;
+                                        tk.entry_index = tex_entry_idx;
                                         tk.key = texture.key;
                                         tk.base = texture.source.base;
                                         tk.mip = texture.source.mip;
@@ -8899,12 +8980,8 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
     for (uint32_t i = 0; i < kind_count && g_gpu == 0; i++) {
         const uint32_t kind = kinds[i];
         g_log_name = gpu_backend_name(kind);
-        const char *path = gpu_backend_shader_pack(kind);
-        if (!path) {
-            const char *explicit_pack = getenv("HALO3_SHADER_PACK");
-            if (explicit_pack && *explicit_pack)
-                path = explicit_pack;
-        }
+        const char *explicit_pack = getenv("HALO3_SHADER_PACK");
+        const char *path = explicit_pack && *explicit_pack ? explicit_pack : 0;
         const bool discover_abi6 = kind == k_gpu_backend_vulkan && path == 0;
         for (uint32_t attempt = 0; attempt < (discover_abi6 ? 2u : 1u) && !g_gpu; ++attempt) {
             shader_pack_close(g_pack);
@@ -9029,7 +9106,7 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
                 port_write_error(module_format_name(shader_pack_module_format(g_pack)));
                 port_write_error(" modules, this renderer takes ");
                 port_write_error(module_format_name(g_gpu->caps.shader_module_format));
-                port_write_error(" (HALO3_SHADER_PACK or HALO3_SHADER_PACK_DXIL)\n");
+                port_write_error(" (HALO3_SHADER_PACK)\n");
                 why = "the shader pack is for another renderer";
             } else if (abi6 && !gpu_fp_supports_xenos_abi6(vk)) {
                 why = "the device lacks ABI 6 buffer address or descriptor indexing support";
@@ -9160,6 +9237,8 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
         return fail("Xenos shader pack", "the device cannot run the translated shaders (see above)");
     if (g_vk || g_xenos)
         prewarm_start();
+    if (++g_pack_serial == 0u)
+        g_pack_serial = 1u;
     if (g_alt_ready && g_alt_pack == g_replay_pack) {
         g_active_pack_slot = 1;
         g_pack = g_alt_pack;
@@ -9280,9 +9359,15 @@ void PORT_MS_ABI port_vulkan_device_shutdown(void)
             gpu_pipeline_destroy(g_gpu, g_compute_pipelines.items[i].pipeline);
     for (uint32_t i = 0; i < g_samplers.count; i++)
         gpu_sampler_destroy(g_gpu, g_samplers.items[i].sampler);
+    if (g_pending_7e3_spare != 0)
+        gpu_image_destroy(g_gpu, g_pending_7e3_spare);
     for (uint32_t i = 0; i < g_textures.count; i++) {
         if (g_textures.items[i].image != 0)
             gpu_image_destroy(g_gpu, g_textures.items[i].image);
+        if (g_textures.items[i].pending_7e3_image != 0)
+            gpu_image_destroy(g_gpu, g_textures.items[i].pending_7e3_image);
+        if (g_textures.items[i].guest != 0)
+            gpu_image_destroy(g_gpu, g_textures.items[i].guest);
         if (g_textures.items[i].readback != 0)
             gpu_buffer_destroy(g_gpu, g_textures.items[i].readback);
         if (g_textures.items[i].readback_image != 0)
@@ -9293,6 +9378,9 @@ void PORT_MS_ABI port_vulkan_device_shutdown(void)
             if (g_textures.items[i].converted[c] != 0)
                 gpu_image_destroy(g_gpu, g_textures.items[i].converted[c]);
     }
+    for (uint32_t i = 0; i < g_export_buffers.count; i++)
+        if (g_export_buffers.items[i].storage != 0)
+            port_vulkan_storage_destroy(g_export_buffers.items[i].storage);
     for (uint32_t i = 0; i < g_targets.count; i++) {
         if (g_targets.items[i].shell_image)
             gpu_image_destroy(g_gpu, g_targets.items[i].shell_image);
@@ -9363,10 +9451,16 @@ void PORT_MS_ABI port_vulkan_device_shutdown(void)
     gpu_backend_destroy(g_gpu);
     g_back_buffer = 0;
     g_pack = 0;
+    if (++g_pack_serial == 0u)
+        g_pack_serial = 1u;
     g_gpu = 0;
     g_vk = 0;
     g_xe_abi6 = false;
     g_active_query = 0;
+    g_queries.release();
+    map_free(&g_query_index);
+    g_export_buffers.release();
+    map_free(&g_export_index);
     g_pipelines.release();
     g_compute_pipelines.release();
     g_samplers.release();
@@ -9384,6 +9478,7 @@ void PORT_MS_ABI port_vulkan_device_shutdown(void)
         for (auto &entry : g_shaders.items[i].slots) free(entry.bindings);
     g_shaders.release();
     g_declarations.release();
+    memset(g_decl_fast, 0, sizeof(g_decl_fast));
     map_free(&g_pipeline_index);
     map_free(&g_texture_index);
     map_free(&g_alt_texture_index);
@@ -9394,13 +9489,26 @@ void PORT_MS_ABI port_vulkan_device_shutdown(void)
     g_last_index_entry = 0;
     memset(g_vertex_cache, 0, sizeof(g_vertex_cache));
     memset(g_last_stream_cache, 0, sizeof(g_last_stream_cache));
-    __atomic_store_n(&g_read_tex_exact_count, 0u, __ATOMIC_RELEASE);
-    memset(g_read_tex_exact_hash, 0, sizeof(g_read_tex_exact_hash));
-    memset(g_record_tex_slot, 0, sizeof(g_record_tex_slot));
+    memset(g_slot_resolved, 0, sizeof(g_slot_resolved));
+    memset(g_source_sets, 0, sizeof(g_source_sets));
+    memset(g_source_uniform_meta, 0, sizeof(g_source_uniform_meta));
+    memset(g_source_tex_cache, 0, sizeof(g_source_tex_cache));
+    memset(g_source_tex_key_cache, 0, sizeof(g_source_tex_key_cache));
+    memset(g_source_samp_cache, 0, sizeof(g_source_samp_cache));
+    memset(g_src_draw_cache, 0, sizeof(g_src_draw_cache));
+    memset(g_src_draw_lru, 0, sizeof(g_src_draw_lru));
+    g_identity_fetch_scale_frame = 0;
+    g_identity_fetch_scale_offset = 0;
+    memset(g_identity_fetch_scale_table_frame, 0, sizeof(g_identity_fetch_scale_table_frame));
+    memset(g_identity_fetch_scale_table_set, 0, sizeof(g_identity_fetch_scale_table_set));
+    memset(g_identity_fetch_scale_table_index, 0, sizeof(g_identity_fetch_scale_table_index));
+    record_reset_tex_tracking();
     map_free(&g_shader_index);
     memset(g_shader_lookup_cache, 0, sizeof(g_shader_lookup_cache));
     map_free(&g_declaration_index);
     map_free(&g_touches);
+    resource_touch_changed();
+    water_caches_shutdown();
     {
         s_memory_records_lock lock;
         map_free(&g_resolved_memory);
@@ -10987,21 +11095,6 @@ void PORT_MS_ABI port_vk_draw(const s_port_vk_draw *packet, uint64_t dirty_mask,
             report(key_of(draw->vertex_shader) ^ 0x75637031u,
                    "user clip planes on with a vertex shader that has no clip-plane cbuffer member (not clipped)");
     }
-    struct s_source_draw_cache {
-        s_shader_pack *pack;
-        uint64_t fmt_sig, state_frame;
-        uint32_t bias_sig, stencil_format;
-        uint32_t vs_index, ps_index, decl_hash, topology, slots, state_gen, scale, fc0, fc1;
-        uint32_t fill_mode, blend_factor;
-        uint32_t blend_control[4], color_write_enable[4];
-        uint32_t cull_mode, z_enable, z_write_enable, z_func, depth_bias, slope_scale_depth_bias, stencil_enable;
-        uint32_t used_streams, stage_mask;
-        bool restart, is_dynamic;
-        s_gpu_pipeline *pipeline;
-        s_gpu_fp_dynamic_state dynamic;
-    };
-    static s_source_draw_cache g_src_draw_cache[256][2];
-    static uint8_t g_src_draw_lru[256];
     const auto &rs = draw->state;
     const uint32_t res_scale = g_pass_depth && rs.slope_scale_depth_bias ? bound_res_scale() : 1u;
     uint64_t fmt_sig = (uint64_t)(g_pass_depth != 0) | ((uint64_t)(g_pass_depth_format & 0xffu) << 8);
@@ -11021,7 +11114,7 @@ void PORT_MS_ABI port_vk_draw(const s_port_vk_draw *packet, uint64_t dirty_mask,
         (rs.blend_control[0] * 374761393u) ^ (rs.color_write_enable[0] << 4) ^ (rs.fill_mode << 2));
     const uint32_t cache_set = cache_h & 255u;
     auto check_way = [&](const s_source_draw_cache &e, bool &out_exact) __attribute__((always_inline)) -> bool {
-        if (e.pack != g_pack || e.pipeline == 0 ||
+        if (e.pack_serial != g_pack_serial || e.pipeline == 0 ||
             e.vs_index != vs->shader_index || e.ps_index != ps_index || e.decl_hash != declaration_hash ||
             e.topology != topology || e.restart != restart || e.slots != slots ||
             e.fmt_sig != fmt_sig || e.bias_sig != bias_sig || e.fc0 != fc0 || e.fc1 != fc1)
@@ -11110,7 +11203,7 @@ void PORT_MS_ABI port_vk_draw(const s_port_vk_draw *packet, uint64_t dirty_mask,
                 stage_mask = gpu_fp_pipeline_source_indexed_mask(g_vk, pipeline);
                 gpu_fp_translate_dynamic_state(&state, &dc.dynamic);
                 dyn_ptr = &dc.dynamic;
-                dc.pack = g_pack;
+                dc.pack_serial = g_pack_serial;
                 dc.fmt_sig = fmt_sig;
                 dc.bias_sig = bias_sig;
                 dc.stencil_format = state.stencil_format;
@@ -11204,7 +11297,7 @@ void PORT_MS_ABI port_vk_draw(const s_port_vk_draw *packet, uint64_t dirty_mask,
     }
 
     gpu_bind_group vs_set = GPU_NULL_HANDLE, ps_set = GPU_NULL_HANDLE;
-    [[clang::uninitialized]] uint32_t indices[k_source_vertex_indices + k_source_pixel_indices];
+    uint32_t indices[k_source_vertex_indices + k_source_pixel_indices] = {};
     uint32_t vs_count = 0, ps_count = 0;
     if (!have_stage_sets && g_vk)
         draw_view_epoch = gpu_fp_source_stage_sets(g_vk, stage_sets);
@@ -11953,13 +12046,6 @@ void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const in
                 entry->d3d_format = desc.d3d_format;
                 entry->width = desc.width;
                 entry->height = desc.height;
-                if (entry->pending_7e3_owner != 0 || entry->pending_7e3_image != 0) {
-                    entry->pending_7e3_owner = 0;
-                    entry->pending_7e3_content = 0;
-                    release_pending_7e3_image(entry);
-                    if (g_pending_7e3_texture == (uint32_t)(entry - g_textures.items) + 1u)
-                        g_pending_7e3_texture = 0;
-                }
                 if (destination->source.base != 0) {
                     s_memory_records_lock lock;
                     map_set(&g_resolved_memory, key_of(destination->source.base), (uint32_t)(entry - g_textures.items) + 1u);
@@ -11980,6 +12066,21 @@ void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const in
                     w = dest_x < level_w ? level_w - dest_x : 0u;
                 if (dest_y + h > level_h)
                     h = dest_y < level_h ? level_h - dest_y : 0u;
+                if ((entry->pending_7e3_owner != 0 || entry->pending_7e3_image != 0) &&
+                    w != 0 && h != 0 && !(depth && (dest_level != 0 || dest_slice != 0))) {
+                    const bool overwrites_all = !depth && !dest_level && !dest_slice && !dest_x && !dest_y &&
+                        w == desc.width && h == desc.height &&
+                        desc.dimension == k_xenos_dimension_2d && levels == 1 && layers == 1;
+                    if (overwrites_all) {
+                        entry->pending_7e3_owner = 0;
+                        entry->pending_7e3_content = 0;
+                        release_pending_7e3_image(entry);
+                        if (g_pending_7e3_texture == (uint32_t)(entry - g_textures.items) + 1u)
+                            g_pending_7e3_texture = 0;
+                    } else {
+                        materialize_pending_7e3(entry);
+                    }
+                }
                 // the rectangle so far is in guest pixels; the images are ss times as large (HALO3_RES_SCALE)
                 const int n = (int)ss;
                 const uint32_t hw = w * ss, hh = h * ss;
@@ -12644,6 +12745,11 @@ static void switch_shader_pack_after_present()
         __atomic_store_n(&g_active_pack_slot, slot, __ATOMIC_RELEASE);
         g_pack = slot ? g_alt_pack : g_primary_pack;
         g_xenos = slot == 0;
+        if (++g_pack_serial == 0u)
+            g_pack_serial = 1u;
+        memset(g_src_draw_cache, 0, sizeof(g_src_draw_cache));
+        memset(g_src_draw_lru, 0, sizeof(g_src_draw_lru));
+        xe_invalidate_draw_caches();
         ms = g_pack_clock_frequency > 0 ? (frame_stats_now() - start) * 1000.0 / g_pack_clock_frequency : 0.0;
         char message[128];
         snprintf(message, sizeof(message), "shader pack: switched to %s (%.6f ms)\n", slot ? "performance" : "original", ms);
@@ -13562,6 +13668,16 @@ bool fetch_element(const s_port_vk_stream &stream, const s_xenos_d3d_vertex_elem
     }
 }
 
+struct s_pmv_cache_entry {
+    const void *key, *data;
+    uint32_t decl_hash, offset_bytes, size_bytes, stride, big_endian, generation;
+    uint32_t count, ring_offset;
+    uint64_t ring_frame;
+    void *host;
+    uint32_t capacity;
+};
+s_pmv_cache_entry g_pmv[64];
+
 // Model particles fetch a variant's vertices by index, independently of the particle record stream.
 // Cache unpacked static particle-model vertices across draws and frames, plus the frame's ring offset.
 bool particle_model_vertices(s_draw_geometry draw, uint32_t *offset, uint32_t *size)
@@ -13594,15 +13710,6 @@ bool particle_model_vertices(s_draw_geometry draw, uint32_t *offset, uint32_t *s
     const bool single_static = s0.key != 0 &&
         elements[1]->stream == elements[0]->stream && elements[2]->stream == elements[0]->stream;
     if (single_static) {
-        struct s_pmv_cache {
-            const void *key, *data;
-            uint32_t decl_hash, offset_bytes, size_bytes, stride, big_endian, generation;
-            uint32_t count, ring_offset;
-            uint64_t ring_frame;
-            s_vertex *host;
-            uint32_t capacity;
-        };
-        static s_pmv_cache g_pmv[64];
         const uint32_t h = mix32((uint32_t)key_of(s0.key) ^ hash ^ s0.offset ^ (s0.size << 7));
         auto &c = g_pmv[h & 63u];
         const uint32_t gen = touch_generation(s0.key);
@@ -13621,13 +13728,14 @@ bool particle_model_vertices(s_draw_geometry draw, uint32_t *offset, uint32_t *s
             return true;
         }
         if (c.capacity < count) {
-            auto *grown = (s_vertex *)realloc(c.host, bytes);
+            auto *grown = realloc(c.host, bytes);
             if (grown) { c.host = grown; c.capacity = count; }
         }
         if (c.host && c.capacity >= count) {
+            auto *host_verts = static_cast<s_vertex *>(c.host);
             for (uint32_t v = 0; v < count; v++)
                 for (unsigned i = 0; i < 3; i++)
-                    if (!fetch_element(s0, elements[i], v, c.host[v].attribute[i]))
+                    if (!fetch_element(s0, elements[i], v, host_verts[v].attribute[i]))
                         return false;
             void *dst = ring_alloc(bytes, k_storage_alignment, offset);
             if (!dst) return false;
@@ -13791,8 +13899,9 @@ s_water_factor_buffer g_water_factor_buffers[16];
 const float *water_factors_for(const void *data, uint32_t size)
 {
     const uint8_t *p = (const uint8_t *)data;
+    const uint32_t cur_water_frame = g_presented + 1u;
     for (const s_water_factor_buffer &buffer : g_water_factor_buffers)
-        if (buffer.base != 0 && buffer.factors != 0 && buffer.frame == g_frame_serial && p >= buffer.base &&
+        if (buffer.base != 0 && buffer.factors != 0 && buffer.frame == cur_water_frame && p >= buffer.base &&
             size <= buffer.size && (uint32_t)(p - buffer.base) <= buffer.size - size && ((p - buffer.base) & 3) == 0)
             return buffer.factors + (p - buffer.base) / 4;
     return 0;
@@ -13802,12 +13911,13 @@ const float *water_factors_for(const void *data, uint32_t size)
 s_water_factor_buffer *water_factor_buffer(const void *base, uint32_t size)
 {
     s_water_factor_buffer *slot = 0;
+    const uint32_t cur_water_frame = g_presented + 1u;
     for (s_water_factor_buffer &buffer : g_water_factor_buffers) {
         if (buffer.base == (const uint8_t *)base) {
             slot = &buffer;
             break;
         }
-        if (slot == 0 && buffer.frame != g_frame_serial)
+        if (slot == 0 && buffer.frame != cur_water_frame)
             slot = &buffer;
     }
     if (slot == 0)
@@ -13821,9 +13931,20 @@ s_water_factor_buffer *water_factor_buffer(const void *base, uint32_t size)
     }
     slot->base = (const uint8_t *)base;
     slot->size = size;
-    slot->frame = g_frame_serial;
+    slot->frame = cur_water_frame;
     return slot;
 }
+
+struct s_water_pos_cache {
+    uint32_t decl_hash, count, touch_epoch, stream_mask;
+    int32_t first;
+    const void *s_key[PORT_VK_MAX_STREAMS], *s_data[PORT_VK_MAX_STREAMS];
+    uint32_t s_off[PORT_VK_MAX_STREAMS], s_size[PORT_VK_MAX_STREAMS], s_gen[PORT_VK_MAX_STREAMS];
+    float *pos; // count * 9 (3 corners * xyz)
+    uint8_t *valid;
+    uint32_t capacity;
+};
+s_water_pos_cache g_water_pos_cache[256];
 
 // The water_tessellation draw (inside BeginExport of the factor buffer): `count` triangles from `start`, the levels of
 // each as floats 3 * (start + i + c131.x) + edge of the export (kept by the device: water_factor_buffer).
@@ -13849,16 +13970,6 @@ void water_tessellation_factors(s_draw_geometry draw, uint32_t start, uint32_t c
     }
     float *out = buffer->factors;
     const uint32_t capacity = g_export.size / 4u;
-    struct s_water_pos_cache {
-        uint32_t decl_hash, count, touch_epoch, stream_mask;
-        int32_t first;
-        const void *s_key[PORT_VK_MAX_STREAMS], *s_data[PORT_VK_MAX_STREAMS];
-        uint32_t s_off[PORT_VK_MAX_STREAMS], s_size[PORT_VK_MAX_STREAMS], s_gen[PORT_VK_MAX_STREAMS];
-        float *pos; // count * 9 (3 corners * xyz)
-        uint8_t *valid;
-        uint32_t capacity;
-    };
-    static s_water_pos_cache g_water_pos_cache[256];
     const int64_t first_t = (int64_t)start + offset;
     uint32_t wp_mask = 0;
     const s_xenos_d3d_vertex_element *wp_elems[] = {
@@ -14002,6 +14113,45 @@ uint32_t water_segments(float level, float minimum, float maximum, float scale)
 
 uint32_t water_grid_index(uint32_t n, uint32_t b, uint32_t c) { return c * (n + 1u) - c * (c - 1u) / 2u + b; }
 
+struct s_water_patch_cache {
+    uint32_t decl_hash, first, patches, touch_epoch, stream_mask;
+    const void *s_key[PORT_VK_MAX_STREAMS], *s_data[PORT_VK_MAX_STREAMS];
+    uint32_t s_off[PORT_VK_MAX_STREAMS], s_size[PORT_VK_MAX_STREAMS], s_gen[PORT_VK_MAX_STREAMS];
+    float *corners; // patches * k_water_patch_corner_floats
+    uint8_t *valid; // patches
+    uint32_t capacity;
+};
+s_water_patch_cache g_water_cache[256];
+float *g_water_vertex_data;
+uint32_t *g_water_index_data;
+uint32_t g_water_vertex_capacity, g_water_index_capacity;
+
+void water_caches_shutdown()
+{
+    for (auto &c : g_pmv)
+        free(c.host);
+    memset(g_pmv, 0, sizeof(g_pmv));
+    for (auto &b : g_water_factor_buffers)
+        free(b.factors);
+    memset(g_water_factor_buffers, 0, sizeof(g_water_factor_buffers));
+    for (auto &wpc : g_water_pos_cache) {
+        free(wpc.pos);
+        free(wpc.valid);
+    }
+    memset(g_water_pos_cache, 0, sizeof(g_water_pos_cache));
+    for (auto &wc : g_water_cache) {
+        free(wc.corners);
+        free(wc.valid);
+    }
+    memset(g_water_cache, 0, sizeof(g_water_cache));
+    free(g_water_vertex_data);
+    free(g_water_index_data);
+    g_water_vertex_data = nullptr;
+    g_water_index_data = nullptr;
+    g_water_vertex_capacity = 0;
+    g_water_index_capacity = 0;
+}
+
 // Pack the three corners of each water triangle. The trailing three floats are either the GPU edge factors
 // (one control point per patch) or the barycentrics of each expanded CPU grid vertex.
 void water_draw_patches(s_draw_geometry draw, uint32_t first, uint32_t patches, const float *factors,
@@ -14018,9 +14168,10 @@ void water_draw_patches(s_draw_geometry draw, uint32_t first, uint32_t patches, 
     const s_xenos_d3d_vertex_element *lightmap = water_element(declaration, k_xenos_declusage_texcoord, 1);
     const s_xenos_d3d_vertex_element *local_info = water_element(declaration, k_xenos_declusage_position, 1);
     const s_xenos_d3d_vertex_element *base_texcoord = water_element(declaration, k_xenos_declusage_position, 3);
-    static float *vertex_data;
-    static uint32_t *index_data;
-    static uint32_t vertex_capacity, index_capacity;
+    float *&vertex_data = g_water_vertex_data;
+    uint32_t *&index_data = g_water_index_data;
+    uint32_t &vertex_capacity = g_water_vertex_capacity;
+    uint32_t &index_capacity = g_water_index_capacity;
     if (gpu_tessellation && patches > vertex_capacity) {
         float *grown = (float *)realloc(vertex_data, (size_t)patches * k_water_patch_floats * sizeof(float));
         if (grown) {
@@ -14051,15 +14202,6 @@ void water_draw_patches(s_draw_geometry draw, uint32_t first, uint32_t patches, 
             factors = 0;
         }
     }
-    struct s_water_patch_cache {
-        uint32_t decl_hash, first, patches, touch_epoch, stream_mask;
-        const void *s_key[PORT_VK_MAX_STREAMS], *s_data[PORT_VK_MAX_STREAMS];
-        uint32_t s_off[PORT_VK_MAX_STREAMS], s_size[PORT_VK_MAX_STREAMS], s_gen[PORT_VK_MAX_STREAMS];
-        float *corners; // patches * k_water_patch_corner_floats
-        uint8_t *valid; // patches
-        uint32_t capacity;
-    };
-    static s_water_patch_cache g_water_cache[256];
     const uint32_t w_touch = __atomic_load_n(&g_port_vk_resource_touch_epoch, __ATOMIC_ACQUIRE);
     uint32_t w_used_mask = 0;
     const s_xenos_d3d_vertex_element *w_elems[] = {
@@ -14790,7 +14932,6 @@ s_xe_export_view g_xe_export_views[k_xe_export_views];
 uint32_t g_xe_export_view_next; // the slot a new view replaces
 uint32_t g_xe_export_serial;
 uint32_t g_xe_export_layout_serial = 1; // changes when exports are added/grown/removed or flip cpu_current
-uint32_t g_xe_tex_export_serial = 1;    // changes when a texture export (e.texture != 0) changes state/contents
 
 // A texture set made this frame: the descriptors it holds, so a draw needing the same ones binds it again.
 const uint32_t k_xe_max_texture_writes = 96;
@@ -14863,6 +15004,7 @@ struct s_xe_slot_cache {
     uint32_t draw_scale;
     uint32_t actual_type;
     uint32_t resolved_index; // g_textures index + 1, or 0
+    uint32_t tex_entry_index; // g_textures index + 1 for any cached view, or 0
     uint8_t view_valid;
     uint8_t array_view_valid;
     uint8_t skip_gamma;
@@ -14890,9 +15032,11 @@ struct alignas(64) s_xe_last_texture_set {
     uint32_t export_serial;
     uint32_t draw_scale;
     uint32_t linear_gamma_mask;
+    uint32_t stamped_frame;
     uint64_t bindless_recording, bindless_revision;
     gpu_bind_group set;
     uint32_t slot_gen[PORT_VK_SAMPLER_COUNT];
+    uint32_t slot_entry_index[PORT_VK_SAMPLER_COUNT];
 };
 const uint32_t k_xe_tex_set_cache_size = 512u;
 s_xe_last_texture_set g_xe_last_tex_set[k_xe_tex_set_cache_size];
@@ -14914,6 +15058,9 @@ inline void xe_invalidate_tex_set_cache()
 void xe_invalidate_sampler_caches()
 {
     memset(g_xe_slot_cache, 0, sizeof(g_xe_slot_cache));
+    memset(g_source_samp_cache, 0, sizeof(g_source_samp_cache));
+    memset(g_source_tex_cache, 0, sizeof(g_source_tex_cache));
+    memset(g_source_tex_key_cache, 0, sizeof(g_source_tex_key_cache));
     xe_invalidate_tex_set_cache();
 }
 
@@ -14941,7 +15088,10 @@ struct s_xe_vf_template {
     uint32_t stream_gen;
     uint32_t export_serial;
     uint32_t touch_epoch;
+    uint32_t buf_epoch;
+    uint32_t stamped_frame;
     uint32_t vf_gen;
+    uint32_t buf_indices[16];
     s_xe_vf_ring ring;
     xe_vertex_fetch data;
     s_gpu_buffer *views[XE_D3D12_VERTEX_STREAMS];
@@ -14949,6 +15099,7 @@ struct s_xe_vf_template {
 const uint32_t k_xe_vf_template_size = 256u;
 s_xe_vf_template g_xe_vf_templates[k_xe_vf_template_size];
 uint32_t g_xe_vf_gen_counter = 1;
+uint32_t g_xe_buf_epoch = 1;
 s_xe_vf_template *g_xe_last_vf_template;
 
 // Exact compact static key. Blend controls contain only the bits consumed by build_state.
@@ -15667,6 +15818,8 @@ void xenos_evict_stale_buffers(uint32_t now, uint32_t idle_frames)
             entry->buffer = 0;
             entry->address[0] = 0;
             entry->address[1] = 0;
+            if (++g_xe_buf_epoch == 0u)
+                g_xe_buf_epoch = 1u;
             evicted++;
         }
     }
@@ -16978,11 +17131,13 @@ static bool xe_cached_vertex_upload(const uint8_t *src, uint32_t size, uint32_t 
 // the vertices the draw reads copied into the ring. *out_buffer: the buffer they are in (the stream's view without
 // device addresses: xe_location).
 bool xe_stream(const s_port_vk_stream &stream, unsigned slot, s_vertex_range *range, const s_xe_export *e, uint32_t export_offset,
-               xe_vertex_stream *out, s_gpu_buffer **out_buffer, bool *out_static = 0)
+               xe_vertex_stream *out, s_gpu_buffer **out_buffer, bool *out_static = 0, uint32_t *out_buf_index = 0)
 {
     *out_buffer = 0;
     if (out_static != 0)
         *out_static = false;
+    if (out_buf_index != 0)
+        *out_buf_index = 0;
     if (stream.data == 0 || stream.size <= stream.offset) {
         memset(out, 0, sizeof(*out));
         return false;
@@ -17020,6 +17175,8 @@ bool xe_stream(const s_port_vk_stream &stream, unsigned slot, s_vertex_range *ra
                     out->size_bytes = bytes;
                     if (out_static != 0)
                         *out_static = true;
+                    if (out_buf_index != 0)
+                        *out_buf_index = (uint32_t)(entry - g_xe_buffers.items) + 1u;
                     return true;
                 }
                 entry->dynamic = 1; // rewritten after its upload: the ring from now on
@@ -17036,6 +17193,8 @@ bool xe_stream(const s_port_vk_stream &stream, unsigned slot, s_vertex_range *ra
             } else if (entry->buffer != 0) {
                 gpu_buffer_retire(g_gpu, entry->buffer);
                 entry->buffer = 0;
+                if (++g_xe_buf_epoch == 0u)
+                    g_xe_buf_epoch = 1u;
             }
             entry->key = stream.key;
             entry->data = stream.data;
@@ -17061,6 +17220,8 @@ bool xe_stream(const s_port_vk_stream &stream, unsigned slot, s_vertex_range *ra
             out->size_bytes = bytes;
             if (out_static != 0)
                 *out_static = true;
+            if (out_buf_index != 0)
+                *out_buf_index = (uint32_t)(entry - g_xe_buffers.items) + 1u;
             return true;
         }
     }
@@ -17136,7 +17297,7 @@ bool xe_vertex_fetch_fill(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     auto matches = [&](s_xe_vf_template &cached) {
         if (!cached.valid || !cached.stream_valid || !stream_gen || cached.vs_index != meta.index ||
             cached.declaration != declaration_key || cached.export_serial != g_xe_export_layout_serial ||
-            cached.touch_epoch != touch_epoch)
+            cached.touch_epoch != touch_epoch || cached.buf_epoch != g_xe_buf_epoch)
             return false;
         if (cached.stream_gen != stream_gen) {
             const auto *changes = record_changes_for(draw.packet);
@@ -17148,6 +17309,14 @@ bool xe_vertex_fetch_fill(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     };
     auto reuse = [&](s_xe_vf_template &cached) {
         g_xe_last_vf_template = &cached;
+        if (cached.stamped_frame != g_presented) {
+            cached.stamped_frame = g_presented;
+            for (uint32_t s = 0; s < cached.slot_count; ++s) {
+                const uint32_t bidx = cached.buf_indices[s];
+                if (bidx != 0 && bidx <= g_xe_buffers.count)
+                    g_xe_buffers.items[bidx - 1u].last_used_frame = g_presented;
+            }
+        }
         if (!g_xe_device_addresses)
             memcpy(views, cached.views, sizeof(cached.views));
         if (out_ptr != 0)
@@ -17178,6 +17347,8 @@ bool xe_vertex_fetch_fill(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
             tpl.stream_gen = stream_gen;
             tpl.export_serial = g_xe_export_layout_serial;
             tpl.touch_epoch = touch_epoch;
+            tpl.buf_epoch = g_xe_buf_epoch;
+            tpl.stamped_frame = g_presented;
             tpl.ring.frame = 0;
             g_xe_last_vf_template = &tpl;
         }
@@ -17199,16 +17370,19 @@ bool xe_vertex_fetch_fill(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
         auto &s = tpl.data.stream[slot];
         if (slot == first) {
             bool stream_static = false;
+            uint32_t buf_idx = 0;
             if (!(draw.stream_mask() & (1u << d3d_slot)) ||
                 !xe_stream(stream, d3d_slot, range, stream_export[d3d_slot], stream_export_offset[d3d_slot],
-                           &s, &tpl.views[slot], &stream_static)) {
+                           &s, &tpl.views[slot], &stream_static, &buf_idx)) {
                 report_stream(draw, shader_entry(draw->vertex_shader), d3d_slot);
                 return false;
             }
+            tpl.buf_indices[slot] = buf_idx;
             all_static &= stream_static;
         } else {
             s = tpl.data.stream[first];
             tpl.views[slot] = tpl.views[first];
+            tpl.buf_indices[slot] = tpl.buf_indices[first];
         }
         s.stride_endian = (stream.stride & 0xffffu) | (uint32_t(tpl.slot_endian[slot]) << 16);
         if (stream_export[d3d_slot]) tpl.export_slots |= 1u << slot;
@@ -17493,6 +17667,15 @@ bool xe_texture_set_once(const s_port_vk_draw *draw, const s_shader_pack_xenos *
             pin_slots(~changes);
         if (!changes) {
             tc.samplers_any_gen = draw->samplers_any_gen;
+            if (tc.stamped_frame != g_presented) {
+                tc.stamped_frame = g_presented;
+                for (uint32_t mask = tc.fetch_mask; mask; mask &= mask - 1u) {
+                    const uint32_t s = (uint32_t)__builtin_ctz(mask);
+                    const uint32_t eidx = tc.slot_entry_index[s];
+                    if (eidx != 0 && eidx <= g_textures.count)
+                        g_textures.items[eidx - 1u].last_used_frame = g_presented;
+                }
+            }
             if (g_xe_abi6) {
                 tc.bindless_recording = bindless_serial;
                 out->tables = &tables;
@@ -17552,6 +17735,7 @@ bool xe_texture_set_once(const s_port_vk_draw *draw, const s_shader_pack_xenos *
             sc.actual_type = resolved != 0 ? (uint32_t)k_gpu_view_2d
                                            : view_type_of(slot.texture.source.desc.dimension);
             sc.resolved_index = resolved != 0 ? (uint32_t)(resolved - g_textures.items) + 1u : 0u;
+            sc.tex_entry_index = sc.resolved_index;
             sc.view_valid = 0;
             sc.array_view_valid = 0;
             sc.skip_gamma = 0;
@@ -17583,11 +17767,13 @@ bool xe_texture_set_once(const s_port_vk_draw *draw, const s_shader_pack_xenos *
                 bool view_cacheable = true;
                 s_gpu_image *owner = 0;
                 sc.view = texture_view_resolved(&slot.texture, image_dim, resolved, &skip_gamma, &view_cacheable,
-                                                token ? &owner : 0);
+                                                token ? &owner : 0, false, &sc.tex_entry_index);
                 if (token)
                     sc.view_token = xe_view_token(owner, sc.view, binding);
                 sc.view_valid = view_cacheable && sc.view != GPU_NULL_HANDLE;
                 sc.skip_gamma = skip_gamma && sc.view != GPU_NULL_HANDLE;
+            } else if (sc.tex_entry_index != 0 && sc.tex_entry_index <= g_textures.count) {
+                g_textures.items[sc.tex_entry_index - 1u].last_used_frame = g_presented;
             }
             if (sc.skip_gamma != 0)
                 linear_gamma_mask |= 1u << fetch;
@@ -17603,13 +17789,16 @@ bool xe_texture_set_once(const s_port_vk_draw *draw, const s_shader_pack_xenos *
                     sc.resolved_index != 0 && sc.resolved_index <= g_textures.count
                         ? &g_textures.items[sc.resolved_index - 1u]
                         : 0;
+                bool view_cacheable = true;
                 s_gpu_image *owner = 0;
-                sc.array_view = texture_view_resolved(&slot.texture, k_shader_pack_image_2d_array, resolved, 0, 0,
-                                                      token ? &owner : 0);
+                sc.array_view = texture_view_resolved(&slot.texture, k_shader_pack_image_2d_array, resolved, 0,
+                                                      &view_cacheable, token ? &owner : 0, false, &sc.tex_entry_index);
                 if (token)
                     sc.array_view_token = xe_view_token(owner, sc.array_view, binding);
-                if (sc.array_view != GPU_NULL_HANDLE)
+                if (view_cacheable && sc.array_view != GPU_NULL_HANDLE)
                     sc.array_view_valid = 1;
+            } else if (sc.tex_entry_index != 0 && sc.tex_entry_index <= g_textures.count) {
+                g_textures.items[sc.tex_entry_index - 1u].last_used_frame = g_presented;
             }
             if (!sc.array_view_valid)
                 cacheable = false;
@@ -17667,7 +17856,9 @@ bool xe_texture_set_once(const s_port_vk_draw *draw, const s_shader_pack_xenos *
                 const uint32_t s = (uint32_t)__builtin_ctz(fm);
                 fm &= fm - 1u;
                 tc.slot_gen[s] = draw->sampler_gen[s];
+                tc.slot_entry_index[s] = g_xe_slot_cache[s].tex_entry_index;
             }
+            tc.stamped_frame = g_presented;
             tc.resolve_epoch = resolve_epoch;
             tc.view_epoch = cur_epoch;
             tc.touch_epoch = touch_epoch;

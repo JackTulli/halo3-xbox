@@ -4,8 +4,8 @@
 
 __UINTPTR_TYPE__ port_tag_pages[PORT_TAG_PAGE_COUNT];
 __UINTPTR_TYPE__ port_tag_deltas[PORT_TAG_PAGE_COUNT];
+unsigned int port_tag_map_seq;
 static unsigned char map_lock;
-static unsigned int map_seq;
 
 // Run before the game's static constructors. lld defines both symbols for
 // the current ELF image (the NativeActivity builds as a shared object).
@@ -79,10 +79,16 @@ static unsigned int map_range(const void *pointer, __SIZE_TYPE__ size, unsigned 
         if (++run == pages) {
             unsigned int first = i + 1 - pages;
             guest = first << PORT_TAG_PAGE_SHIFT;
-            __atomic_store_n(&map_seq, map_seq + 1u, __ATOMIC_RELEASE);
-            __atomic_thread_fence(__ATOMIC_RELEASE);
-            __builtin_memmove(ranges + insert + 1, ranges + insert, (count - insert) * sizeof(*ranges));
-            ranges[insert] = (address_range){base, size, guest};
+            __atomic_fetch_add(&port_tag_map_seq, 1u, __ATOMIC_ACQ_REL);
+            __atomic_thread_fence(__ATOMIC_ACQ_REL);
+            for (unsigned int k = count; k > insert; --k) {
+                __atomic_store_n(&ranges[k].base, ranges[k - 1u].base, __ATOMIC_RELAXED);
+                __atomic_store_n(&ranges[k].size, ranges[k - 1u].size, __ATOMIC_RELAXED);
+                __atomic_store_n(&ranges[k].guest, ranges[k - 1u].guest, __ATOMIC_RELAXED);
+            }
+            __atomic_store_n(&ranges[insert].base, base, __ATOMIC_RELAXED);
+            __atomic_store_n(&ranges[insert].size, size, __ATOMIC_RELAXED);
+            __atomic_store_n(&ranges[insert].guest, guest, __ATOMIC_RELAXED);
             __atomic_store_n(&count, count + 1u, __ATOMIC_RELAXED);
             for (unsigned int j = 0; j < pages; ++j) {
                 __UINTPTR_TYPE__ host_page = base + (__UINTPTR_TYPE__)j * PORT_TAG_PAGE_SIZE;
@@ -90,7 +96,7 @@ static unsigned int map_range(const void *pointer, __SIZE_TYPE__ size, unsigned 
                 __atomic_store_n(&port_tag_pages[first + j], host_page, __ATOMIC_RELEASE);
                 __atomic_store_n(&port_tag_deltas[first + j], host_page - guest_page, __ATOMIC_RELEASE);
             }
-            __atomic_store_n(&map_seq, map_seq + 1u, __ATOMIC_RELEASE);
+            __atomic_fetch_add(&port_tag_map_seq, 1u, __ATOMIC_RELEASE);
             unlock_map();
             return guest;
         }
@@ -124,15 +130,20 @@ void port_tag_unmap(unsigned int guest, __SIZE_TYPE__ size)
     if (index >= count || ranges[index].guest != guest || (size && ranges[index].size != size))
         __builtin_trap();
     unsigned int pages = (unsigned int)((ranges[index].size + PORT_TAG_PAGE_SIZE - 1) >> PORT_TAG_PAGE_SHIFT);
-    __atomic_store_n(&map_seq, map_seq + 1u, __ATOMIC_RELEASE);
-    __atomic_thread_fence(__ATOMIC_RELEASE);
-    __atomic_store_n(&count, count - 1u, __ATOMIC_RELAXED);
-    __builtin_memmove(ranges + index, ranges + index + 1, (count - index) * sizeof(*ranges));
+    __atomic_fetch_add(&port_tag_map_seq, 1u, __ATOMIC_ACQ_REL);
+    __atomic_thread_fence(__ATOMIC_ACQ_REL);
+    unsigned int new_count = count - 1u;
+    __atomic_store_n(&count, new_count, __ATOMIC_RELAXED);
+    for (unsigned int k = index; k < new_count; ++k) {
+        __atomic_store_n(&ranges[k].base, ranges[k + 1u].base, __ATOMIC_RELAXED);
+        __atomic_store_n(&ranges[k].size, ranges[k + 1u].size, __ATOMIC_RELAXED);
+        __atomic_store_n(&ranges[k].guest, ranges[k + 1u].guest, __ATOMIC_RELAXED);
+    }
     for (unsigned int j = 0; j < pages; ++j) {
         __atomic_store_n(&port_tag_pages[first + j], 0, __ATOMIC_RELEASE);
         __atomic_store_n(&port_tag_deltas[first + j], 0, __ATOMIC_RELEASE);
     }
-    __atomic_store_n(&map_seq, map_seq + 1u, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&port_tag_map_seq, 1u, __ATOMIC_RELEASE);
     unlock_map();
 }
 
@@ -140,7 +151,7 @@ unsigned int port_guest_lookup(const void *pointer)
 {
     __UINTPTR_TYPE__ address = (__UINTPTR_TYPE__)pointer;
     for (;;) {
-        unsigned int seq1 = __atomic_load_n(&map_seq, __ATOMIC_ACQUIRE);
+        unsigned int seq1 = __atomic_load_n(&port_tag_map_seq, __ATOMIC_ACQUIRE);
         if (seq1 & 1u) {
             port_cpu_relax();
             continue;
@@ -168,7 +179,7 @@ unsigned int port_guest_lookup(const void *pointer)
                 guest = __atomic_load_n(&ranges[lo - 1u].guest, __ATOMIC_RELAXED) + (unsigned int)(address - prev_base);
         }
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        if (__atomic_load_n(&map_seq, __ATOMIC_RELAXED) == seq1)
+        if (__atomic_load_n(&port_tag_map_seq, __ATOMIC_RELAXED) == seq1)
             return guest;
     }
 }

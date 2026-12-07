@@ -18,6 +18,7 @@ extern "C" {
 #endif
 extern __UINTPTR_TYPE__ port_tag_pages[PORT_TAG_PAGE_COUNT];
 extern __UINTPTR_TYPE__ port_tag_deltas[PORT_TAG_PAGE_COUNT];
+extern unsigned int port_tag_map_seq;
 unsigned int PORT_MS_ABI port_tag_address_of(const void *pointer);
 unsigned int port_tag_map(const void *base, __SIZE_TYPE__ size);
 unsigned int port_guest_map(const void *base, __SIZE_TYPE__ size, unsigned int guest, unsigned int alignment);
@@ -34,11 +35,7 @@ __attribute__((always_inline))
 #endif
 void *port_tag_decode(unsigned int value)
 {
-#if defined(__x86_64__) || defined(_M_X64)
-    __UINTPTR_TYPE__ delta = __atomic_load_n(&port_tag_deltas[value >> PORT_TAG_PAGE_SHIFT], __ATOMIC_RELAXED);
-#else
     __UINTPTR_TYPE__ delta = __atomic_load_n(&port_tag_deltas[value >> PORT_TAG_PAGE_SHIFT], __ATOMIC_ACQUIRE);
-#endif
     return (void *)(delta + (__UINTPTR_TYPE__)value);
 }
 

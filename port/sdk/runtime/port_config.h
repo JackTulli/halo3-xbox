@@ -42,7 +42,7 @@ enum port_setting {
     PORT_SETTING_RES_SCALE,     // [display] res_scale      HALO3_RES_SCALE      1 | 2 | 3
     PORT_SETTING_FPS_CAP,       // [display] fps_cap        HALO3_FPS            0 (uncapped) | 30..1000          (live)
     PORT_SETTING_VSYNC,         // [display] vsync          HALO3_VSYNC          auto | 1 | 0                     (live)
-    PORT_SETTING_RENDERER,      // [display] renderer       HALO3_RENDERER       auto | vulkan | d3d12
+    PORT_SETTING_RENDERER,      // [display] renderer       HALO3_RENDERER       auto | vulkan (| metal on macOS)
     PORT_SETTING_HD_TEXT,       // [display] hd_text        HALO3_HD_TEXT        0 | 1                            (live)
     PORT_SETTING_DRAW_DISTANCE, // [display] draw_distance  HALO3_DRAW_DISTANCE  1 | 2 | 4                        (live)
     PORT_SETTING_ANISOTROPY,    // [display] anisotropy     HALO3_ANISOTROPY     0 | 4 | 8 | 16                   (live)
@@ -59,7 +59,6 @@ enum port_setting {
     PORT_SETTING_COOP_4P,       // [network] coop_4p        HALO3_COOP_4P        1 | 0                            (live)
     PORT_SETTING_MAPS_DIR,      // [paths]   maps_dir       HALO3_DISC           the maps' folder, or the game folder
     PORT_SETTING_SHADERS_PACK,  // [paths]   shaders_pack   HALO3_SHADER_PACK    the shader pack file
-    PORT_SETTING_SHADERS_PACK_DXIL, // [paths] shaders_pack_dxil HALO3_SHADER_PACK_DXIL the Direct3D 12 renderer's pack
     PORT_SETTING_USERDATA_DIR,  // [paths]   userdata_dir   HALO3_DATA           profiles, saves, caches
     PORT_SETTING_RAW_MOUSE,     // [input]   raw_mouse      HALO3_RAW_MOUSE      1 | 0                            (live)
     PORT_SETTING_MOUSE_SENSITIVITY, // [input] mouse_sensitivity HALO3_MOUSE_SENS 0.1 .. 10.0                     (live)

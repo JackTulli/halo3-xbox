@@ -52,7 +52,6 @@ struct s_bitmap_format_cache
     const c_tag_resource_cache_file_access_cache *render_access;
     unsigned __int64 map_timestamp;
     long checksum;
-    long frame;
     unsigned __int64 generation;
     s_bitmap_format_cache_entry entries[k_bitmap_format_cache_size];
 };
@@ -117,7 +116,9 @@ inline unsigned char bitmap_group_get_xenon_hardware_format(long tag_index, long
             cached.interleaved == ((cached.bitmap->runtime_flags & 0x40) != 0) &&
             (!cached.interleaved || (cached.bitmap->interleaved_resource_index == cached.interleaved_resource_index &&
                 cached.bitmap->interleaved_texture_index == cached.interleaved_texture_index)) &&
-            textures.address == cached.texture_table && resource_index < textures.count && cached.reference->handle == cached.resource_handle)
+            textures.address == cached.texture_table && resource_index < textures.count && cached.reference->handle == cached.resource_handle &&
+            port_tag_decode(static_cast<unsigned int>(cached.texture_datum)) ==
+                cached.elements + (cached.interleaved ? cached.interleaved_texture_index * 52 : 0))
         {
             if (out_datum)
             {

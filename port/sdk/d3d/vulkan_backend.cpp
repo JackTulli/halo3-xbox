@@ -788,13 +788,13 @@ static VkResult create_device(s_vulkan_backend *backend)
         vk.vkGetPhysicalDeviceProperties2(backend->physical_device, &props);
         // The two stage tables can coexist with ordinary reflected sets in a mixed pipeline.
         if (!enabled.features.features.robustBufferAccess || limits.robustBufferAccessUpdateAfterBind) {
-            const uint32_t candidates[] = { k_source_page_size, 2048u, 1024u, 256u };
+            const uint32_t candidates[] = { k_source_page_size, 4096u, 2048u, 1024u, 512u, 256u };
             for (uint32_t n : candidates) {
                 if (n > k_source_page_size)
                     continue;
                 if (vulkan_profile::source_table_limits(props.properties.limits, limits, n,
                         4*(k_source_vertex_indices + k_source_pixel_indices),
-                        6*n*VULKAN_MAX_FRAMES + (backend->xenos_abi6_supported ? XE_V6_IMAGES + XE_V6_SAMPLERS : 0))) {
+                        6*n*backend->frame_count + (backend->xenos_abi6_supported ? XE_V6_IMAGES + XE_V6_SAMPLERS : 0))) {
                     enabled.features.features.shaderUniformBufferArrayDynamicIndexing = VK_TRUE;
                     enabled.features.features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
                     enabled.vulkan12.descriptorBindingUniformBufferUpdateAfterBind = VK_TRUE;
@@ -1450,6 +1450,17 @@ static VkResult queue_submit(s_vulkan_backend *backend, VkCommandBuffer command_
     return queue_submit_raw(backend, command_buffer, wait, signal, fence, first);
 }
 
+static void recreate_unsignaled_semaphore(s_vulkan_backend *backend, VkSemaphore *semaphore)
+{
+    if (*semaphore == VK_NULL_HANDLE)
+        return;
+    backend->vk.vkDestroySemaphore(backend->device, *semaphore, 0);
+    *semaphore = VK_NULL_HANDLE;
+    VkSemaphoreCreateInfo create = {};
+    create.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    backend->vk.vkCreateSemaphore(backend->device, &create, 0, semaphore);
+}
+
 static void submit_worker_main(void *parameter)
 {
     auto *backend = static_cast<s_vulkan_backend *>(parameter);
@@ -1481,6 +1492,8 @@ static void submit_worker_main(void *parameter)
                 vulkan_log(backend, "vulkan: async frame submission failed: %s", vulkan_result_string(result));
                 if (result == VK_ERROR_DEVICE_LOST)
                     report_device_loss(backend);
+                if (job.wait_semaphore != VK_NULL_HANDLE && frame.acquire_semaphore == job.wait_semaphore)
+                    recreate_unsignaled_semaphore(backend, &frame.acquire_semaphore);
                 VkFenceCreateInfo create = {};
                 create.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
                 create.flags = VK_FENCE_CREATE_SIGNALED_BIT;
@@ -1488,23 +1501,40 @@ static void submit_worker_main(void *parameter)
                 vk.vkCreateFence(backend->device, &create, 0, &frame.fence);
             }
             port_gpu_monitor_lock(sw.monitor);
+            if (result != VK_SUCCESS && job.signal_semaphore != VK_NULL_HANDLE) {
+                sw.failed_signal_semaphore = job.signal_semaphore;
+                sw.last_present_result = result;
+                sw.last_present_swapchain = backend->swapchain;
+            }
             __atomic_store_n(&frame.submit_pending, 0u, __ATOMIC_RELEASE);
             ++sw.tail;
             __atomic_fetch_sub(&sw.inflight, 1u, __ATOMIC_RELEASE);
             port_gpu_monitor_broadcast(sw.monitor);
             port_gpu_monitor_unlock(sw.monitor);
         } else {
-            VkPresentInfoKHR present = {};
-            present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-            present.waitSemaphoreCount = 1;
-            present.pWaitSemaphores = &job.wait_semaphore;
-            present.swapchainCount = 1;
-            present.pSwapchains = &job.swapchain;
-            present.pImageIndices = &job.present_image;
-            const VkResult res = vk.vkQueuePresentKHR(backend->queue, &present);
+            bool skip_present = false;
             port_gpu_monitor_lock(sw.monitor);
-            if (res != VK_SUCCESS)
+            if (sw.failed_signal_semaphore != VK_NULL_HANDLE && job.wait_semaphore == sw.failed_signal_semaphore) {
+                sw.failed_signal_semaphore = VK_NULL_HANDLE;
+                skip_present = true;
+            }
+            port_gpu_monitor_unlock(sw.monitor);
+            VkResult res = VK_SUCCESS;
+            if (!skip_present) {
+                VkPresentInfoKHR present = {};
+                present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+                present.waitSemaphoreCount = 1;
+                present.pWaitSemaphores = &job.wait_semaphore;
+                present.swapchainCount = 1;
+                present.pSwapchains = &job.swapchain;
+                present.pImageIndices = &job.present_image;
+                res = vk.vkQueuePresentKHR(backend->queue, &present);
+            }
+            port_gpu_monitor_lock(sw.monitor);
+            if (!skip_present && res != VK_SUCCESS) {
                 sw.last_present_result = res;
+                sw.last_present_swapchain = job.swapchain;
+            }
             ++sw.tail;
             __atomic_fetch_sub(&sw.inflight, 1u, __ATOMIC_RELEASE);
             port_gpu_monitor_broadcast(sw.monitor);
@@ -1787,21 +1817,32 @@ extern "C" VkResult vulkan_backend_create(const s_vulkan_backend_create_info *in
         return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
     s_vulkan_backend *backend = &storage->backend;
+    static uint32_t g_next_view_epoch = 1u;
+    backend->view_epoch = __atomic_fetch_add(&g_next_view_epoch, 0x10000u, __ATOMIC_RELAXED);
+    if (backend->view_epoch == 0u)
+        backend->view_epoch = 1u;
     backend->log = info->log != 0 ? info->log : default_log;
     backend->log_context = info->log != 0 ? info->log_context : 0;
     backend->present_image = VULKAN_NO_IMAGE;
     int32_t validation_setting = 0, device_index = info->device_index;
     bool validation = info->validation != 0 ||
                       (environment_integer("HALO3_VULKAN_VALIDATION", &validation_setting) && validation_setting != 0);
-    int32_t async_submit_setting = 1;
+    int32_t async_submit_setting = -1;
     environment_integer("HALO3_VULKAN_ASYNC_SUBMIT", &async_submit_setting);
-    // 3-stage pipeline (Record Worker -> Async Submit Worker -> GPU) needs 3 slots to avoid bubbles.
-    const uint32_t default_frames = (!info->compile_only && !validation && async_submit_setting != 0) ? 3u : 2u;
+    const bool want_async_submit = async_submit_setting < 0 ? !validation : (async_submit_setting != 0);
+    // 3-stage pipeline (Record Worker -> Async Submit Worker -> GPU) needs 3 slots on desktop discrete GPUs;
+    // Android and low-VRAM / integrated GPUs default to 2 slots to cap pinned ring memory.
+#ifdef __ANDROID__
+    const uint32_t default_frames = 2u;
+#else
+    const uint32_t default_frames = (!info->compile_only && want_async_submit) ? 3u : 2u;
+#endif
     backend->frame_count = info->frames_in_flight == 0 ? default_frames
                            : info->frames_in_flight > VULKAN_MAX_FRAMES ? (uint32_t)VULKAN_MAX_FRAMES
                                                                         : info->frames_in_flight;
     const char *frames = getenv("HALO3_FRAMES_IN_FLIGHT");
-    if (frames && frames[0] >= '2' && frames[0] <= '4' && frames[1] == '\0')
+    const bool explicit_frames = (frames && frames[0] >= '2' && frames[0] <= '4' && frames[1] == '\0');
+    if (explicit_frames)
         backend->frame_count = (uint32_t)(frames[0] - '0');
     backend->frame_index = backend->frame_count - 1;
     backend->xenos_requested = info->xenos_features != 0;
@@ -1829,8 +1870,20 @@ extern "C" VkResult vulkan_backend_create(const s_vulkan_backend_create_info *in
         result = create_instance(backend, info, validation);
     if (result == VK_SUCCESS)
         result = select_physical_device(backend, device_index, info->shader_abi);
-    if (result == VK_SUCCESS)
+    uint64_t device_local_bytes = 0;
+    if (result == VK_SUCCESS) {
+        for (uint32_t h = 0; h < backend->memory_properties.memoryHeapCount; h++) {
+            if (backend->memory_properties.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+                device_local_bytes += backend->memory_properties.memoryHeaps[h].size;
+        }
+        if (!explicit_frames && info->frames_in_flight == 0 &&
+            (backend->properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ||
+             device_local_bytes < (4096ull << 20))) {
+            backend->frame_count = 2u;
+            backend->frame_index = backend->frame_count - 1u;
+        }
         result = create_device(backend);
+    }
     if (result == VK_SUCCESS) {
         if (backend->source_indexing) create_source_layouts(backend);
         backend->shader_stages = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
@@ -1840,17 +1893,19 @@ extern "C" VkResult vulkan_backend_create(const s_vulkan_backend_create_info *in
                                       VK_PIPELINE_STAGE_2_TESSELLATION_EVALUATION_SHADER_BIT;
         if (backend->geometry)
             backend->shader_stages |= VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT;
-        // Detect full ReBAR (>= 1 GiB DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT heap) so shader-read upload rings
-        // can use VRAM bandwidth without risking 256 MiB BAR0 exhaustion on non-ReBAR laptops.
-        const uint32_t rebar_flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                     VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        for (uint32_t i = 0; i < backend->memory_properties.memoryTypeCount; i++) {
-            const VkMemoryType &mt = backend->memory_properties.memoryTypes[i];
-            if ((mt.propertyFlags & rebar_flags) == rebar_flags &&
-                mt.heapIndex < backend->memory_properties.memoryHeapCount &&
-                backend->memory_properties.memoryHeaps[mt.heapIndex].size >= (1024ull << 20)) {
-                backend->rebar_upload = 1;
-                break;
+        // Detect full ReBAR (>= 6 GiB DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT heap on a discrete GPU) so
+        // shader-read upload rings use VRAM bandwidth without exhausting 256 MiB BAR0 or 2-4 GiB laptop VRAM.
+        if (backend->properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
+            const uint32_t rebar_flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+            for (uint32_t i = 0; i < backend->memory_properties.memoryTypeCount; i++) {
+                const VkMemoryType &mt = backend->memory_properties.memoryTypes[i];
+                if ((mt.propertyFlags & rebar_flags) == rebar_flags &&
+                    mt.heapIndex < backend->memory_properties.memoryHeapCount &&
+                    backend->memory_properties.memoryHeaps[mt.heapIndex].size >= (6144ull << 20)) {
+                    backend->rebar_upload = 1;
+                    break;
+                }
             }
         }
     }
@@ -1862,17 +1917,18 @@ extern "C" VkResult vulkan_backend_create(const s_vulkan_backend_create_info *in
         vulkan_backend_destroy(backend);
         return result;
     }
-    // Pre-allocate each frame slot's staging ring up front so the first streaming burst on the draw thread does not
-    // stall on vkAllocateMemory (staging_ring_alloc still falls back to lazy creation if allocation fails here).
-    for (uint32_t i = 0; !info->compile_only && i < backend->frame_count; i++)
-        backend->frames[i].staging_ring =
-            vulkan_buffer_create(backend, VULKAN_STAGING_RING_BYTES, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                                 k_vulkan_memory_upload);
-    if (!info->compile_only && backend->frame_count >= 2 && !backend->validation) {
-        int32_t async_submit = 1;
-        environment_integer("HALO3_VULKAN_ASYNC_SUBMIT", &async_submit);
-        if (async_submit != 0)
-            submit_worker_start(backend);
+#ifndef __ANDROID__
+    // Pre-allocate each frame slot's staging ring up front on desktop GPUs with >= 4 GiB VRAM so the first streaming
+    // burst does not stall on vkAllocateMemory (staging_ring_alloc still creates it lazily on Android / low-VRAM).
+    if (!info->compile_only && device_local_bytes >= (4096ull << 20)) {
+        for (uint32_t i = 0; i < backend->frame_count; i++)
+            backend->frames[i].staging_ring =
+                vulkan_buffer_create(backend, VULKAN_STAGING_RING_BYTES, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                     k_vulkan_memory_upload);
+    }
+#endif
+    if (!info->compile_only && backend->frame_count >= 2 && want_async_submit) {
+        submit_worker_start(backend);
     }
     const VkPhysicalDeviceProperties &properties = backend->properties;
     vulkan_log(backend, "vulkan: using %s (%s, Vulkan %u.%u.%u)%s%s", properties.deviceName,
@@ -3964,7 +4020,7 @@ static s_vulkan_pipeline *create_graphics_pipeline(s_vulkan_backend *backend, co
     VkResult result = VK_SUCCESS;
     if (shader_libraries) {
         // The shader libraries supply all raster/depth state. Keep vertex stride dynamic as in the full pipeline.
-        dynamic.dynamicStateCount = 1;
+        dynamic.dynamicStateCount = input.vertexBindingDescriptionCount != 0 ? 1u : 0u;
         dynamic.pDynamicStates = &dynamic_states[2];
         VkGraphicsPipelineCreateInfo fixed = {};
         fixed.pNext = &rendering;
@@ -3972,7 +4028,7 @@ static s_vulkan_pipeline *create_graphics_pipeline(s_vulkan_backend *backend, co
         fixed.pInputAssemblyState = &assembly;
         fixed.pMultisampleState = &multisample;
         fixed.pColorBlendState = &blend;
-        fixed.pDynamicState = &dynamic;
+        fixed.pDynamicState = dynamic.dynamicStateCount != 0 ? &dynamic : nullptr;
         fixed_library = create_library(backend, &fixed, VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT |
                                                         VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT,
                                        "vertex input and fragment output");
@@ -4478,9 +4534,14 @@ static void set_dynamic_state(s_vulkan_backend *backend, VkCommandBuffer command
         stencil && (stencil_unset ||
                     memcmp((const uint8_t *)&last + stencil_offset, (const uint8_t *)&s + stencil_offset,
                            2 * sizeof(s_vulkan_stencil_face)) != 0);
+    // Vulkan 1.3 requires vkCmdSetDepthWriteEnable, vkCmdSetDepthCompareOp, and vkCmdSetStencilOp at least
+    // once per command buffer whenever the bound pipeline lists those dynamic states, even when tests are off.
+    // Leave k_dynamic_depth_test / k_dynamic_stencil unset so turning the test on later still emits real state.
+    const bool seed_depth = all && !depth;
+    const bool seed_stencil = all && !stencil;
 
     if (!(set_cull || set_front || set_bias_enable || set_depth_enable || set_stencil_enable ||
-          set_bias || set_depth_write || set_depth_compare || set_stencil))
+          set_bias || set_depth_write || set_depth_compare || set_stencil || seed_depth || seed_stencil))
         return;
     backend->bind_counters.dynamic_states++;
     if (set_cull) {
@@ -4509,11 +4570,16 @@ static void set_dynamic_state(s_vulkan_backend *backend, VkCommandBuffer command
         const bool write = s.depth_write != 0;
         backend->commands.emit_set_dyn_u32(command_buffer, s_vulkan_command_stream::k_dyn_depth_write_enable, write);
         last.depth_write = write;
+    } else if (seed_depth) {
+        backend->commands.emit_set_dyn_u32(command_buffer, s_vulkan_command_stream::k_dyn_depth_write_enable, VK_FALSE);
     }
     if (set_depth_compare) {
         backend->commands.emit_set_dyn_u32(command_buffer, s_vulkan_command_stream::k_dyn_depth_compare_op, s.depth_compare);
         last.depth_compare = s.depth_compare;
         valid |= k_dynamic_depth_test;
+    } else if (seed_depth) {
+        backend->commands.emit_set_dyn_u32(command_buffer, s_vulkan_command_stream::k_dyn_depth_compare_op,
+                                           VK_COMPARE_OP_ALWAYS);
     }
     if (set_stencil_enable) {
         backend->commands.emit_set_dyn_u32(command_buffer, s_vulkan_command_stream::k_dyn_stencil_test_enable, stencil);
@@ -4541,6 +4607,12 @@ static void set_dynamic_state(s_vulkan_backend *backend, VkCommandBuffer command
         last.stencil_front = front;
         last.stencil_back = back;
         valid |= k_dynamic_stencil;
+    } else if (seed_stencil) {
+        static const s_vulkan_stencil_face k_default_stencil_ops = {
+            VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS, 0u, 0u, 0u
+        };
+        set_stencil_ops(backend, command_buffer, vk.vkCmdSetStencilOp, VK_STENCIL_FACE_FRONT_AND_BACK,
+                        k_default_stencil_ops);
     }
     backend->dynamic_valid = valid | k_dynamic_common;
 }
@@ -5020,8 +5092,9 @@ extern "C" int vulkan_occlusion_result(s_vulkan_backend *backend, uint32_t seria
             return record < frame.result_count ? (*out_samples = frame.results[record], 1) : 1;
         if (frame.serial != serial)
             continue;
-        if (backend->recording && i == backend->frame_index)
-            return 0; // still being recorded
+        if ((backend->recording && i == backend->frame_index) ||
+            __atomic_load_n(&frame.submit_pending, __ATOMIC_ACQUIRE))
+            return 0; // still being recorded or replayed on submit_worker
         return record < frame.occlusion_records ? occlusion_read(backend, frame, frame.records[record], 0, out_samples) : 1;
     }
     return 1; // older than every frame slot: nothing to report
@@ -5343,6 +5416,8 @@ extern "C" VkResult vulkan_frame_end(s_vulkan_backend *backend, uint32_t wait)
         if (prefix_submitted)
             vk.vkWaitForFences(backend->device, 1, &frame.readback_fence, VK_TRUE, ~0ull);
         frame.readback_split = false;
+        if (wait_semaphore != VK_NULL_HANDLE && frame.acquire_semaphore == wait_semaphore)
+            recreate_unsignaled_semaphore(backend, &frame.acquire_semaphore);
         // Leave the fence signaled so the slot can be begun again.
         VkFenceCreateInfo create = {};
         create.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
@@ -6530,6 +6605,17 @@ extern "C" void vulkan_swapchain_destroy(s_vulkan_backend *backend)
     backend->present_image = VULKAN_NO_IMAGE;
     for (uint32_t i = 0; i < backend->frame_count; i++)
         backend->frames[i].acquired_image = VULKAN_NO_IMAGE;
+    if (backend->submit_worker.monitor) {
+        port_gpu_monitor_lock(backend->submit_worker.monitor);
+        backend->submit_worker.last_present_result = VK_SUCCESS;
+        backend->submit_worker.last_present_swapchain = VK_NULL_HANDLE;
+        backend->submit_worker.failed_signal_semaphore = VK_NULL_HANDLE;
+        port_gpu_monitor_unlock(backend->submit_worker.monitor);
+    } else {
+        backend->submit_worker.last_present_result = VK_SUCCESS;
+        backend->submit_worker.last_present_swapchain = VK_NULL_HANDLE;
+        backend->submit_worker.failed_signal_semaphore = VK_NULL_HANDLE;
+    }
 }
 
 extern "C" VkResult vulkan_swapchain_acquire(s_vulkan_backend *backend, uint32_t *out_image_index)
@@ -6673,8 +6759,9 @@ extern "C" VkResult vulkan_swapchain_present(s_vulkan_backend *backend)
         submit_worker_post(backend, job);
         auto &sw = backend->submit_worker;
         port_gpu_monitor_lock(sw.monitor);
-        const VkResult prev = sw.last_present_result;
+        const VkResult prev = sw.last_present_swapchain == backend->swapchain ? sw.last_present_result : VK_SUCCESS;
         sw.last_present_result = VK_SUCCESS;
+        sw.last_present_swapchain = VK_NULL_HANDLE;
         port_gpu_monitor_unlock(sw.monitor);
         return prev;
     }

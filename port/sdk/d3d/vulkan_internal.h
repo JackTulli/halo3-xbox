@@ -45,14 +45,22 @@ struct s_vulkan_retire_list {
  * large part of a frame at high frame rates. A pooled buffer unused for VULKAN_BUFFER_POOL_FRAMES frames is
  * destroyed, and the pool keeps at most VULKAN_BUFFER_POOL_BYTES (the oldest go first). */
 #define VULKAN_BUFFER_POOL_CAPACITY 256u
+#ifdef __ANDROID__
+#define VULKAN_BUFFER_POOL_BYTES (64u << 20)
+#else
 #define VULKAN_BUFFER_POOL_BYTES (128u << 20)
+#endif
 #define VULKAN_BUFFER_POOL_FRAMES 240u
 
 /* Each frame slot's staging ring: the staging memory of the uploads the frame records ahead of its commands (a new
  * texture's levels, a buffer's first contents), reused once the slot's fence has signalled. A texture the game first
  * draws mid-frame then costs no staging allocation (a driver call and fresh pages to fault in for every texture); an
  * upload larger than the space left gets its own staging buffer, as before. */
+#ifdef __ANDROID__
+#define VULKAN_STAGING_RING_BYTES (16u << 20)
+#else
 #define VULKAN_STAGING_RING_BYTES (32u << 20)
+#endif
 struct s_vulkan_pooled_buffer {
     struct s_vulkan_buffer *buffer;
     uint32_t serial; /* backend->frame_serial when it was pooled */
@@ -506,6 +514,8 @@ struct s_vulkan_backend {
         uint32_t inflight;
         bool stopping;
         VkResult last_present_result;
+        VkSwapchainKHR last_present_swapchain;
+        VkSemaphore failed_signal_semaphore;
     } submit_worker;
     s_vulkan_bindless bindless;
     uint32_t bindless_epoch;

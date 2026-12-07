@@ -120,6 +120,10 @@ if [[ -z $retail ]]; then
 fi
 
 mounts=(-v "$repo:/src:Z")
+if [[ -n ${HALO3_HD_MAP_ICONS_DIR:-} && -d ${HALO3_HD_MAP_ICONS_DIR:-} ]]; then
+  icons_abs=$(cd "$HALO3_HD_MAP_ICONS_DIR" && pwd)
+  mounts+=(-v "$icons_abs:/hd_map_icons:ro,Z")
+fi
 if [[ -n $retail ]]; then
   retail=$(cd "$(dirname "$retail")" && pwd)/$(basename "$retail")
   retail_sha=$(sha256sum "$retail" | cut -d' ' -f1)
@@ -246,6 +250,28 @@ fi
       fi
     }
 
+    HD_ICONS_CACHE=/tmp/halo3-hd-map-icons-webp
+    HD_ICONS_READY=0
+    stage_hd_map_icons() {
+      local dest=$1
+      local src=/src/play/userdata/hd_map_icons
+      if [[ -d /hd_map_icons ]]; then src=/hd_map_icons; fi
+      if [[ ! -d $src ]]; then
+        return 0
+      fi
+      if (( ! HD_ICONS_READY )); then
+        mkdir -p "$HD_ICONS_CACHE"
+        python3 /src/port/packaging/encode_hd_map_icons.py "$src" "$HD_ICONS_CACHE"
+        HD_ICONS_READY=1
+      fi
+      if [[ -s "$HD_ICONS_CACHE/hd_map_icons.sha256" ]]; then
+        mkdir -p "$dest"
+        cp "$HD_ICONS_CACHE"/*.webp "$HD_ICONS_CACHE/hd_map_icons.sha256" "$dest/"
+        chmod 0755 "$dest"
+        chmod 0644 "$dest"/*.webp "$dest/hd_map_icons.sha256"
+      fi
+    }
+
     build_linux_tools_and_launcher() {
       local tdir=$1
       mkdir -p "$tdir"
@@ -254,10 +280,15 @@ fi
         launcher_defs+=(-DHALO3_RELEASE_BUILD=1)
       fi
       echo "==> Building 64-bit Linux tools & GUI launcher (halo3-launcher, xiso, xex2pe, shaderpack, extract-odst-dlc)..."
-      clang --target=x86_64-linux-gnu -O2 -Wall -Wextra "${launcher_defs[@]}" \
+      clang++ --target=x86_64-linux-gnu -std=c++17 -fno-exceptions -fno-rtti -O2 -Wall -Wextra \
+        -I"$HALO3_STATIC_WEBP_INC" -c /src/port/packaging/hd_map_icons_unpack.cpp -o "$tdir/hd_map_icons_unpack.o"
+      clang++ --target=x86_64-linux-gnu -std=c++17 -fno-exceptions -fno-rtti -O2 -Wall -Wextra \
+        -c /src/port/sdk/d3d/d3dx_encode.cpp -o "$tdir/d3dx_encode.o"
+      clang --target=x86_64-linux-gnu -O2 -Wall -Wextra -DHALO3_HAS_WEBP=1 "${launcher_defs[@]}" \
         -I/usr/include/freetype2 -I/usr/include/dbus-1.0 -I/usr/lib/x86_64-linux-gnu/dbus-1.0/include \
         -fuse-ld=lld -Wl,--build-id=sha1 \
-        /src/port/packaging/launcher_linux.c -o "$tdir/halo3-launcher" -lpthread -lm -ldl
+        /src/port/packaging/launcher_linux.c "$tdir/hd_map_icons_unpack.o" "$tdir/d3dx_encode.o" \
+        "$HALO3_STATIC_WEBP_LINUX" -o "$tdir/halo3-launcher" -lpthread -lm -ldl
       clang --target=x86_64-linux-gnu -O2 -Wall -Wextra \
         -fuse-ld=lld -Wl,--build-id=sha1 \
         /src/port/tools/extract-odst-dlc/extract_odst_dlc.c -o "$tdir/extract-odst-dlc"
@@ -281,10 +312,18 @@ fi
       echo "==> Cross-compiling 64-bit Windows tools & GUI launcher (Halo3.exe, xiso.exe, xex2pe.exe, shaderpack.exe, extract-odst-dlc.exe)..."
       clang --target=x86_64-pc-windows-msvc -c /src/port/packaging/win64_crt_glue.s -o "$wdir/win64_crt_glue.obj"
 
+      clang++ --target=x86_64-w64-mingw32 --sysroot=/opt/mingw64 -isystem /opt/mingw64/include \
+        -std=c++17 -fno-exceptions -fno-rtti -O2 -Wall -Wextra -I"$HALO3_STATIC_WEBP_INC" \
+        -c /src/port/packaging/hd_map_icons_unpack.cpp -o "$wdir/hd_map_icons_unpack.obj"
+      clang++ --target=x86_64-w64-mingw32 --sysroot=/opt/mingw64 -isystem /opt/mingw64/include \
+        -std=c++17 -fno-exceptions -fno-rtti -O2 -Wall -Wextra \
+        -c /src/port/sdk/d3d/d3dx_encode.cpp -o "$wdir/d3dx_encode.obj"
+
       clang --target=x86_64-w64-mingw32 --sysroot=/opt/mingw64 -isystem /opt/mingw64/include \
-        -O2 -Wall -Wextra "${launcher_defs[@]}" -c /src/port/packaging/launcher_windows.c -o "$wdir/launcher_windows.obj"
+        -O2 -Wall -Wextra -DHALO3_HAS_WEBP=1 "${launcher_defs[@]}" -c /src/port/packaging/launcher_windows.c -o "$wdir/launcher_windows.obj"
       lld-link /nologo /machine:x64 /subsystem:windows /entry:WinMainCRTStartup /nodefaultlib /Brepro \
-        /out:"$wdir/Halo3.exe" "$wdir/launcher_windows.obj" "$wdir/win64_crt_glue.obj" "$res_launcher" \
+        /out:"$wdir/Halo3.exe" "$wdir/launcher_windows.obj" "$wdir/hd_map_icons_unpack.obj" "$wdir/d3dx_encode.obj" \
+        "$HALO3_STATIC_WEBP_WIN64" "$wdir/win64_crt_glue.obj" "$res_launcher" \
         "$MINGW64_LIB/crt2.o" "$MINGW64_LIB/libmingw32.a" "$MINGW64_LIB/libmsvcrt.a" "$MINGW64_LIB/libmingwex.a" \
         "$MINGW64_LIB/libkernel32.a" "$MINGW64_LIB/libuser32.a" "$MINGW64_LIB/libgdi32.a" \
         "$MINGW64_LIB/libshell32.a" "$MINGW64_LIB/libcomdlg32.a" "$MINGW64_LIB/libole32.a" "$MINGW64_LIB/libadvapi32.a"
@@ -449,6 +488,7 @@ fi
       stage_pipeline_keys "$appdir/usr/bin"
 
       stage_fonts "$appdir/usr/bin/fonts"
+      stage_hd_map_icons "$appdir/usr/share/halo3/hd_map_icons_webp"
 
       printf "%s\n" "$version"               > "$appdir/usr/share/halo3/VERSION"
       printf "%s\n" "$shader_abi"            > "$appdir/usr/share/halo3/SHADER_ABI"
@@ -525,6 +565,7 @@ EOF
       stage_pipeline_keys "$fpdir/files/bin"
 
       stage_fonts "$fpdir/files/bin/fonts"
+      stage_hd_map_icons "$fpdir/files/share/halo3/hd_map_icons_webp"
 
       printf "%s\n" "$version"               > "$fpdir/files/share/halo3/VERSION"
       printf "%s\n" "$shader_abi"            > "$fpdir/files/share/halo3/SHADER_ABI"
@@ -622,6 +663,7 @@ EOF
       cp /src/port/packaging/update-windows.ps1   "$WIN_STAGE/bin/update.ps1"
       stage_pipeline_keys "$WIN_STAGE/bin"
       stage_fonts "$WIN_STAGE/bin/fonts"
+      stage_hd_map_icons "$WIN_STAGE/bin/hd_map_icons_webp"
       printf "%s\n" "$version"                    > "$WIN_STAGE/VERSION"
       printf "%s\n" "$shader_abi"                 > "$WIN_STAGE/SHADER_ABI"
       cp /etc/halo3-build-manifest                "$WIN_STAGE/BUILD_MANIFEST.txt"

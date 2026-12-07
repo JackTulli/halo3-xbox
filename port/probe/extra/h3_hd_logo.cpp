@@ -61,6 +61,16 @@ bool any_logo_slot_found()
     return false;
 }
 
+unsigned char g_logo_lock;
+struct s_logo_lock_guard {
+    s_logo_lock_guard() {
+        while (__atomic_test_and_set(&g_logo_lock, __ATOMIC_ACQUIRE)) {}
+    }
+    ~s_logo_lock_guard() {
+        __atomic_clear(&g_logo_lock, __ATOMIC_RELEASE);
+    }
+};
+
 bool scan_mainmenu_for_logo_tags()
 {
     const auto *header = cache_files_get_header();
@@ -222,6 +232,7 @@ bool port_h3_hd_logo_get_texture(long tag_index, long index, const bitmap_data *
         return false;
     if (index != 0)
         return false;
+    s_logo_lock_guard guard;
     if (!scan_mainmenu_for_logo_tags())
         return false;
     for (int s = 0; s < k_logo_slot_count; ++s) {

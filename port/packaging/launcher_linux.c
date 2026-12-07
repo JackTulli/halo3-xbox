@@ -54,6 +54,10 @@
 #define PROFILE_LIST_MAX 64
 
 #include "launcher_theme.h"
+#ifdef HALO3_HAS_WEBP
+#include "hd_map_icons_unpack.h"
+#endif
+static void ensure_hd_map_icons(void);
 
 // ---------------------------------------------------------------------------
 // Configuration & shared state
@@ -1283,6 +1287,7 @@ static void *setup_worker_proc(void *arg) {
     }
     if (disc_changed) strcpy(g_cfg.saved_disc_path, external);
     g_cfg.rebuild_shaders = 0;
+    ensure_hd_map_icons();
     ui_set_status(prepare_only ? 100 : 0, 0, prepare_only ? "Ready to Play" : "Ready to play",
                   did_odst ? "ODST Disc 2 DLC and Vulkan shaders ready." : "Retail disc and Vulkan shaders ready.");
     ok = 1;
@@ -3505,7 +3510,7 @@ static void print_help(void) {
         "Graphics, Input & Multiplayer:\n"
         "  --res WxH               Window resolution (e.g. 1920x1080, 3840x2160)\n"
         "  --window-mode MODE      windowed, borderless, fullscreen\n"
-        "  --renderer NAME         auto, vulkan, d3d12\n"
+        "  --renderer NAME         auto, vulkan\n"
 #ifndef HALO3_RELEASE_BUILD
         "  --scale 1|2|3           Internal render scale (1=720p, 2=1440p, 3=4K)\n"
 #endif
@@ -3796,8 +3801,23 @@ path_error:
     return 1;
 }
 
+static void ensure_hd_map_icons(void) {
+#ifdef HALO3_HAS_WEBP
+    char webp_dir[PATH_CAP], dest_dir[PATH_CAP];
+    if (!join_path(webp_dir, sizeof(webp_dir), g_cfg.share_dir, "hd_map_icons_webp"))
+        return;
+    if (!dir_exists(webp_dir))
+        return;
+    if (!join_path(dest_dir, sizeof(dest_dir), g_cfg.data_dir, "hd_map_icons"))
+        return;
+    ensure_dir_recursive(g_cfg.data_dir);
+    port_unpack_hd_map_icons_dir(webp_dir, dest_dir);
+#endif
+}
+
 static int launch_game(void) {
     ensure_dir_recursive(g_cfg.data_dir);
+    ensure_hd_map_icons();
 
     set_graphics_environment();
     setenv("PORT_STUB_CONTINUE", "1", 0);

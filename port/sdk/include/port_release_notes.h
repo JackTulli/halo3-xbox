@@ -13,12 +13,12 @@ typedef struct {
 } port_release_note_item;
 
 static const port_release_note_item k_port_release_notes[] = {
-    { "Major CPU & Vulkan Performance Overhaul",
-      "Added an async Vulkan submit worker, compact typed command stream, descriptor/UBO fast paths, and engine hot-path caches for +50-75% higher peak firefight frame rates." },
-    { "AMD & ABI 6 Shader Fixes",
-      "Fixed wide vertex fetches producing black frames on AMD Windows Vulkan drivers (26.11.2) and repaired ABI 6 compute shader SPIR-V generation." },
-    { "4K HD Assets & Live Lobby Banners",
-      "Renamed HD Text to HD Assets with 4K HD map/mission lobby banners across all 34 maps and instant live banner reloads when toggled." },
-    { "Integrated GPU & Netcode Fixes",
-      "Relaxed Vulkan limits with automatic Performance Shader fallback for integrated GPUs, and fixed vehicle placement buffer sizing in networked matches." },
+    { "Big Performance Boost",
+      "Major CPU and Vulkan rendering optimizations deliver significantly higher frame rates and smoother pacing in heavy firefights and multiplayer." },
+    { "4K HD Assets",
+      "HD Text is now HD Assets, adding crisp 4K lobby banners for all 34 campaign and multiplayer maps alongside HD fonts and logos. Toggling it updates banners live." },
+    { "AMD & Graphics Fixes",
+      "Fixed black frames on recent AMD Windows drivers and resolved a lighting exposure issue during level transitions." },
+    { "Multiplayer Stability",
+      "Fixed a vehicle syncing bug in online and System Link matches." },
 };

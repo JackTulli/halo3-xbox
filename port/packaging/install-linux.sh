@@ -155,13 +155,23 @@ install_image() {
         [[ ! -e $icon ]] || write_icon | cmp -s - "$icon" || die "An existing icon uses $icon."
     fi
 
-    mkdir -p -- "${image%/*}" "${wrapper%/*}" "$apps" "${icon%/*}"
+    local update_desktop=true
+    if [[ $existing_install == true ]] && ! owns_desktop; then
+        update_desktop=false
+    fi
+
+    mkdir -p -- "${image%/*}" "${wrapper%/*}" "${icon%/*}"
+    if [[ $update_desktop == true ]]; then
+        mkdir -p -- "$apps"
+    fi
     # Stage on each destination filesystem so updates never truncate a running copy.
     new_image=$(mktemp -- "${image%/*}/.Halo3.AppImage.XXXXXXXX")
     sum_file=$(mktemp -- "${image%/*}/.checksum.XXXXXXXX")
     new_wrapper=$(mktemp -- "${wrapper%/*}/.halo3.XXXXXXXX")
     new_icon=$(mktemp -- "${icon%/*}/.halo3.XXXXXXXX")
-    new_desktop=$(mktemp -- "$apps/.halo3.XXXXXXXX")
+    if [[ $update_desktop == true ]]; then
+        new_desktop=$(mktemp -- "$apps/.halo3.XXXXXXXX")
+    fi
 
     if [[ -n $source ]]; then
         cp -- "$source" "$new_image"
@@ -178,13 +188,16 @@ install_image() {
 
     write_wrapper > "$new_wrapper"
     write_icon > "$new_icon"
-    write_desktop > "$new_desktop"
     chmod 755 "$new_image" "$new_wrapper"
-    chmod 644 "$new_icon" "$new_desktop"
+    chmod 644 "$new_icon"
     mv -fT -- "$new_wrapper" "$wrapper"
     mv -fT -- "$new_image" "$image"
     mv -fT -- "$new_icon" "$icon"
-    mv -fT -- "$new_desktop" "$desktop"
+    if [[ $update_desktop == true ]]; then
+        write_desktop > "$new_desktop"
+        chmod 644 "$new_desktop"
+        mv -fT -- "$new_desktop" "$desktop"
+    fi
     refresh_menu
     echo "Installed Halo 3. Open it from Applications or run $wrapper."
 }

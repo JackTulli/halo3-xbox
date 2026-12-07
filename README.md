@@ -1,16 +1,16 @@
 # Halo 3 PC Port
 
-Native 64-bit port of **Halo 3** for Linux, Windows, and Android, compiled directly from C++ game source with a clean-room Xbox 360 SDK replacement, load-time retail `.map` conversion, and Vulkan 1.3 / Direct3D 12 renderers.
+Native 64-bit port of **Halo 3** for Linux, Windows, and Android, compiled directly from C++ game source with a clean-room Xbox 360 SDK replacement, load-time retail `.map` conversion, and a Vulkan 1.3 renderer.
 
 No proprietary game assets or Microsoft XDK files are included. Supply your own retail Xbox 360 Halo 3 disc as an ISO or extracted folder containing `default.xex` and `maps/`, plus an optional **Halo 3: ODST Disc 2** ISO for all 13 multiplayer DLC maps.
 
 ## Highlights
 
 - **Platforms:** Linux x86-64 AppImage/Flatpak/tarball, Windows x86-64 installer/portable ZIP, Android ARM64 APK, and macOS Apple Silicon cross-build support.
-- **Graphics:** Native Vulkan 1.3 and Direct3D 12 on Windows, render resolution up to 4K and ultrawide, draw distance, shadow resolution, anisotropic filtering, and HD Assets with 4K UI fonts, menu logos, and lobby map banners.
+- **Graphics:** Native Vulkan 1.3, render resolution up to 4K and ultrawide, draw distance, shadow resolution, anisotropic filtering, and HD Assets with 4K UI fonts, menu logos, and lobby map banners.
 - **Dual shader packs:** Switch live in Settings or with `F10`.
   - **Performance Shaders:** Clean-room 38-map pack in `port/shaders/cleanroom/` with GPU water tessellation, runtime alpha-test specialization, and integrated/mobile GPU compatibility.
-  - **Original Shaders:** Ahead-of-time Xenos microcode translator in `port/tools/xenos_spirv` targeting SPIR-V ABI 5/6 and DXIL, built from your retail disc.
+  - **Original Shaders:** Ahead-of-time Xenos microcode translator in `port/tools/xenos_spirv` targeting SPIR-V ABI 5/6, built from your retail disc.
 - **High frame rate:** 30, 60, 120, 144, 240 FPS, or uncapped rendering with bit-exact 30 Hz simulation and 240 Hz Saved Film determinism.
 - **Controls and split-screen:** Raw mouse input, MCC Modern and Classic presets, full keyboard/mouse rebinding across gameplay, vehicles, Forge, Theater, and menus, plus 1-4 player local split-screen and controllers.
 - **Multiplayer and media:** System Link over UDP, SlopBox Live, voice chat, Theater films/clips/screenshots, Bink video, and XMA2 audio.
@@ -122,7 +122,7 @@ Android and macOS cross-toolchains live in `port/build/toolchains/` with packagi
 |---|---|
 | `tu/` | Halo 3 C++ game source |
 | `include/` | Shared engine headers |
-| `port/sdk/` | Clean-room Xbox 360 SDK replacement: Vulkan/D3D12/Metal, audio, Bink, input, kernel, networking, VMX, XAM, XHV |
+| `port/sdk/` | Clean-room Xbox 360 SDK replacement: Vulkan/Metal, audio, Bink, input, kernel, networking, VMX, XAM, XHV |
 | `port/data/` | Load-time `.map` endian swapper, texture untiler/transcoder, and HD fonts |
 | `port/shaders/` | Shader pack loader, Xenos SPIR-V ABI header, and Performance HLSL |
 | `port/build/` | CMake/Ninja build, cross-toolchains, stage-1 linker, and container build script |

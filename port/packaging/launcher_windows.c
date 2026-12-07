@@ -26,6 +26,9 @@
 #include <wchar.h>
 
 #include "../sdk/kernel/storage.h"
+#ifdef HALO3_HAS_WEBP
+#include "hd_map_icons_unpack.h"
+#endif
 
 #define IDI_HALO3 101
 
@@ -715,7 +718,7 @@ static void print_help(void) {
         "Graphics, Input & Multiplayer:\r\n"
         "  --res WxH               Window resolution (e.g. 1920x1080, 3840x2160)\r\n"
         "  --window-mode MODE      windowed, borderless, fullscreen\r\n"
-        "  --renderer NAME         auto, vulkan, d3d12\r\n"
+        "  --renderer NAME         auto, vulkan\r\n"
 #ifndef HALO3_RELEASE_BUILD
         "  --scale 1|2|3           Internal render scale (1=720p, 2=1440p, 3=4K)\r\n"
 #endif
@@ -1450,6 +1453,16 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
     }
     if (disc_changed) wcscpy(g_cfg.saved_disc_path, external);
     g_cfg.rebuild_shaders = 0;
+    {
+#ifdef HALO3_HAS_WEBP
+        wchar_t webp_dir[PATH_CAP], dest_dir[PATH_CAP];
+        if (join_path(webp_dir, PATH_CAP, g_cfg.bin_dir, L"hd_map_icons_webp") && dir_exists(webp_dir) &&
+            join_path(dest_dir, PATH_CAP, g_cfg.data_dir, L"hd_map_icons")) {
+            ensure_dir_recursive(g_cfg.data_dir);
+            port_unpack_hd_map_icons_dir_w(webp_dir, dest_dir);
+        }
+#endif
+    }
     ui_set_status(prepare_only ? 100 : 0, 0, prepare_only ? L"Ready to Play" : L"Ready to play",
                   did_odst ? L"ODST Disc 2 DLC and Vulkan shaders ready." : L"Retail disc and Vulkan shaders ready.");
     ok = 1;
@@ -2736,8 +2749,23 @@ static void maybe_auto_update(void) {
     }
 }
 
+static void ensure_hd_map_icons(void) {
+#ifdef HALO3_HAS_WEBP
+    wchar_t webp_dir[PATH_CAP], dest_dir[PATH_CAP];
+    if (!join_path(webp_dir, PATH_CAP, g_cfg.bin_dir, L"hd_map_icons_webp"))
+        return;
+    if (!dir_exists(webp_dir))
+        return;
+    if (!join_path(dest_dir, PATH_CAP, g_cfg.data_dir, L"hd_map_icons"))
+        return;
+    ensure_dir_recursive(g_cfg.data_dir);
+    port_unpack_hd_map_icons_dir_w(webp_dir, dest_dir);
+#endif
+}
+
 static int launch_game(void) {
     ensure_dir_recursive(g_cfg.data_dir);
+    ensure_hd_map_icons();
 
     set_graphics_environment();
     if (g_cfg.profile_name[0] && !gamertag_ieq(g_cfg.profile_name, "Player 1")) {

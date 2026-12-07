@@ -10,9 +10,8 @@
  * (HALO3_RENDERER, halo3.ini [display] renderer: gpu_renderer_requested).
  *
  * Backends:
- *   vulkan_gpu.cpp    Vulkan 1.3 (Linux, Windows): the operations over vulkan_backend.h, translating the enums below
- *   d3d12_backend.cpp Direct3D 12 (Windows): the operations over ID3D12Device (d3d12_mini.h; d3d12.dll and dxgi.dll
- *                     loaded at run time), the pack's root signature as the Xenos layout
+ *   vulkan_gpu.cpp    Vulkan 1.3 (Linux, Windows, Android): the operations over vulkan_backend.h
+ *   metal_backend.mm  Metal 3 (macOS): Apple Silicon bring-up backend
  *
  * Model. The operations are those of a modern explicit API, in neutral terms: buffers, images and their views,
  * samplers, shader modules from the shader pack, pipelines (whole, or linked from library parts where the backend has
@@ -281,8 +280,7 @@ typedef void (*gpu_checkpoint_describe_function)(void *context, const void *mark
 enum e_gpu_backend_kind {
     k_gpu_backend_none = 0,
     k_gpu_backend_vulkan = 1,
-    k_gpu_backend_d3d12 = 2,
-    k_gpu_backend_metal = 3,
+    k_gpu_backend_metal = 2,
 };
 
 /* Window systems a surface may be created for (instance extensions or factories are chosen at creation). The values
@@ -319,8 +317,8 @@ struct s_gpu_backend_create_info {
 #define GPU_FRAMES_MAX 4u
 struct s_gpu_caps {
     uint32_t kind;                    /* e_gpu_backend_kind */
-    const char *name;                 /* the backend's log name: "vulkan", "d3d12" */
-    const char *api_name;             /* "Vulkan", "Direct3D 12" */
+    const char *name;                 /* the backend's log name: "vulkan", "metal" */
+    const char *api_name;             /* "Vulkan", "Metal" */
     uint32_t api_major, api_minor;    /* the device's API version */
     char device_name[256];
     uint32_t shader_module_format;    /* SHADER_PACK_MODULE_FORMAT_SPIRV / _DXIL (port/shaders/shader_pack.h) */
@@ -815,15 +813,14 @@ struct s_gpu_backend {
 /* ---- selection (gpu_backend.cpp) ---- */
 
 enum e_gpu_renderer {
-    k_gpu_renderer_auto = 0,   /* the platform's default: Vulkan (Linux; Windows with Direct3D 12 when it cannot start) */
+    k_gpu_renderer_auto = 0,   /* the platform's default: Vulkan (Linux, Windows, Android), Metal (macOS) */
     k_gpu_renderer_vulkan = 1,
-    k_gpu_renderer_d3d12 = 2,
-    k_gpu_renderer_metal = 3,
+    k_gpu_renderer_metal = 2,
 };
 
-/* The renderer the launch asks for: HALO3_RENDERER (auto | vulkan | d3d12; port_config fills it from halo3.ini's
- * [display] renderer when the launch did not set it), auto when unset. A value it cannot take is reported and taken as
- * auto. */
+/* The renderer the launch asks for: HALO3_RENDERER (auto | vulkan, plus metal on macOS; port_config fills it from
+ * halo3.ini's [display] renderer when the launch did not set it), auto when unset. A value it cannot take is reported
+ * and taken as auto. */
 uint32_t gpu_renderer_requested(void);
 /* Whether a renderer that cannot start may fall back to the other: HALO3_RENDERER_FALLBACK=0 says no (the renderer
  * then stays off with the reason logged, as when no backend can start); anything else, or unset, yes. */
@@ -834,11 +831,7 @@ int gpu_renderer_fallback_allowed(void);
 uint32_t gpu_backend_candidates(uint32_t request, uint32_t *out_kinds);
 /* The pipeline cache data file of a backend kind ("pipeline_cache.bin" for Vulkan: its blob is the driver's). */
 const char *gpu_backend_pipeline_cache_file(uint32_t kind);
-/* The shader pack a backend kind draws with when the launch names one for it alone (HALO3_SHADER_PACK_DXIL for
- * Direct3D 12, which port_config sets to halo3_shaders_dxil.pack when it finds one), else NULL: shader_pack_open's own
- * choice (HALO3_SHADER_PACK, then the default files). */
-const char *gpu_backend_shader_pack(uint32_t kind);
-/* The log name of a backend kind ("vulkan", "d3d12"). */
+/* The log name of a backend kind ("vulkan", "metal"). */
 const char *gpu_backend_name(uint32_t kind);
 /* Makes a backend of `kind`. k_gpu_unsupported when this build or platform has none of that kind. */
 gpu_result gpu_backend_create(uint32_t kind, const struct s_gpu_backend_create_info *info, s_gpu_backend **out_backend);
@@ -855,7 +848,6 @@ gpu_result vulkan_gpu_backend_create(const struct s_gpu_backend_create_info *inf
 uint32_t gpu_cmd_gather_depth(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_image *destination,
                              s_gpu_buffer *parameters, uint32_t offset, uint32_t width, uint32_t height);
 #endif
-gpu_result d3d12_gpu_backend_create(const struct s_gpu_backend_create_info *info, s_gpu_backend **out_backend);
 
 #ifdef __cplusplus
 }
