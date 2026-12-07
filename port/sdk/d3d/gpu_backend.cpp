@@ -22,6 +22,9 @@ struct s_backend_entry {
 };
 
 const s_backend_entry k_backends[] = {
+#if defined(__APPLE__)
+    {k_gpu_backend_metal, "metal", "metal3-pipelines.bin", 0, metal_gpu_backend_create},
+#endif
     { k_gpu_backend_vulkan, "vulkan", "pipeline_cache.bin", 0, vulkan_gpu_backend_create },
 #if defined(_WIN32)
     { k_gpu_backend_d3d12, "d3d12", "pipeline_cache_d3d12.bin", "HALO3_SHADER_PACK_DXIL", d3d12_gpu_backend_create },
@@ -121,6 +124,9 @@ uint32_t gpu_renderer_requested(void)
     const char *text = getenv("HALO3_RENDERER");
     if (text == 0 || text[0] == '\0' || equals_ignoring_case(text, "auto"))
         return k_gpu_renderer_auto;
+#ifdef __APPLE__
+    if (equals_ignoring_case(text, "metal")) return k_gpu_renderer_metal;
+#endif
     if (equals_ignoring_case(text, "vulkan"))
         return k_gpu_renderer_vulkan;
     if (equals_ignoring_case(text, "d3d12"))
@@ -139,6 +145,14 @@ uint32_t gpu_backend_candidates(uint32_t request, uint32_t *out_kinds)
 {
     // auto: the platform's default, Vulkan; on Windows Direct3D 12 when Vulkan cannot start (no driver, no device: the
     // other renderer second, unless HALO3_RENDERER_FALLBACK=0)
+#ifdef __APPLE__
+    if (request == k_gpu_renderer_metal || request == k_gpu_renderer_auto) {
+        out_kinds[0] = k_gpu_backend_metal;
+        if (!gpu_renderer_fallback_allowed()) return 1;
+        out_kinds[1] = k_gpu_backend_vulkan;
+        return 2;
+    }
+#endif
     const s_backend_entry *d3d12 = backend_entry(k_gpu_backend_d3d12);
     const bool have_d3d12 = d3d12 != 0 && d3d12->create != 0;
     if (request == k_gpu_renderer_auto || request == k_gpu_renderer_vulkan) {

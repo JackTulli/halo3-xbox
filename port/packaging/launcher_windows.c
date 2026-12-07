@@ -41,7 +41,11 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #define IDC_BTN_ODST      1007
 #define IDC_EDIT_PROFILE  1008
 #define IDC_BTN_PROF_MENU 1009
+#define IDC_BTN_VERSION   1010
 #define IDM_PROF_BASE     2000
+#define IDM_VER_LATEST    2200
+#define IDM_VER_BASE      2201
+#define VERSION_LIST_MAX  20
 
 #define WM_APP_PROGRESS (WM_APP + 1)
 #define WM_APP_DONE     (WM_APP + 2)
@@ -52,31 +56,9 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #define PATH_CAP 2048
 #define CMD_CAP 12288
 #define GAMERTAG_MAX 15
-#define PROFILE_LIST_MAX 32
+#define PROFILE_LIST_MAX 64
 
-// Halo 3 dark color palette
-#define COL_BG          RGB(13, 21, 32)
-#define COL_CARD        RGB(20, 33, 48)
-#define COL_CARD_BORDER RGB(38, 61, 87)
-#define COL_ACCENT      RGB(56, 152, 216)
-#define COL_ACCENT_HI   RGB(82, 174, 236)
-#define COL_ACCENT_DN   RGB(36, 118, 176)
-#define COL_BTN         RGB(28, 45, 66)
-#define COL_BTN_HI      RGB(38, 60, 88)
-#define COL_BTN_DN      RGB(20, 34, 52)
-#define COL_AMBER_BTN   RGB(54, 36, 18)
-#define COL_AMBER_HI    RGB(77, 51, 24)
-#define COL_AMBER_DN    RGB(38, 25, 12)
-#define COL_AMBER_BD    RGB(216, 133, 28)
-#define COL_AMBER_BD_HI RGB(255, 174, 61)
-#define COL_AMBER_TEXT  RGB(255, 226, 176)
-#define COL_BTN_DIS     RGB(22, 31, 43)
-#define COL_TEXT        RGB(234, 244, 255)
-#define COL_TEXT_DIM    RGB(142, 170, 196)
-#define COL_TEXT_DIS    RGB(86, 106, 128)
-#define COL_BAR_BG      RGB(10, 17, 26)
-#define COL_ERR         RGB(255, 112, 112)
-#define COL_OK          RGB(94, 227, 158)
+#include "launcher_theme.h"
 
 typedef struct {
     wchar_t here_dir[PATH_CAP];
@@ -107,14 +89,21 @@ typedef struct {
 typedef struct {
     HWND     hwnd;
     HFONT    font_title;
-    HFONT    font_sub;
+    HFONT    font_stage;
+    HFONT    font_action;
     HFONT    font_body;
-    HFONT    font_bold;
+    HFONT    font_section;
     HFONT    font_small;
     HICON    icon_big;
     HICON    icon_small;
     HBRUSH   brush_input;
     UINT     dpi;
+    HDC      art_dc, back_dc;
+    HBITMAP  art_bitmap, back_bitmap;
+    int      buffer_w, buffer_h;
+    UINT     buffer_dpi;
+    wchar_t  version_tag[192];
+    int      progress_pending;
 
     HWND     btn_iso;
     HWND     btn_folder;
@@ -125,13 +114,26 @@ typedef struct {
     HWND     btn_cancel;
     HWND     edit_profile;
     HWND     btn_prof_menu;
+    HWND     btn_version;
     HWND     hover_btn;
+
+    int      can_switch_version;
+    wchar_t  ver_tags[VERSION_LIST_MAX][64];
+    int      ver_count;
+    int      ver_loading;
+    int      ver_done;
+    wchar_t  ver_pinned[64];
+    wchar_t  ver_switch_target[64];
+    int      ver_switch_relaunch;
 
     int      busy;
     int      publishing;
     int      odst_only_job;
     int      ready_to_play;
     int      dlc_loaded;
+    int      prewarming;
+    HANDLE   prewarm_progress;
+    int      prewarm_finished, prewarm_visible;
     int      launch_after_ui;
     int      has_error;
     int      progress_pct;
@@ -483,6 +485,38 @@ static void load_launcher_prefs(void) {
     add_profile_unique(g_cfg.profile_name);
     add_profile_unique("Player 1");
     for (int i = 0; i < catalog_n; ++i) add_profile_unique(catalog_tmp[i]);
+
+    // 4. Also pick up any Live-linked profiles in <data>\live_account.*.json
+    wchar_t live_pat[PATH_CAP];
+    join_path(live_pat, PATH_CAP, g_cfg.data_dir, L"live_account.*.json");
+    WIN32_FIND_DATAW fd;
+    HANDLE fh = FindFirstFileW(live_pat, &fd);
+    if (fh != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            wchar_t jp[PATH_CAP];
+            join_path(jp, PATH_CAP, g_cfg.data_dir, fd.cFileName);
+            FILE *jf = _wfopen(jp, L"rb");
+            if (!jf) continue;
+            char jbuf[512];
+            size_t jr = fread(jbuf, 1, sizeof(jbuf) - 1, jf);
+            fclose(jf);
+            jbuf[jr] = 0;
+            const char *k = strstr(jbuf, "\"gamertag\"");
+            if (!k) continue;
+            const char *c = strchr(k + 10, ':');
+            if (!c) continue;
+            const char *q1 = strchr(c + 1, '"');
+            if (!q1) continue;
+            const char *q2 = strchr(q1 + 1, '"');
+            if (!q2 || q2 <= q1 + 1 || (size_t)(q2 - (q1 + 1)) > GAMERTAG_MAX) continue;
+            char gt[GAMERTAG_MAX + 1];
+            memcpy(gt, q1 + 1, (size_t)(q2 - (q1 + 1)));
+            gt[q2 - (q1 + 1)] = 0;
+            if (gamertag_valid(gt)) add_profile_unique(gt);
+        } while (FindNextFileW(fh, &fd) && g_cfg.profile_count < PROFILE_LIST_MAX);
+        FindClose(fh);
+    }
 }
 
 static int write_launcher_prefs(const wchar_t *path, const wchar_t *disc) {
@@ -884,6 +918,9 @@ static int check_setup_ready(wchar_t *reason_out, size_t reason_cap) {
 
 static void ui_set_status(int pct, int err, const wchar_t *stage, const wchar_t *detail) {
     EnterCriticalSection(&g_ui.lock);
+    BOOL changed = (pct >= 0 && pct != g_ui.progress_pct) || err != g_ui.has_error ||
+                   (stage && wcsncmp(g_ui.stage_text, stage, 255)) ||
+                   (detail && wcsncmp(g_ui.detail_text, detail, 511));
     if (pct >= 0) g_ui.progress_pct = pct;
     g_ui.has_error = err;
     if (stage) {
@@ -894,6 +931,8 @@ static void ui_set_status(int pct, int err, const wchar_t *stage, const wchar_t 
         wcsncpy(g_ui.detail_text, detail, 511);
         g_ui.detail_text[511] = 0;
     }
+    if (changed && g_ui.hwnd && !g_ui.progress_pending)
+        g_ui.progress_pending = PostMessageW(g_ui.hwnd, WM_APP_PROGRESS, 0, 0);
     LeaveCriticalSection(&g_ui.lock);
     if (prepare_only && stage && !err && pct >= 0) {
         char label[1024], line[1100];
@@ -901,9 +940,6 @@ static void ui_set_status(int pct, int err, const wchar_t *stage, const wchar_t 
             snprintf(line, sizeof(line), "progress %.2g %s\r\n", pct / 100.0, label);
             write_console_or_stdout(line);
         }
-    }
-    if (g_ui.hwnd) {
-        PostMessageW(g_ui.hwnd, WM_APP_PROGRESS, 0, 0);
     }
 }
 
@@ -939,8 +975,9 @@ static int build_command_line(wchar_t *out, size_t cap, const wchar_t *const arg
     return 1;
 }
 
-// Run a child tool with CREATE_NO_WINDOW, piping stdout/stderr to setup.log and parsing
-// `PROGRESS <0..100> <message>` lines into [pct_start .. pct_end].
+// Run a windowless child, parsing the setup or prewarm progress protocol.
+static void prewarm_progress(const char *line);
+
 static int run_tool_with_progress(const wchar_t *const argv[], HANDLE log_file,
                                   int pct_start, int pct_end, const wchar_t *stage_label,
                                   wchar_t *last_err, size_t last_err_cap) {
@@ -968,8 +1005,11 @@ static int run_tool_with_progress(const wchar_t *const argv[], HANDLE log_file,
 
     PROCESS_INFORMATION pi;
     ZeroMemory(&pi, sizeof(pi));
-    DWORD flags = CREATE_NO_WINDOW;
-    if (!CreateProcessW(argv[0], cmd, NULL, NULL, TRUE, flags, NULL, g_cfg.data_dir, &si, &pi)) {
+    // A detached console program still writes to the inherited pipe. This
+    // avoids starting a hidden console host just to check a warm stamp.
+    DWORD flags = stage_label ? CREATE_NO_WINDOW : DETACHED_PROCESS;
+    const wchar_t *cwd = stage_label ? g_cfg.data_dir : g_cfg.here_dir;
+    if (!CreateProcessW(argv[0], cmd, NULL, NULL, TRUE, flags, NULL, cwd, &si, &pi)) {
         DWORD error = GetLastError();
         CloseHandle(read_pipe);
         CloseHandle(write_pipe);
@@ -1005,7 +1045,9 @@ static int run_tool_with_progress(const wchar_t *const argv[], HANDLE log_file,
             if (c == '\r') continue;
             if (c == '\n') {
                 line[line_len] = 0;
-                if (strncmp(line, "PROGRESS ", 9) == 0) {
+                if (!stage_label) {
+                    prewarm_progress(line);
+                } else if (strncmp(line, "PROGRESS ", 9) == 0) {
                     char *endp = NULL;
                     long p = strtol(line + 9, &endp, 10);
                     if (p < 0) p = 0;
@@ -1368,7 +1410,8 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
         if (setup_cancelled()) goto cancelled;
         if (rc != 0 || shader_pack_abi(output->tmp) != XE_ABI_VERSION) {
             ui_set_status(0, 1, L"Shader Compilation Failed",
-                          rc != 0 && last_err[0] ? last_err : L"The helper did not produce a valid ABI 5 shader pack. See setup.log for details.");
+                          !g_ui.hwnd && rc != 0 && last_err[0] ? last_err :
+                          L"Could not build the Original shader pack. See setup.log for details.");
             goto finish;
         }
         if (g_cfg.shader_abi[0]) {
@@ -1407,7 +1450,7 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
     }
     if (disc_changed) wcscpy(g_cfg.saved_disc_path, external);
     g_cfg.rebuild_shaders = 0;
-    ui_set_status(prepare_only ? 100 : 0, 0, L"Ready to Play",
+    ui_set_status(prepare_only ? 100 : 0, 0, prepare_only ? L"Ready to Play" : L"Ready to play",
                   did_odst ? L"ODST Disc 2 DLC and Vulkan shaders ready." : L"Retail disc and Vulkan shaders ready.");
     ok = 1;
     goto finish;
@@ -1436,47 +1479,89 @@ finish:
     return ok ? 0 : 1;
 }
 
+static RECT scaled_rect(UiRect r) {
+    RECT rect = {s_px(r.x), s_px(r.y), s_px(r.x + r.w), s_px(r.y + r.h)};
+    return rect;
+}
+
+static void set_control_text(HWND control, const wchar_t *label) {
+    wchar_t current[128];
+    GetWindowTextW(control, current, 128);
+    if (wcscmp(current, label) != 0) SetWindowTextW(control, label);
+}
+
+static void place_control(HWND control, UiRect r, const wchar_t *label, BOOL visible, BOOL enabled) {
+    if (!control) return;
+    DWORD style = (DWORD)GetWindowLongPtrW(control, GWL_STYLE);
+    if (visible) {
+        RECT old, next = scaled_rect(r);
+        GetWindowRect(control, &old);
+        MapWindowPoints(NULL, g_ui.hwnd, (POINT *)&old, 2);
+        if (!EqualRect(&old, &next))
+            SetWindowPos(control, NULL, next.left, next.top, next.right - next.left, next.bottom - next.top,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+        if (label) set_control_text(control, label);
+        if (!!IsWindowEnabled(control) != !!enabled) EnableWindow(control, enabled);
+    }
+    if (!!(style & WS_VISIBLE) != !!visible) ShowWindow(control, visible ? SW_SHOWNA : SW_HIDE);
+}
+
+// Called on layout/worker transitions only. Progress messages never touch child windows.
 static void update_button_states(void) {
-    if (!g_ui.hwnd) return;
-    BOOL idle = !g_ui.busy;
-    BOOL ready_idle = g_ui.ready_to_play && idle;
-
-    int pad = s_px(28), bw = s_px(142), bh = s_px(36), gap = s_px(12), y1 = s_px(324);
-    int c0 = pad;
-    int c1 = pad + (bw + gap);
-    int c2 = pad + (bw + gap) * 2;
-    int c3 = pad + (bw + gap) * 3;
-
-    if (g_ui.btn_play) {
-        MoveWindow(g_ui.btn_play, c0, y1, bw, bh, TRUE);
-        ShowWindow(g_ui.btn_play, ready_idle ? SW_SHOW : SW_HIDE);
-        EnableWindow(g_ui.btn_play, ready_idle);
+    BOOL idle = !g_ui.busy, ready = idle && g_ui.ready_to_play;
+    BOOL rebuild = idle && !g_cfg.custom_shader_pack && !g_cfg.iso_path[0] && is_valid_disc_dir(g_cfg.disc_path);
+    place_control(g_ui.btn_play, ui_primary, NULL, ready, TRUE);
+    place_control(g_ui.btn_iso, ready ? ui_change_iso : ui_primary,
+                  ready ? L"Change disc ISO" : L"Select Halo 3 ISO", idle, TRUE);
+    place_control(g_ui.btn_folder, ready ? ui_change_folder : ui_folder,
+                  ready ? L"Choose folder" : L"Choose extracted folder", idle, TRUE);
+    place_control(g_ui.btn_rebuild, ui_rebuild, NULL, rebuild, TRUE);
+    place_control(g_ui.btn_odst, rebuild ? ui_odst_narrow : ui_odst, NULL, TRUE, idle);
+    place_control(g_ui.btn_data, ui_data, NULL, TRUE, TRUE);
+    place_control(g_ui.btn_cancel, ui_close, idle ? L"Close" : L"Cancel", TRUE, TRUE);
+    place_control(g_ui.edit_profile, (UiRect){UI_INP_X + 10, UI_INP_Y + 8, UI_INP_W - 20, 21},
+                  NULL, idle, TRUE);
+    place_control(g_ui.btn_prof_menu, (UiRect){UI_DRP_X, UI_DRP_Y, UI_DRP_W, UI_DRP_H},
+                  NULL, TRUE, idle && g_cfg.profile_count > 1);
+    if (g_ui.btn_version) {
+        int vw = g_ui.ver_pinned[0] ? 164 : 112;
+        place_control(g_ui.btn_version, (UiRect){776 - vw, 32, vw, 28},
+                      g_ui.version_tag, g_ui.can_switch_version, idle);
     }
-    if (g_ui.btn_iso) {
-        SetWindowTextW(g_ui.btn_iso, ready_idle ? L"Change .ISO..." : L"Select .ISO...");
-        MoveWindow(g_ui.btn_iso, ready_idle ? c1 : c0, y1, bw, bh, TRUE);
-        EnableWindow(g_ui.btn_iso, idle);
-        InvalidateRect(g_ui.btn_iso, NULL, FALSE);
-    }
-    if (g_ui.btn_folder) {
-        MoveWindow(g_ui.btn_folder, ready_idle ? c2 : c1, y1, bw, bh, TRUE);
-        EnableWindow(g_ui.btn_folder, idle);
-        InvalidateRect(g_ui.btn_folder, NULL, FALSE);
-    }
-    if (g_ui.btn_rebuild) {
-        MoveWindow(g_ui.btn_rebuild, c3, y1, bw, bh, TRUE);
-        BOOL rebuild = idle && !g_cfg.custom_shader_pack && !g_cfg.iso_path[0] && is_valid_disc_dir(g_cfg.disc_path);
-        ShowWindow(g_ui.btn_rebuild, rebuild ? SW_SHOW : SW_HIDE);
-        EnableWindow(g_ui.btn_rebuild, rebuild);
-    }
-    if (g_ui.btn_odst) EnableWindow(g_ui.btn_odst, idle);
-    if (g_ui.edit_profile) ShowWindow(g_ui.edit_profile, idle ? SW_SHOW : SW_HIDE);
-    if (g_ui.btn_prof_menu) {
-        ShowWindow(g_ui.btn_prof_menu, idle ? SW_SHOW : SW_HIDE);
-        EnableWindow(g_ui.btn_prof_menu, idle && g_cfg.profile_count > 1);
-    }
-    SetWindowTextW(g_ui.btn_cancel, g_ui.busy ? L"Cancel" : L"Close");
     InvalidateRect(g_ui.hwnd, NULL, FALSE);
+}
+
+static void set_graphics_environment(void) {
+    SetEnvironmentVariableW(L"HALO3_DATA", g_cfg.data_dir);
+    SetEnvironmentVariableW(L"HALO3_DISC", g_cfg.disc_path);
+    SetEnvironmentVariableW(L"HALO3_SHADER_PACK", g_cfg.custom_shader_pack ? g_cfg.shader_pack : NULL);
+    wchar_t tmp[64];
+    if (!GetEnvironmentVariableW(L"HALO3_VULKAN", tmp, 64))
+        SetEnvironmentVariableW(L"HALO3_VULKAN", L"1");
+}
+
+static DWORD WINAPI prewarm_worker(LPVOID unused) {
+    (void)unused;
+    wchar_t exe[PATH_CAP], error[128];
+    const wchar_t *argv[] = {exe, NULL};
+    if (join_path(exe, PATH_CAP, g_cfg.bin_dir, L"halo3.exe"))
+        run_tool_with_progress(argv, NULL, 0, 100, NULL, error, 128);
+    EnterCriticalSection(&g_ui.lock);
+    g_ui.prewarm_finished = 1;
+    if (g_ui.hwnd) PostMessageW(g_ui.hwnd, WM_APP_DONE, 0, 0);
+    LeaveCriticalSection(&g_ui.lock);
+    return 0;
+}
+
+static void start_prewarm(void) {
+    set_graphics_environment();
+    g_ui.prewarming = g_ui.busy = 1;
+    g_ui.publishing = 0;
+    InterlockedExchange(&g_ui.cancel_requested, 0);
+    g_ui.prewarm_progress = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (SetEnvironmentVariableW(L"HALO3_PREWARM_ONLY", L"1"))
+        g_ui.worker_thread = CreateThread(NULL, 0, prewarm_worker, NULL, 0, NULL);
+    if (g_ui.hwnd && !g_ui.worker_thread) PostMessageW(g_ui.hwnd, WM_APP_DONE, 0, 0);
 }
 
 static void start_setup_worker(void) {
@@ -1567,243 +1652,247 @@ static void pick_disc_folder(HWND hwnd) {
     }
 }
 
-static void draw_round_rect(HDC hdc, RECT rc, int radius, COLORREF fill, COLORREF border) {
-    HBRUSH br = CreateSolidBrush(fill);
-    HPEN pen = CreatePen(PS_SOLID, 1, border);
-    HGDIOBJ old_br = SelectObject(hdc, br);
-    HGDIOBJ old_pen = SelectObject(hdc, pen);
-    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
-    SelectObject(hdc, old_br);
-    SelectObject(hdc, old_pen);
-    DeleteObject(br);
-    DeleteObject(pen);
+static COLORREF gdi_color(uint32_t rgb) {
+    return RGB(rgb >> 16, rgb >> 8, rgb);
 }
 
+static void draw_round_rect(HDC dc, RECT rect, int radius, uint32_t fill, uint32_t edge) {
+    HGDIOBJ brush = SelectObject(dc, GetStockObject(DC_BRUSH));
+    HGDIOBJ pen = SelectObject(dc, GetStockObject(DC_PEN));
+    SetDCBrushColor(dc, gdi_color(fill));
+    SetDCPenColor(dc, gdi_color(edge));
+    RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, s_px(2 * radius), s_px(2 * radius));
+    SelectObject(dc, pen);
+    SelectObject(dc, brush);
+}
+
+static void label(HDC dc, UiRect r, HFONT font, uint32_t color, const wchar_t *str, UINT flags) {
+    RECT rect = scaled_rect(r);
+    HGDIOBJ old = SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, gdi_color(color));
+    DrawTextW(dc, str, -1, &rect, DT_NOPREFIX | flags);
+    SelectObject(dc, old);
+}
+
+#define LINE_TEXT (DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS)
+
+static void release_buffers(void) {
+    if (g_ui.back_dc) DeleteDC(g_ui.back_dc);
+    if (g_ui.art_dc) DeleteDC(g_ui.art_dc);
+    if (g_ui.back_bitmap) DeleteObject(g_ui.back_bitmap);
+    if (g_ui.art_bitmap) DeleteObject(g_ui.art_bitmap);
+    g_ui.back_dc = g_ui.art_dc = NULL;
+    g_ui.back_bitmap = g_ui.art_bitmap = NULL;
+}
+
+static void paint_static_labels(HDC dc) {
+    label(dc, (UiRect){25, 22, 48, 48}, g_ui.font_section, COL_TEXT, L"H3", LINE_TEXT | DT_CENTER);
+    SetTextCharacterExtra(dc, s_px(3));
+    label(dc, (UiRect){88, 20, 280, 52}, g_ui.font_title, COL_TEXT, L"HALO 3", LINE_TEXT);
+    SetTextCharacterExtra(dc, 0);
+    if (!g_ui.can_switch_version) {
+        label(dc, (UiRect){284, 20, 492, 52}, g_ui.font_small, COL_TEXT_DIM, g_ui.version_tag, LINE_TEXT | DT_RIGHT);
+    }
+    label(dc, (UiRect){480, 101, 276, 36}, g_ui.font_section, COL_TEXT, L"Player profile", LINE_TEXT);
+    label(dc, (UiRect){480, 139, 120, 27}, g_ui.font_body, COL_TEXT_DIM, L"Gamertag", LINE_TEXT);
+    label(dc, (UiRect){600, 139, 156, 27}, g_ui.font_small, COL_TEXT_DIM, L"1–15 characters", LINE_TEXT | DT_RIGHT);
+    label(dc, (UiRect){508, 255, 248, 28}, g_ui.font_small, COL_TEXT_DIM, L"Hold Shift on launch to reopen.", LINE_TEXT);
+    label(dc, (UiRect){44, 326, 382, 36}, g_ui.font_section, COL_TEXT, L"DLC Map Packs", LINE_TEXT);
+    label(dc, (UiRect){480, 326, 276, 36}, g_ui.font_section, COL_TEXT, L"Data folder", LINE_TEXT);
+    label(dc, (UiRect){480, 354, 276, 23}, g_ui.font_small, COL_TEXT_DIM, g_cfg.data_dir,
+          DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+}
+
+static BOOL ensure_buffers(HWND hwnd, HDC dc) {
+    RECT client;
+    GetClientRect(hwnd, &client);
+    if (g_ui.back_dc && client.right == g_ui.buffer_w && client.bottom == g_ui.buffer_h &&
+        g_ui.dpi == g_ui.buffer_dpi) return TRUE;
+    release_buffers();
+    if (client.right <= 0 || client.bottom <= 0) return FALSE;
+    BITMAPINFO bi = {0};
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biWidth = client.right;
+    bi.bmiHeader.biHeight = -client.bottom;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    g_ui.art_bitmap = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    g_ui.back_bitmap = CreateCompatibleBitmap(dc, client.right, client.bottom);
+    g_ui.art_dc = CreateCompatibleDC(dc);
+    g_ui.back_dc = CreateCompatibleDC(dc);
+    if (!g_ui.art_bitmap || !g_ui.back_bitmap || !g_ui.art_dc || !g_ui.back_dc) {
+        release_buffers();
+        return FALSE;
+    }
+    SelectObject(g_ui.art_dc, g_ui.art_bitmap);
+    SelectObject(g_ui.back_dc, g_ui.back_bitmap);
+    g_ui.buffer_w = client.right;
+    g_ui.buffer_h = client.bottom;
+    g_ui.buffer_dpi = g_ui.dpi;
+    Surface art = {client.right, client.bottom, g_ui.dpi / 96.f, bits};
+    paint_backdrop(&art, 0);
+    paint_static_labels(g_ui.art_dc);
+    return TRUE;
+}
+
+static void copy_rect(HDC dest, HDC source, RECT r) {
+    BitBlt(dest, r.left, r.top, r.right - r.left, r.bottom - r.top, source, r.left, r.top, SRCCOPY);
+}
+
+// Paint each native button into the same off-screen DC as the parent. Its only visible
+// draw is a single blit, including the correct card gradient behind its rounded corners.
 static void draw_owner_button(const DRAWITEMSTRUCT *dis) {
-    HDC hdc = dis->hDC;
-    RECT rc = dis->rcItem;
-    int id = (int)dis->CtlID;
-    int primary = (id == IDC_BTN_ISO && !g_ui.ready_to_play) || (id == IDC_BTN_PLAY);
-    int disabled = (dis->itemState & ODS_DISABLED) != 0;
-    int pressed = (dis->itemState & ODS_SELECTED) != 0;
-    int hovered = (dis->hwndItem == g_ui.hover_btn);
-
-    COLORREF bg, border, fg;
-    if (disabled) {
-        bg = COL_BTN_DIS;
-        border = RGB(30, 44, 62);
-        fg = COL_TEXT_DIS;
-    } else if (primary) {
-        bg = pressed ? COL_ACCENT_DN : (hovered ? COL_ACCENT_HI : COL_ACCENT);
-        border = COL_ACCENT_HI;
-        fg = RGB(255, 255, 255);
-    } else if (id == IDC_BTN_ODST) {
-        bg = pressed ? COL_AMBER_DN : (hovered ? COL_AMBER_HI : COL_AMBER_BTN);
-        border = hovered ? COL_AMBER_BD_HI : COL_AMBER_BD;
-        fg = COL_AMBER_TEXT;
+    RECT r;
+    GetWindowRect(dis->hwndItem, &r);
+    MapWindowPoints(NULL, g_ui.hwnd, (POINT *)&r, 2);
+    if (!ensure_buffers(g_ui.hwnd, dis->hDC)) return;
+    HDC dc = g_ui.back_dc;
+    copy_rect(dc, g_ui.art_dc, r);
+    BOOL disabled = (dis->itemState & ODS_DISABLED) != 0;
+    BOOL down = (dis->itemState & ODS_SELECTED) != 0;
+    BOOL hot = dis->hwndItem == g_ui.hover_btn;
+    BOOL primary = dis->CtlID == IDC_BTN_PLAY || (dis->CtlID == IDC_BTN_ISO && !g_ui.ready_to_play);
+    BOOL is_ver = dis->CtlID == IDC_BTN_VERSION;
+    uint32_t fill = disabled ? COL_BTN_DIS :
+                    primary ? (down ? COL_GOLD_DN : hot ? COL_GOLD_HI : COL_GOLD) :
+                    is_ver ? (down ? COL_BTN_DN : hot ? COL_BTN_HI : COL_BAR_BG) :
+                              (down ? COL_BTN_DN : hot ? COL_BTN_HI : COL_BTN);
+    uint32_t edge = primary ? fill : hot && !disabled ? COL_ACCENT : COL_LINE;
+    uint32_t fg = disabled ? COL_TEXT_DIS : primary ? COL_INK : (is_ver && !hot) ? COL_TEXT_DIM : COL_TEXT;
+    if ((dis->itemState & (ODS_FOCUS | ODS_NOFOCUSRECT)) == ODS_FOCUS) edge = COL_ACCENT;
+    draw_round_rect(dc, r, is_ver ? 6 : 9, fill, edge);
+    if (dis->CtlID == IDC_BTN_PROF_MENU) {
+        int x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2;
+        POINT tri[] = {{x-s_px(5),y-s_px(2)}, {x+s_px(5),y-s_px(2)}, {x,y+s_px(3)}};
+        HGDIOBJ brush = SelectObject(dc, GetStockObject(DC_BRUSH));
+        HGDIOBJ pen = SelectObject(dc, GetStockObject(NULL_PEN));
+        SetDCBrushColor(dc, gdi_color(fg));
+        Polygon(dc, tri, 3);
+        SelectObject(dc, pen);
+        SelectObject(dc, brush);
+    } else if (is_ver) {
+        wchar_t text[128];
+        GetWindowTextW(dis->hwndItem, text, 128);
+        RECT tr = r;
+        tr.left += s_px(10);
+        tr.right -= s_px(20);
+        HGDIOBJ old = SelectObject(dc, g_ui.font_small);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, gdi_color(fg));
+        DrawTextW(dc, text, -1, &tr, DT_NOPREFIX | DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        SelectObject(dc, old);
+        int x = r.right - s_px(12), y = (r.top + r.bottom) / 2;
+        POINT tri[] = {{x-s_px(4),y-s_px(2)}, {x+s_px(4),y-s_px(2)}, {x,y+s_px(2)}};
+        HGDIOBJ brush = SelectObject(dc, GetStockObject(DC_BRUSH));
+        HGDIOBJ pen = SelectObject(dc, GetStockObject(NULL_PEN));
+        SetDCBrushColor(dc, gdi_color(fg));
+        Polygon(dc, tri, 3);
+        SelectObject(dc, pen);
+        SelectObject(dc, brush);
     } else {
-        bg = pressed ? COL_BTN_DN : (hovered ? COL_BTN_HI : COL_BTN);
-        border = hovered ? COL_ACCENT : COL_CARD_BORDER;
-        fg = COL_TEXT;
+        wchar_t text[128];
+        GetWindowTextW(dis->hwndItem, text, 128);
+        HGDIOBJ old = SelectObject(dc, primary ? g_ui.font_action : g_ui.font_body);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, gdi_color(fg));
+        DrawTextW(dc, text, -1, &r, DT_NOPREFIX | DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(dc, old);
     }
+    BitBlt(dis->hDC, 0, 0, r.right-r.left, r.bottom-r.top, dc, r.left, r.top, SRCCOPY);
+}
 
-    // Fill behind rounded corners with card/window background
-    HBRUSH bg_br = CreateSolidBrush(id == IDC_BTN_PROF_MENU ? COL_CARD : COL_BG);
-    FillRect(hdc, &rc, bg_br);
-    DeleteObject(bg_br);
+static void paint_status(HDC dc) {
+    wchar_t stage[256], detail[512];
+    EnterCriticalSection(&g_ui.lock);
+    wcscpy(stage, g_ui.stage_text);
+    wcscpy(detail, g_ui.detail_text);
+    int pct = g_ui.progress_pct > 100 ? 100 : g_ui.progress_pct, err = g_ui.has_error;
+    LeaveCriticalSection(&g_ui.lock);
 
-    draw_round_rect(hdc, rc, s_px(6), bg, border);
-
-    if (id == IDC_BTN_PROF_MENU) {
-        int cx = (rc.left + rc.right) / 2;
-        int cy = (rc.top + rc.bottom) / 2;
-        int hw = s_px(5);
-        int hh = s_px(3);
-        POINT tri[3] = {
-            { cx - hw, cy - hh + 1 },
-            { cx + hw, cy - hh + 1 },
-            { cx,      cy + hh + 1 }
-        };
-        HBRUSH tbr = CreateSolidBrush(fg);
-        HPEN tpen = CreatePen(PS_SOLID, 1, fg);
-        HGDIOBJ ob = SelectObject(hdc, tbr);
-        HGDIOBJ op = SelectObject(hdc, tpen);
-        Polygon(hdc, tri, 3);
-        SelectObject(hdc, ob);
-        SelectObject(hdc, op);
-        DeleteObject(tbr);
-        DeleteObject(tpen);
-        return;
+    HFONT old = SelectObject(dc, g_ui.font_stage);
+    SIZE extent;
+    GetTextExtentPoint32W(dc, stage, (int)wcslen(stage), &extent);
+    SelectObject(dc, old);
+    label(dc, (UiRect){44, 101, 382, 38}, extent.cx > s_px(382) ? g_ui.font_section : g_ui.font_stage,
+          err ? COL_ERR : COL_TEXT, stage, LINE_TEXT);
+    label(dc, (UiRect){44, 143, 382, g_ui.busy ? 85 : 50}, err ? g_ui.font_small : g_ui.font_body, COL_TEXT_DIM, detail,
+          DT_WORDBREAK | DT_END_ELLIPSIS);
+    if (g_ui.busy) {
+        UiRect bar = {44,242,382,8};
+        draw_round_rect(dc, scaled_rect(bar), 4, COL_BAR_BG, COL_LINE);
+        if (pct > 0) {
+            bar.w = bar.w * pct / 100;
+            draw_round_rect(dc, scaled_rect(bar), 4, COL_ACCENT, COL_ACCENT);
+        }
+        wchar_t percent[16];
+        format_wide(percent, 16, L"%d%%", pct);
+        label(dc, (UiRect){44, 254, 382, 28}, g_ui.font_body, COL_ACCENT, percent, LINE_TEXT | DT_RIGHT);
     }
+}
 
-    wchar_t text[128] = {0};
-    GetWindowTextW(dis->hwndItem, text, 127);
-    SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, fg);
-    HGDIOBJ old_font = SelectObject(hdc, g_ui.font_body);
-    DrawTextW(hdc, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    SelectObject(hdc, old_font);
+static void paint_profile(HDC dc) {
+    draw_round_rect(dc, scaled_rect((UiRect){UI_INP_X, UI_INP_Y, UI_INP_W, UI_INP_H}), 8, COL_BAR_BG,
+                    g_ui.profile_err[0] ? COL_ERR : COL_LINE);
+    if (g_ui.busy) {
+        wchar_t name[GAMERTAG_MAX + 1];
+        GetWindowTextW(g_ui.edit_profile, name, GAMERTAG_MAX + 1);
+        label(dc, (UiRect){UI_INP_X+10, UI_INP_Y, UI_INP_W-20, UI_INP_H}, g_ui.font_body,
+              COL_TEXT_DIS, name, LINE_TEXT);
+    }
+    label(dc, (UiRect){480, 207, 276, 27}, g_ui.font_small, COL_ERR, g_ui.profile_err, LINE_TEXT);
+    RECT cb = scaled_rect((UiRect){UI_CHK_X, UI_CHK_Y+1, 18, 18});
+    draw_round_rect(dc, cb, 4, g_cfg.skip_launcher ? COL_ACCENT : COL_BAR_BG,
+                    g_ui.chk_hover && !g_ui.busy ? COL_ACCENT : COL_LINE);
+    if (g_cfg.skip_launcher) {
+        HPEN pen = CreatePen(PS_SOLID, s_px(2), gdi_color(COL_INK));
+        HGDIOBJ old = SelectObject(dc, pen);
+        MoveToEx(dc, cb.left + s_px(4), cb.top + s_px(9), NULL);
+        LineTo(dc, cb.left + s_px(7), cb.top + s_px(12));
+        LineTo(dc, cb.left + s_px(14), cb.top + s_px(5));
+        SelectObject(dc, old);
+        DeleteObject(pen);
+    }
+    label(dc, (UiRect){508, 230, 248, 29}, g_ui.font_body, g_ui.busy ? COL_TEXT_DIS : COL_TEXT,
+          L"Skip launcher on startup", LINE_TEXT);
 }
 
 static void paint_window(HWND hwnd) {
     PAINTSTRUCT ps;
-    HDC real_dc = BeginPaint(hwnd, &ps);
-    RECT cr;
-    GetClientRect(hwnd, &cr);
-
-    HDC hdc = CreateCompatibleDC(real_dc);
-    HBITMAP bmp = CreateCompatibleBitmap(real_dc, cr.right, cr.bottom);
-    HGDIOBJ old_bmp = SelectObject(hdc, bmp);
-
-    // Background
-    HBRUSH bg_br = CreateSolidBrush(COL_BG);
-    FillRect(hdc, &cr, bg_br);
-    DeleteObject(bg_br);
-
-    // Top accent bar
-    RECT top_bar = { 0, 0, cr.right, s_px(4) };
-    HBRUSH acc_br = CreateSolidBrush(COL_ACCENT);
-    FillRect(hdc, &top_bar, acc_br);
-    DeleteObject(acc_br);
-
-    // Header: 48x48 Halo 3 icon at y=23..71 (center y=47), title+subtitle centered on y=47
-    int pad = s_px(28);
-    int icon_sz = s_px(48);
-    if (g_ui.icon_big) {
-        DrawIconEx(hdc, pad, s_px(23), g_ui.icon_big, icon_sz, icon_sz, 0, NULL, DI_NORMAL);
+    HDC screen = BeginPaint(hwnd, &ps);
+    RECT dirty = ps.rcPaint;
+    if (IsRectEmpty(&dirty) || !ensure_buffers(hwnd, screen)) {
+        EndPaint(hwnd, &ps);
+        return;
     }
-
-    SetBkMode(hdc, TRANSPARENT);
-    int tx = pad + icon_sz + s_px(16);
-    RECT title_rc = { tx, s_px(24), cr.right - pad, s_px(52) };
-    SetTextColor(hdc, COL_TEXT);
-    HGDIOBJ old_font = SelectObject(hdc, g_ui.font_title);
-    DrawTextW(hdc, L"HALO 3", -1, &title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-    wchar_t sub[256];
-    format_wide(sub, 256, L"Native 64-bit PC Port - %ls",
-               g_cfg.local_version[0] ? g_cfg.local_version : L"Windows");
-    RECT sub_rc = { tx, s_px(52), cr.right - pad, s_px(70) };
-    SetTextColor(hdc, COL_TEXT_DIM);
-    SelectObject(hdc, g_ui.font_sub);
-    DrawTextW(hdc, sub, -1, &sub_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-    // Info / Progress card (expanded to house Profile input + Skip launcher checkbox)
-    RECT card = { pad, s_px(90), cr.right - pad, s_px(308) };
-    draw_round_rect(hdc, card, s_px(10), COL_CARD, COL_CARD_BORDER);
-
-    int cx = card.left + s_px(20);
-    int cw = card.right - s_px(20);
-
-    wchar_t stage[256], detail[512];
-    int pct, err, busy;
-    EnterCriticalSection(&g_ui.lock);
-    wcsncpy(stage, g_ui.stage_text, 255); stage[255] = 0;
-    wcsncpy(detail, g_ui.detail_text, 511); detail[511] = 0;
-    pct = g_ui.progress_pct;
-    err = g_ui.has_error;
-    busy = g_ui.busy;
-    LeaveCriticalSection(&g_ui.lock);
-
-    RECT stage_rc = { cx, card.top + s_px(18), g_ui.dlc_loaded ? (cw - s_px(96)) : cw, card.top + s_px(42) };
-    SetTextColor(hdc, err ? COL_ERR : (pct == 100 && !busy ? COL_OK : COL_TEXT));
-    SelectObject(hdc, g_ui.font_bold);
-    DrawTextW(hdc, stage, -1, &stage_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-    if (g_ui.dlc_loaded) {
-        int bw = s_px(84), bh = s_px(22);
-        RECT brc = { cw - bw, card.top + s_px(17), cw, card.top + s_px(17) + bh };
-        draw_round_rect(hdc, brc, s_px(22), RGB(19, 46, 34), RGB(60, 201, 120));
-        SetTextColor(hdc, RGB(124, 232, 168));
-        SelectObject(hdc, g_ui.font_small);
-        DrawTextW(hdc, L"DLC Loaded", -1, &brc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    }
-
-    RECT detail_rc = { cx, card.top + s_px(46), cw, card.top + s_px(76) };
-    SetTextColor(hdc, err ? COL_ERR : COL_TEXT_DIM);
-    SelectObject(hdc, g_ui.font_body);
-    DrawTextW(hdc, detail, -1, &detail_rc, DT_LEFT | DT_WORDBREAK);
-
-    // Progress bar (shown while busy or finished at 100%)
-    if (busy || pct > 0) {
-        RECT bar_bg = { cx, card.top + s_px(116), cw, card.top + s_px(138) };
-        draw_round_rect(hdc, bar_bg, s_px(6), COL_BAR_BG, COL_CARD_BORDER);
-        if (pct > 0) {
-            int fill_w = ((bar_bg.right - bar_bg.left - 2) * pct) / 100;
-            if (fill_w < s_px(8)) fill_w = s_px(8);
-            if (bar_bg.left + 1 + fill_w > bar_bg.right - 1) fill_w = (bar_bg.right - bar_bg.left) - 2;
-            RECT bar_fill = { bar_bg.left + 1, bar_bg.top + 1, bar_bg.left + 1 + fill_w, bar_bg.bottom - 1 };
-            COLORREF fill_col = (pct >= 100) ? COL_OK : COL_ACCENT;
-            draw_round_rect(hdc, bar_fill, s_px(5), fill_col, fill_col);
-        }
-        wchar_t pct_buf[32];
-        format_wide(pct_buf, 32, L"%d%%", pct);
-        RECT pct_rc = { cx, card.top + s_px(144), cw, card.top + s_px(164) };
-        SetTextColor(hdc, COL_TEXT_DIM);
-        SelectObject(hdc, g_ui.font_small);
-        DrawTextW(hdc, pct_buf, -1, &pct_rc, DT_RIGHT | DT_SINGLELINE);
-    } else {
-        // Gamertag label + input border + validation error
-        RECT plbl = { cx, card.top + s_px(82), cx + s_px(76), card.top + s_px(100) };
-        SetTextColor(hdc, COL_TEXT_DIM);
-        SelectObject(hdc, g_ui.font_body);
-        DrawTextW(hdc, L"Gamertag", -1, &plbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-        RECT psub = { cx, card.top + s_px(100), cx + s_px(76), card.top + s_px(116) };
-        SetTextColor(hdc, RGB(104, 134, 162));
-        SelectObject(hdc, g_ui.font_small);
-        DrawTextW(hdc, L"1-15 chars", -1, &psub, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-        RECT ibox = { cx + s_px(80), card.top + s_px(82), cx + s_px(324), card.top + s_px(116) };
-        draw_round_rect(hdc, ibox, s_px(6), COL_BAR_BG, g_ui.profile_err[0] ? COL_ERR : COL_CARD_BORDER);
-
-        if (g_ui.profile_err[0]) {
-            RECT perr = { cx + s_px(372), card.top + s_px(82), cw, card.top + s_px(116) };
-            SetTextColor(hdc, COL_ERR);
-            SelectObject(hdc, g_ui.font_small);
-            DrawTextW(hdc, g_ui.profile_err, -1, &perr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        }
-
-        // Concise Data path
-        wchar_t path_line[PATH_CAP + 16];
-        format_wide(path_line, PATH_CAP + 16, L"Data: %ls", g_cfg.data_dir);
-        RECT path_rc = { cx, card.top + s_px(130), cw, card.top + s_px(154) };
-        SetTextColor(hdc, RGB(104, 134, 162));
-        SelectObject(hdc, g_ui.font_small);
-        DrawTextW(hdc, path_line, -1, &path_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
-
-        // Skip launcher checkbox
-        int cbx = cx, cby = card.top + s_px(166), cbsz = s_px(18);
-        RECT cb_rc = { cbx, cby, cbx + cbsz, cby + cbsz };
-        draw_round_rect(hdc, cb_rc, s_px(4),
-                        g_cfg.skip_launcher ? COL_ACCENT : COL_BAR_BG,
-                        (g_cfg.skip_launcher || g_ui.chk_hover) ? COL_ACCENT_HI : COL_CARD_BORDER);
-        if (g_cfg.skip_launcher) {
-            HPEN cpen = CreatePen(PS_SOLID, s_px(2) > 1 ? s_px(2) : 2, RGB(255, 255, 255));
-            HGDIOBJ op = SelectObject(hdc, cpen);
-            MoveToEx(hdc, cbx + s_px(4), cby + s_px(9), NULL);
-            LineTo(hdc, cbx + s_px(7), cby + s_px(13));
-            LineTo(hdc, cbx + s_px(14), cby + s_px(5));
-            SelectObject(hdc, op);
-            DeleteObject(cpen);
-        }
-        RECT clbl = { cbx + cbsz + s_px(8), cby - s_px(2), cw, cby + cbsz + s_px(2) };
-        SetTextColor(hdc, g_ui.chk_hover ? COL_TEXT : COL_TEXT_DIM);
-        SelectObject(hdc, g_ui.font_body);
-        DrawTextW(hdc, L"Skip launcher (hold Shift on launch to re-open)", -1, &clbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    }
-
-    SelectObject(hdc, old_font);
-    BitBlt(real_dc, 0, 0, cr.right, cr.bottom, hdc, 0, 0, SRCCOPY);
-    SelectObject(hdc, old_bmp);
-    DeleteObject(bmp);
-    DeleteDC(hdc);
+    HDC dc = g_ui.back_dc;
+    int saved = SaveDC(dc);
+    IntersectClipRect(dc, dirty.left, dirty.top, dirty.right, dirty.bottom);
+    copy_rect(dc, g_ui.art_dc, dirty);
+    RECT status = scaled_rect(ui_status);
+    if (RectVisible(dc, &status)) paint_status(dc);
+    RECT profile = scaled_rect((UiRect){UI_INP_X, UI_INP_Y, 276, 96});
+    if (RectVisible(dc, &profile)) paint_profile(dc);
+    RECT library = scaled_rect((UiRect){44, 354, 382, 23});
+    if (RectVisible(dc, &library))
+        label(dc, (UiRect){44, 354, 382, 23}, g_ui.font_small, COL_TEXT_DIM,
+              g_ui.dlc_loaded ? L"ODST Disc 2 (13 maps) installed" : L"13 extra maps from Halo 3: ODST Disc 2", LINE_TEXT);
+    RestoreDC(dc, saved);
+    copy_rect(screen, dc, dirty);
     EndPaint(hwnd, &ps);
 }
 
 static RECT skip_checkbox_rect(void) {
-    RECT r = { s_px(48), s_px(252), s_px(390), s_px(280) };
-    return r;
+    return scaled_rect((UiRect){UI_CHK_X, UI_CHK_Y, UI_CHK_W, UI_CHK_H});
+}
+
+static void set_profile_error(HWND hwnd, const wchar_t *error) {
+    if (wcscmp(error, g_ui.profile_err) == 0) return;
+    wcscpy(g_ui.profile_err, error);
+    RECT r = scaled_rect((UiRect){UI_INP_X, UI_INP_Y, 276, 66});
+    InvalidateRect(hwnd, &r, FALSE);
 }
 
 static void show_profile_menu(HWND hwnd) {
@@ -1818,12 +1907,343 @@ static void show_profile_menu(HWND hwnd) {
     }
     RECT br;
     GetWindowRect(g_ui.btn_prof_menu, &br);
-    TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_TOPALIGN, br.left - s_px(248), br.bottom + s_px(2), 0, hwnd, NULL);
+    TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_TOPALIGN, br.left - s_px(UI_DRP_X - UI_INP_X), br.bottom + s_px(2), 0, hwnd, NULL);
     DestroyMenu(menu);
+}
+
+static void relaunch_self_after_update(void);
+
+static const wchar_t *version_norm_w(const wchar_t *s) {
+    if (!s) return L"";
+    if (s[0] == L'v' || s[0] == L'V') return s + 1;
+    return s;
+}
+
+static int version_eq_w(const wchar_t *a, const wchar_t *b) {
+    return _wcsicmp(version_norm_w(a), version_norm_w(b)) == 0;
+}
+
+static int can_switch_version_win(void) {
+    wchar_t managed[2];
+    if (GetEnvironmentVariableW(L"RECOMPLAUNCHER", managed, 2) == 1 && managed[0] == L'1') return 0;
+    wchar_t ps1[PATH_CAP];
+    join_path(ps1, PATH_CAP, g_cfg.bin_dir, L"update.ps1");
+    return file_exists(ps1) ? 1 : 0;
+}
+
+static void load_pinned_version_win(void) {
+    g_ui.ver_pinned[0] = 0;
+    wchar_t path[PATH_CAP];
+    join_path(path, PATH_CAP, g_cfg.data_dir, L"pinned_version.txt");
+    wchar_t buf[64] = {0};
+    read_small_text_file(path, buf, 64);
+    size_t n = wcslen(buf);
+    while (n > 0 && (buf[n - 1] == L'\r' || buf[n - 1] == L'\n' || buf[n - 1] == L' ' || buf[n - 1] == L'\t'))
+        buf[--n] = 0;
+    if (buf[0] && _wcsicmp(buf, L"latest") != 0 && _wcsicmp(buf, L"auto") != 0) {
+        wcsncpy(g_ui.ver_pinned, buf, 63);
+        g_ui.ver_pinned[63] = 0;
+    }
+}
+
+static void save_pinned_version_win(const wchar_t *tag) {
+    wchar_t path[PATH_CAP];
+    join_path(path, PATH_CAP, g_cfg.data_dir, L"pinned_version.txt");
+    if (!tag || !tag[0] || _wcsicmp(tag, L"latest") == 0 || _wcsicmp(tag, L"auto") == 0) {
+        g_ui.ver_pinned[0] = 0;
+        DeleteFileW(path);
+        return;
+    }
+    ensure_dir_recursive(g_cfg.data_dir);
+    HANDLE hf = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf != INVALID_HANDLE_VALUE) {
+        char utf8[96] = {0};
+        int len = WideCharToMultiByte(CP_UTF8, 0, tag, -1, utf8, (int)sizeof(utf8) - 2, NULL, NULL);
+        if (len > 1) {
+            utf8[len - 1] = '\n';
+            DWORD written = 0;
+            WriteFile(hf, utf8, (DWORD)len, &written, NULL);
+        }
+        CloseHandle(hf);
+    }
+    wcsncpy(g_ui.ver_pinned, tag, 63);
+    g_ui.ver_pinned[63] = 0;
+}
+
+static void format_version_label_win(void) {
+    char raw_version[512] = "", tag[560];
+    WideCharToMultiByte(CP_UTF8, 0, g_cfg.local_version, -1, raw_version, sizeof(raw_version), NULL, NULL);
+    version_tag(tag, sizeof(tag), raw_version);
+    wchar_t base[160] = {0};
+    MultiByteToWideChar(CP_UTF8, 0, tag, -1, base, 159);
+    if (g_ui.can_switch_version && g_ui.ver_pinned[0]) {
+        _snwprintf(g_ui.version_tag, 191, L"%ls (Pinned)", base);
+        g_ui.version_tag[191] = 0;
+    } else {
+        wcsncpy(g_ui.version_tag, base, 191);
+        g_ui.version_tag[191] = 0;
+    }
+}
+
+static DWORD WINAPI version_list_worker_win(LPVOID unused) {
+    (void)unused;
+    wchar_t ps1[PATH_CAP], system_dir[PATH_CAP], powershell[PATH_CAP];
+    join_path(ps1, PATH_CAP, g_cfg.bin_dir, L"update.ps1");
+    UINT system_len = GetSystemDirectoryW(system_dir, PATH_CAP);
+    wchar_t tags[VERSION_LIST_MAX][64];
+    int count = 0;
+    if (file_exists(ps1) && system_len && system_len < PATH_CAP &&
+        join_path(powershell, PATH_CAP, system_dir, L"WindowsPowerShell\\v1.0\\powershell.exe")) {
+        wchar_t cmd[CMD_CAP];
+        const wchar_t *argv[] = {
+            powershell, L"-NoProfile", L"-NonInteractive", L"-WindowStyle", L"Hidden", L"-ExecutionPolicy",
+            L"Bypass", L"-File", ps1, L"-InstallDir", g_cfg.here_dir, L"-ListVersions", NULL
+        };
+        if (build_command_line(cmd, CMD_CAP, argv)) {
+            SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+            HANDLE rd = NULL, wr = NULL;
+            if (CreatePipe(&rd, &wr, &sa, 0)) {
+                SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+                STARTUPINFOW si;
+                ZeroMemory(&si, sizeof(si));
+                si.cb = sizeof(si);
+                si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+                si.hStdOutput = wr;
+                si.hStdError = wr;
+                si.wShowWindow = SW_HIDE;
+                PROCESS_INFORMATION pi;
+                ZeroMemory(&pi, sizeof(pi));
+                BOOL ok = CreateProcessW(powershell, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, g_cfg.here_dir, &si, &pi);
+                CloseHandle(wr);
+                if (ok) {
+                    char buf[4096];
+                    DWORD total = 0, got = 0;
+                    while (total < sizeof(buf) - 1 && ReadFile(rd, buf + total, (DWORD)(sizeof(buf) - 1 - total), &got, NULL) && got > 0) {
+                        total += got;
+                    }
+                    buf[total] = 0;
+                    WaitForSingleObject(pi.hProcess, 5000);
+                    CloseHandle(pi.hProcess);
+                    CloseHandle(pi.hThread);
+                    char *p = buf;
+                    while (*p && count < VERSION_LIST_MAX) {
+                        char *nl = strchr(p, '\n');
+                        if (nl) *nl = 0;
+                        size_t len = strlen(p);
+                        while (len > 0 && (p[len - 1] == '\r' || p[len - 1] == ' ' || p[len - 1] == '\t')) p[--len] = 0;
+                        if (p[0]) {
+                            MultiByteToWideChar(CP_UTF8, 0, p, -1, tags[count], 63);
+                            tags[count][63] = 0;
+                            count++;
+                        }
+                        if (!nl) break;
+                        p = nl + 1;
+                    }
+                }
+                CloseHandle(rd);
+            }
+        }
+    }
+    EnterCriticalSection(&g_ui.lock);
+    g_ui.ver_count = count;
+    for (int i = 0; i < count; ++i) {
+        wcsncpy(g_ui.ver_tags[i], tags[i], 63);
+        g_ui.ver_tags[i][63] = 0;
+    }
+    g_ui.ver_loading = 0;
+    g_ui.ver_done = 1;
+    LeaveCriticalSection(&g_ui.lock);
+    return 0;
+}
+
+static DWORD WINAPI version_switch_worker_win(LPVOID unused) {
+    (void)unused;
+    wchar_t target[64] = {0};
+    EnterCriticalSection(&g_ui.lock);
+    wcsncpy(target, g_ui.ver_switch_target, 63);
+    g_ui.ver_switch_relaunch = 0;
+    LeaveCriticalSection(&g_ui.lock);
+
+    wchar_t stage[128];
+    _snwprintf(stage, 127, L"Switching to %ls...", target[0] ? target : L"latest");
+    stage[127] = 0;
+    ui_set_status(35, 0, stage, L"Downloading release and verifying SHA-256 checksum...");
+
+    wchar_t ps1[PATH_CAP], system_dir[PATH_CAP], powershell[PATH_CAP];
+    join_path(ps1, PATH_CAP, g_cfg.bin_dir, L"update.ps1");
+    UINT system_len = GetSystemDirectoryW(system_dir, PATH_CAP);
+    DWORD code = 1;
+    if (file_exists(ps1) && system_len && system_len < PATH_CAP &&
+        join_path(powershell, PATH_CAP, system_dir, L"WindowsPowerShell\\v1.0\\powershell.exe")) {
+        wchar_t cmd[CMD_CAP];
+        const wchar_t *argv[] = {
+            powershell, L"-NoProfile", L"-NonInteractive", L"-WindowStyle", L"Hidden", L"-ExecutionPolicy",
+            L"Bypass", L"-File", ps1, L"-InstallDir", g_cfg.here_dir, L"-CurrentVersion",
+            g_cfg.local_version, L"-TargetVersion", target[0] ? target : L"latest", NULL
+        };
+        if (build_command_line(cmd, CMD_CAP, argv)) {
+            STARTUPINFOW si;
+            ZeroMemory(&si, sizeof(si));
+            si.cb = sizeof(si);
+            si.dwFlags = STARTF_USESHOWWINDOW;
+            si.wShowWindow = SW_HIDE;
+            PROCESS_INFORMATION pi;
+            ZeroMemory(&pi, sizeof(pi));
+            if (CreateProcessW(powershell, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, g_cfg.here_dir, &si, &pi)) {
+                EnterCriticalSection(&g_ui.lock);
+                g_ui.active_child = pi.hProcess;
+                LeaveCriticalSection(&g_ui.lock);
+                if (WaitForSingleObject(pi.hProcess, INFINITE) == WAIT_OBJECT_0)
+                    GetExitCodeProcess(pi.hProcess, &code);
+                EnterCriticalSection(&g_ui.lock);
+                g_ui.active_child = NULL;
+                LeaveCriticalSection(&g_ui.lock);
+                CloseHandle(pi.hProcess);
+                CloseHandle(pi.hThread);
+            }
+        }
+    }
+
+    if (code == 10) {
+        g_ui.ver_switch_relaunch = 1;
+        ui_set_status(100, 0, L"Version updated", L"Relaunching Halo 3...");
+    } else if (code == 0) {
+        ui_set_status(0, 0, L"Ready to play", L"Already running the selected version.");
+    } else {
+        ui_set_status(0, 1, L"Version switch failed", L"Could not download or verify the selected release. Check your internet connection.");
+    }
+    if (g_ui.hwnd) PostMessageW(g_ui.hwnd, WM_APP_DONE, (WPARAM)(code == 10 || code == 0), 0);
+    return 0;
+}
+
+static void start_version_switch_win(const wchar_t *target) {
+    if (g_ui.busy) return;
+    g_ui.busy = 1;
+    g_ui.has_error = 0;
+    InterlockedExchange(&g_ui.cancel_requested, 0);
+    EnterCriticalSection(&g_ui.lock);
+    wcsncpy(g_ui.ver_switch_target, target ? target : L"latest", 63);
+    g_ui.ver_switch_target[63] = 0;
+    g_ui.ver_switch_relaunch = 0;
+    LeaveCriticalSection(&g_ui.lock);
+    update_button_states();
+    g_ui.worker_thread = CreateThread(NULL, 0, version_switch_worker_win, NULL, 0, NULL);
+    if (!g_ui.worker_thread) {
+        g_ui.busy = 0;
+        update_button_states();
+    }
+}
+
+static void show_version_menu(HWND hwnd) {
+    if (!g_ui.can_switch_version) return;
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    UINT latest_flags = MF_STRING | (g_ui.ver_pinned[0] == 0 ? MF_CHECKED : 0);
+    AppendMenuW(menu, latest_flags, (UINT_PTR)IDM_VER_LATEST, L"Latest (Auto-Update)");
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    EnterCriticalSection(&g_ui.lock);
+    int vcount = g_ui.ver_count;
+    int vloading = g_ui.ver_loading;
+    wchar_t vtags[VERSION_LIST_MAX][64];
+    for (int i = 0; i < vcount; ++i) wcsncpy(vtags[i], g_ui.ver_tags[i], 64);
+    LeaveCriticalSection(&g_ui.lock);
+    if (vcount == 0) {
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, vloading ? L"Fetching versions..." : L"No releases available");
+    } else {
+        for (int i = 0; i < vcount; ++i) {
+            wchar_t label_buf[96];
+            if (version_eq_w(vtags[i], g_cfg.local_version))
+                _snwprintf(label_buf, 95, L"%ls (current)", vtags[i]);
+            else
+                _snwprintf(label_buf, 95, L"%ls", vtags[i]);
+            label_buf[95] = 0;
+            UINT flags = MF_STRING | (g_ui.ver_pinned[0] && version_eq_w(vtags[i], g_ui.ver_pinned) ? MF_CHECKED : 0);
+            AppendMenuW(menu, flags, (UINT_PTR)(IDM_VER_BASE + i), label_buf);
+        }
+    }
+    RECT br;
+    GetWindowRect(g_ui.btn_version, &br);
+    TrackPopupMenu(menu, TPM_RIGHTALIGN | TPM_TOPALIGN, br.right, br.bottom + s_px(2), 0, hwnd, NULL);
+    DestroyMenu(menu);
+}
+
+static HFONT make_font(int size, int weight) {
+    return CreateFontW(-s_px(size), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET,
+                       OUT_TT_ONLY_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FF_SWISS, L"Segoe UI");
+}
+
+static void delete_fonts(void) {
+    DeleteObject(g_ui.font_title);
+    DeleteObject(g_ui.font_stage);
+    DeleteObject(g_ui.font_section);
+    DeleteObject(g_ui.font_body);
+    DeleteObject(g_ui.font_small);
+    DeleteObject(g_ui.font_action);
+}
+
+static void size_fonts(void) {
+    if (g_ui.font_body) {
+        // Release the edit's reference before replacing its font.
+        SendMessageW(g_ui.edit_profile, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), FALSE);
+        delete_fonts();
+    }
+    g_ui.font_title = make_font(28, FW_MEDIUM);
+    g_ui.font_stage = make_font(25, FW_SEMIBOLD);
+    g_ui.font_section = make_font(20, FW_SEMIBOLD);
+    g_ui.font_body = make_font(15, FW_NORMAL);
+    g_ui.font_small = make_font(13, FW_NORMAL);
+    g_ui.font_action = make_font(16, FW_SEMIBOLD);
+    if (g_ui.edit_profile) SendMessageW(g_ui.edit_profile, WM_SETFONT, (WPARAM)g_ui.font_body, TRUE);
+}
+
+// A fixed layout can exceed a laptop's work area at large text scales. Keep the
+// native frame at monitor DPI and fit the client, including its footer, inside it.
+static void fit_launcher(HWND hwnd, UINT dpi, RECT anchor, BOOL center) {
+    typedef BOOL (WINAPI *AdjustForDpi)(LPRECT, DWORD, BOOL, DWORD, UINT);
+    AdjustForDpi adjust = (AdjustForDpi)(void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "AdjustWindowRectExForDpi");
+    DWORD style = (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE);
+    DWORD ex_style = (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    RECT frame = {0};
+    if (!adjust || !adjust(&frame, style, FALSE, ex_style, dpi))
+        AdjustWindowRectEx(&frame, style, FALSE, ex_style);
+    int fw = frame.right - frame.left, fh = frame.bottom - frame.top;
+    MONITORINFO mi = {0};
+    mi.cbSize = sizeof(mi);
+    BOOL has_work = GetMonitorInfoW(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST), &mi);
+    RECT work = mi.rcWork;
+    int scale = (int)dpi;
+    if (has_work) {
+        scale = min(scale, (work.right - work.left - fw) * 96 / UI_WIDTH);
+        scale = min(scale, (work.bottom - work.top - fh) * 96 / UI_HEIGHT);
+    }
+    UINT next = (UINT)max(scale, 1);
+    BOOL changed = next != g_ui.dpi;
+    g_ui.dpi = next;
+    int w = s_px(UI_WIDTH) + fw, h = s_px(UI_HEIGHT) + fh;
+    int x = anchor.left, y = anchor.top;
+    if (has_work) {
+        if (center) {
+            x = (work.left + work.right - w) / 2;
+            y = (work.top + work.bottom - h) / 2;
+        }
+        x = max(work.left, min(x, work.right - w));
+        y = max(work.top, min(y, work.bottom - h));
+    }
+    if (changed && g_ui.font_body) size_fonts();
+    SetWindowPos(hwnd, NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (changed && g_ui.btn_cancel) update_button_states();
 }
 
 static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+    case WM_DPICHANGED:
+        if (g_ui.hwnd) fit_launcher(hwnd, HIWORD(wp), *(RECT *)lp, FALSE);
+        return 0;
+    case WM_SIZE:
+        // Rebuild both surfaces at the new client size on the next paint.
+        if (g_ui.back_dc && (LOWORD(lp) != g_ui.buffer_w || HIWORD(lp) != g_ui.buffer_h))
+            release_buffers();
+        return 0;
     case WM_PAINT:
         paint_window(hwnd);
         return 0;
@@ -1833,8 +2253,8 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
 
     case WM_CTLCOLOREDIT: {
         HDC hdc = (HDC)wp;
-        SetTextColor(hdc, COL_TEXT);
-        SetBkColor(hdc, COL_BAR_BG);
+        SetTextColor(hdc, gdi_color(COL_TEXT));
+        SetBkColor(hdc, gdi_color(COL_BAR_BG));
         return (LRESULT)g_ui.brush_input;
     }
 
@@ -1876,8 +2296,8 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     }
 
     case WM_DROPFILES: {
-        if (g_ui.busy) return 0;
         HDROP hdrop = (HDROP)wp;
+        if (g_ui.busy) { DragFinish(hdrop); return 0; }
         wchar_t dropped[PATH_CAP] = {0};
         UINT dropped_len = DragQueryFileW(hdrop, 0, NULL, 0);
         if (dropped_len >= PATH_CAP) {
@@ -1919,11 +2339,9 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
 
     case WM_COMMAND: {
         int id = LOWORD(wp);
+        if (g_ui.prewarming && id != IDC_BTN_CANCEL) return 0;
         if (id == IDC_EDIT_PROFILE && HIWORD(wp) == EN_CHANGE) {
-            if (g_ui.profile_err[0]) {
-                g_ui.profile_err[0] = 0;
-                InvalidateRect(hwnd, NULL, FALSE);
-            }
+            set_profile_error(hwnd, L"");
             return 0;
         }
         if (id >= IDM_PROF_BASE && id < IDM_PROF_BASE + g_cfg.profile_count) {
@@ -1931,31 +2349,61 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             snprintf(g_cfg.profile_name, sizeof(g_cfg.profile_name), "%s", g_cfg.profiles[idx]);
             wchar_t wname[64] = {0};
             MultiByteToWideChar(CP_UTF8, 0, g_cfg.profile_name, -1, wname, 63);
-            if (g_ui.edit_profile) SetWindowTextW(g_ui.edit_profile, wname);
-            g_ui.profile_err[0] = 0;
+            if (g_ui.edit_profile) set_control_text(g_ui.edit_profile, wname);
+            set_profile_error(hwnd, L"");
             save_launcher_prefs();
-            InvalidateRect(hwnd, NULL, FALSE);
             return 0;
+        }
+        if (id == IDM_VER_LATEST) {
+            save_pinned_version_win(NULL);
+            format_version_label_win();
+            update_button_states();
+            EnterCriticalSection(&g_ui.lock);
+            int has_newer = g_ui.ver_count > 0 && !version_eq_w(g_ui.ver_tags[0], g_cfg.local_version);
+            LeaveCriticalSection(&g_ui.lock);
+            if (has_newer) start_version_switch_win(L"latest");
+            return 0;
+        }
+        if (id >= IDM_VER_BASE && id < IDM_VER_BASE + VERSION_LIST_MAX) {
+            int idx = id - IDM_VER_BASE;
+            wchar_t chosen[64] = {0};
+            EnterCriticalSection(&g_ui.lock);
+            if (idx >= 0 && idx < g_ui.ver_count) {
+                wcsncpy(chosen, g_ui.ver_tags[idx], 63);
+                chosen[63] = 0;
+            }
+            LeaveCriticalSection(&g_ui.lock);
+            if (chosen[0]) {
+                save_pinned_version_win(chosen);
+                format_version_label_win();
+                update_button_states();
+                if (!version_eq_w(chosen, g_cfg.local_version)) {
+                    start_version_switch_win(chosen);
+                }
+            }
+            return 0;
+        }
+        if (id == IDC_BTN_ISO || id == IDC_BTN_FOLDER || id == IDC_BTN_PLAY) {
+            wchar_t error[128] = L"";
+            int valid = commit_selected_profile(error, 128);
+            set_profile_error(hwnd, error);
+            if (!valid) return 0;
         }
         switch (id) {
         case IDC_BTN_PROF_MENU:
             show_profile_menu(hwnd);
             return 0;
+        case IDC_BTN_VERSION:
+            show_version_menu(hwnd);
+            return 0;
         case IDC_BTN_ISO:
-            if (!commit_selected_profile(g_ui.profile_err, 128)) { InvalidateRect(hwnd, NULL, FALSE); return 0; }
-            g_ui.profile_err[0] = 0;
             pick_iso_file(hwnd);
             return 0;
         case IDC_BTN_FOLDER:
-            if (!commit_selected_profile(g_ui.profile_err, 128)) { InvalidateRect(hwnd, NULL, FALSE); return 0; }
-            g_ui.profile_err[0] = 0;
             pick_disc_folder(hwnd);
             return 0;
         case IDC_BTN_PLAY:
-            if (!commit_selected_profile(g_ui.profile_err, 128)) { InvalidateRect(hwnd, NULL, FALSE); return 0; }
-            g_ui.profile_err[0] = 0;
-            g_ui.launch_after_ui = 1;
-            DestroyWindow(hwnd);
+            start_prewarm();
             return 0;
         case IDC_BTN_REBUILD:
             g_cfg.rebuild_shaders = 1;
@@ -1976,9 +2424,18 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         break;
     }
 
-    case WM_APP_PROGRESS:
-        InvalidateRect(hwnd, NULL, FALSE);
+    case WM_APP_PROGRESS: {
+        EnterCriticalSection(&g_ui.lock);
+        g_ui.progress_pending = 0;
+        LeaveCriticalSection(&g_ui.lock);
+        if (g_ui.prewarming && !g_ui.prewarm_visible) {
+            g_ui.prewarm_visible = 1;
+            update_button_states();
+        }
+        RECT status = scaled_rect(ui_status);
+        InvalidateRect(hwnd, &status, FALSE);
         return 0;
+    }
 
     case WM_APP_DONE:
         if (g_ui.worker_thread) {
@@ -1987,6 +2444,15 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             g_ui.worker_thread = NULL;
         }
         g_ui.busy = 0;
+        if (g_ui.ver_switch_relaunch) {
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        if (g_ui.prewarming) {
+            g_ui.launch_after_ui = !g_ui.cancel_requested;
+            DestroyWindow(hwnd);
+            return 0;
+        }
         g_ui.dlc_loaded = check_odst_dlc_installed();
         g_ui.ready_to_play = wp != 0 && check_setup_ready(NULL, 0);
         update_button_states();
@@ -2015,6 +2481,7 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
 static WNDPROC g_orig_btn_proc = NULL;
 
 static LRESULT CALLBACK btn_subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_ERASEBKGND) return 1;
     if (msg == WM_MOUSEMOVE) {
         if (g_ui.hover_btn != hwnd) {
             HWND prev = g_ui.hover_btn;
@@ -2033,9 +2500,9 @@ static LRESULT CALLBACK btn_subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
     return CallWindowProcW(g_orig_btn_proc, hwnd, msg, wp, lp);
 }
 
-static HWND make_button(HWND parent, HINSTANCE hInst, int id, const wchar_t *label, int x, int y, int w, int h) {
-    HWND b = CreateWindowExW(0, L"BUTTON", label, WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-                             x, y, w, h, parent, (HMENU)(INT_PTR)id, hInst, NULL);
+static HWND make_button(HWND parent, HINSTANCE hInst, int id, const wchar_t *label) {
+    HWND b = CreateWindowExW(0, L"BUTTON", label, WS_CHILD | WS_CLIPSIBLINGS | BS_OWNERDRAW,
+                             0, 0, 0, 0, parent, (HMENU)(INT_PTR)id, hInst, NULL);
     if (b) {
         WNDPROC prev = (WNDPROC)SetWindowLongPtrW(b, GWLP_WNDPROC, (LONG_PTR)btn_subclass_proc);
         if (!g_orig_btn_proc) g_orig_btn_proc = prev;
@@ -2045,45 +2512,18 @@ static HWND make_button(HWND parent, HINSTANCE hInst, int id, const wchar_t *lab
 
 static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-    InitializeCriticalSection(&g_ui.lock);
 
+    SetProcessDPIAware(); // system-aware fallback for launches without the packaged PMv2 manifest
     // Query system DPI
     HDC sc = GetDC(NULL);
     g_ui.dpi = sc ? (UINT)GetDeviceCaps(sc, LOGPIXELSX) : 96;
     if (sc) ReleaseDC(NULL, sc);
 
-    g_ui.brush_input = CreateSolidBrush(COL_BAR_BG);
+    g_ui.brush_input = CreateSolidBrush(gdi_color(COL_BAR_BG));
     g_ui.icon_big = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_HALO3), IMAGE_ICON,
                                       s_px(48), s_px(48), LR_DEFAULTCOLOR);
     g_ui.icon_small = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_HALO3), IMAGE_ICON,
                                         s_px(16), s_px(16), LR_DEFAULTCOLOR);
-
-    static const struct { const wchar_t *path, *face; } fonts[] = {
-        { L"fonts\\halo3.otf", L"Halo 3 Display" },
-        { L"fonts\\D-DIN.ttf", L"D-DIN" },
-    };
-    wchar_t font_path[PATH_CAP];
-    const wchar_t *face = NULL;
-    for (size_t i = 0; i < sizeof(fonts) / sizeof(fonts[0]); i++) {
-        join_path(font_path, PATH_CAP, g_cfg.bin_dir, fonts[i].path);
-        if (AddFontResourceExW(font_path, FR_PRIVATE, NULL) > 0) {
-            face = fonts[i].face;
-            break;
-        }
-    }
-    int has_private_font = face != NULL;
-    if (!face) face = L"Segoe UI";
-
-    g_ui.font_title = CreateFontW(-s_px(26), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
-                                  0, 0, CLEARTYPE_QUALITY, 0, face);
-    g_ui.font_sub   = CreateFontW(-s_px(13), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
-                                  0, 0, CLEARTYPE_QUALITY, 0, face);
-    g_ui.font_bold  = CreateFontW(-s_px(16), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
-                                  0, 0, CLEARTYPE_QUALITY, 0, face);
-    g_ui.font_body  = CreateFontW(-s_px(13), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
-                                  0, 0, CLEARTYPE_QUALITY, 0, face);
-    g_ui.font_small = CreateFontW(-s_px(11), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
-                                  0, 0, CLEARTYPE_QUALITY, 0, face);
 
     WNDCLASSEXW wc;
     ZeroMemory(&wc, sizeof(wc));
@@ -2097,8 +2537,8 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     wc.lpszClassName = L"Halo3SetupWindow";
     RegisterClassExW(&wc);
 
-    int cw = s_px(660), ch = s_px(434);
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    int cw = s_px(UI_WIDTH), ch = s_px(UI_HEIGHT);
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
     RECT wr = { 0, 0, cw, ch };
     AdjustWindowRectEx(&wr, style, FALSE, 0);
     int ww = wr.right - wr.left;
@@ -2108,7 +2548,20 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
 
     HWND hwnd = CreateWindowExW(WS_EX_ACCEPTFILES, L"Halo3SetupWindow", L"Halo 3",
                                 style, sx, sy, ww, wh, NULL, NULL, hInst, NULL);
+    EnterCriticalSection(&g_ui.lock);
     g_ui.hwnd = hwnd;
+    int finished = g_ui.prewarm_finished;
+    if (hwnd && finished) PostMessageW(hwnd, WM_APP_DONE, 0, 0);
+    LeaveCriticalSection(&g_ui.lock);
+    if (!hwnd) goto cleanup;
+    typedef UINT (WINAPI *WindowDpiFn)(HWND);
+    WindowDpiFn window_dpi = (WindowDpiFn)(void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow");
+    GetWindowRect(hwnd, &wr);
+    fit_launcher(hwnd, window_dpi ? window_dpi(hwnd) : g_ui.dpi, wr, TRUE);
+    load_pinned_version_win();
+    g_ui.can_switch_version = can_switch_version_win();
+    format_version_label_win();
+    size_fonts();
 
     // Enable Windows 10/11 dark titlebar if dwmapi.dll is available
     HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
@@ -2124,52 +2577,45 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
         FreeLibrary(dwm);
     }
 
-    int pad = s_px(28);
-    int cx = pad + s_px(20);
-    // Gamertag text input + dropdown menu button inside card
     wchar_t wprof[64] = {0};
     MultiByteToWideChar(CP_UTF8, 0, g_cfg.profile_name[0] ? g_cfg.profile_name : "Player 1", -1, wprof, 63);
-    g_ui.edit_profile = CreateWindowExW(0, L"EDIT", wprof, WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-                                        cx + s_px(88), s_px(180), s_px(228), s_px(22),
+    g_ui.edit_profile = CreateWindowExW(0, L"EDIT", wprof, WS_CHILD | WS_CLIPSIBLINGS | ES_AUTOHSCROLL,
+                                        0, 0, 0, 0,
                                         hwnd, (HMENU)IDC_EDIT_PROFILE, hInst, NULL);
     if (g_ui.edit_profile) {
         SendMessageW(g_ui.edit_profile, WM_SETFONT, (WPARAM)g_ui.font_body, TRUE);
         SendMessageW(g_ui.edit_profile, EM_SETLIMITTEXT, GAMERTAG_MAX, 0);
     }
-    g_ui.btn_prof_menu = make_button(hwnd, hInst, IDC_BTN_PROF_MENU, L"v",
-                                     cx + s_px(328), s_px(172), s_px(34), s_px(34));
-    if (g_ui.btn_prof_menu) {
-        EnableWindow(g_ui.btn_prof_menu, g_cfg.profile_count > 1);
+    g_ui.btn_prof_menu = make_button(hwnd, hInst, IDC_BTN_PROF_MENU, L"Choose profile");
+    g_ui.btn_version = make_button(hwnd, hInst, IDC_BTN_VERSION, g_ui.version_tag);
+    if (g_ui.can_switch_version && !g_ui.ver_done && !g_ui.ver_loading) {
+        g_ui.ver_loading = 1;
+        HANDLE vt = CreateThread(NULL, 0, version_list_worker_win, NULL, 0, NULL);
+        if (vt) CloseHandle(vt);
+        else g_ui.ver_loading = 0;
     }
 
-    int bw = s_px(142), bh = s_px(36), gap = s_px(12);
-    int y1 = s_px(324), y2 = s_px(370);
-    int c0 = pad;
-    int c1 = pad + (bw + gap);
-    int c2 = pad + (bw + gap) * 2;
-    int c3 = pad + (bw + gap) * 3;
-
-    wchar_t reason[256];
-    g_ui.ready_to_play = check_setup_ready(reason, 256);
-    g_ui.dlc_loaded = check_odst_dlc_installed();
-    if (g_ui.ready_to_play && !auto_start) {
-        ui_set_status(0, 0, L"Ready to Play", L"Retail disc and Vulkan shaders cached.");
-    } else {
-        ui_set_status(0, 0, L"Halo 3 Setup", reason[0] ? reason : L"Preparing Halo 3 data...");
+    if (!g_ui.prewarming) {
+        wchar_t reason[256];
+        g_ui.ready_to_play = check_setup_ready(reason, 256);
+        g_ui.dlc_loaded = check_odst_dlc_installed();
+        if (g_ui.ready_to_play && !auto_start) {
+            ui_set_status(0, 0, L"Ready to play", L"Retail disc and Vulkan shaders cached.");
+        } else {
+            ui_set_status(0, 0, L"Set up Halo 3", reason[0] ? reason : L"Preparing Halo 3 data...");
+        }
     }
 
-    g_ui.btn_play    = make_button(hwnd, hInst, IDC_BTN_PLAY,    L"Play Halo 3",     c0, y1, bw, bh);
-    g_ui.btn_iso     = make_button(hwnd, hInst, IDC_BTN_ISO,     L"Change .ISO...",  c1, y1, bw, bh);
-    g_ui.btn_folder  = make_button(hwnd, hInst, IDC_BTN_FOLDER,  L"Disc Folder...",  c2, y1, bw, bh);
-    g_ui.btn_rebuild = make_button(hwnd, hInst, IDC_BTN_REBUILD, L"Rebuild Shaders", c3, y1, bw, bh);
-
-    g_ui.btn_data   = make_button(hwnd, hInst, IDC_BTN_DATA,   L"Open Data Folder",    c0, y2, bw, bh);
-    g_ui.btn_odst   = make_button(hwnd, hInst, IDC_BTN_ODST,   L"Add ODST Disc 2 DLC", c1, y2, bw, bh);
-    g_ui.btn_cancel = make_button(hwnd, hInst, IDC_BTN_CANCEL, L"Close",               c3, y2, bw, bh);
-
+    g_ui.btn_play = make_button(hwnd, hInst, IDC_BTN_PLAY, L"Play Halo 3");
+    g_ui.btn_iso = make_button(hwnd, hInst, IDC_BTN_ISO, L"Select Halo 3 ISO");
+    g_ui.btn_folder = make_button(hwnd, hInst, IDC_BTN_FOLDER, L"Choose extracted folder");
+    g_ui.btn_rebuild = make_button(hwnd, hInst, IDC_BTN_REBUILD, L"Rebuild shaders");
+    g_ui.btn_data = make_button(hwnd, hInst, IDC_BTN_DATA, L"Open data folder");
+    g_ui.btn_odst = make_button(hwnd, hInst, IDC_BTN_ODST, L"Add ODST Disc 2 (MP) ISO");
+    g_ui.btn_cancel = make_button(hwnd, hInst, IDC_BTN_CANCEL, L"Close");
     update_button_states();
 
-    ShowWindow(hwnd, SW_SHOW);
+    if (!finished) ShowWindow(hwnd, SW_SHOW);
     UpdateWindow(hwnd);
 
     if (auto_start) {
@@ -2189,19 +2635,48 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     if (g_ui.worker_thread) {
         WaitForSingleObject(g_ui.worker_thread, INFINITE);
         CloseHandle(g_ui.worker_thread);
+        g_ui.worker_thread = NULL;
     }
+cleanup:
+    release_buffers();
+    delete_fonts();
     DeleteObject(g_ui.brush_input);
-    DeleteObject(g_ui.font_title);
-    DeleteObject(g_ui.font_sub);
-    DeleteObject(g_ui.font_bold);
-    DeleteObject(g_ui.font_body);
-    DeleteObject(g_ui.font_small);
-    if (has_private_font) RemoveFontResourceExW(font_path, FR_PRIVATE, NULL);
     if (g_ui.icon_big) DestroyIcon(g_ui.icon_big);
     if (g_ui.icon_small) DestroyIcon(g_ui.icon_small);
-    DeleteCriticalSection(&g_ui.lock);
+    g_ui.hwnd = NULL;
     CoUninitialize();
+    if (g_ui.ver_switch_relaunch) {
+        relaunch_self_after_update();
+    }
     return g_ui.launch_after_ui;
+}
+
+static void relaunch_self_after_update(void) {
+    wchar_t self[PATH_CAP];
+    if (!join_path(self, PATH_CAP, g_cfg.here_dir, L"Halo3.exe")) return;
+
+    // Preserve quoting, relative paths, and every original CLI option.
+    const wchar_t *original = GetCommandLineW();
+    size_t bytes = (wcslen(original) + 1) * sizeof(*original);
+    wchar_t *relaunch = malloc(bytes);
+    if (!relaunch) return;
+    memcpy(relaunch, original, bytes);
+    STARTUPINFOW rsi;
+    ZeroMemory(&rsi, sizeof(rsi));
+    rsi.cb = sizeof(rsi);
+    PROCESS_INFORMATION rpi;
+    ZeroMemory(&rpi, sizeof(rpi));
+    BOOL started = FALSE;
+    if (SetEnvironmentVariableW(L"HALO3_UPDATE_RELAUNCHED", L"1")) {
+        started = CreateProcessW(self, relaunch, NULL, NULL, FALSE, 0, NULL, NULL, &rsi, &rpi);
+        SetEnvironmentVariableW(L"HALO3_UPDATE_RELAUNCHED", NULL);
+    }
+    free(relaunch);
+    if (started) {
+        CloseHandle(rpi.hProcess);
+        CloseHandle(rpi.hThread);
+        ExitProcess(0);
+    }
 }
 
 static void maybe_auto_update(void) {
@@ -2228,11 +2703,14 @@ static void maybe_auto_update(void) {
     if (!system_len || system_len >= PATH_CAP ||
         !join_path(powershell, PATH_CAP, system_dir, L"WindowsPowerShell\\v1.0\\powershell.exe")) return;
 
+    wchar_t pin_path[PATH_CAP];
+    join_path(pin_path, PATH_CAP, g_cfg.data_dir, L"pinned_version.txt");
+
     wchar_t cmd[CMD_CAP];
     const wchar_t *argv[] = {
         powershell, L"-NoProfile", L"-NonInteractive", L"-WindowStyle", L"Hidden", L"-ExecutionPolicy",
         L"Bypass", L"-File", ps1, L"-InstallDir", g_cfg.here_dir, L"-CurrentVersion",
-        g_cfg.local_version, g_cfg.do_update > 0 ? L"-Force" : NULL, NULL
+        g_cfg.local_version, L"-PinnedVersionFile", pin_path, g_cfg.do_update > 0 ? L"-Force" : NULL, NULL
     };
     if (!build_command_line(cmd, CMD_CAP, argv)) return;
 
@@ -2254,40 +2732,14 @@ static void maybe_auto_update(void) {
     CloseHandle(pi.hThread);
 
     if (code == 10) {
-        wchar_t self[PATH_CAP];
-        if (!join_path(self, PATH_CAP, g_cfg.here_dir, L"Halo3.exe")) return;
-
-        // Preserve quoting, relative paths, and every original CLI option.
-        const wchar_t *original = GetCommandLineW();
-        size_t bytes = (wcslen(original) + 1) * sizeof(*original);
-        wchar_t *relaunch = malloc(bytes);
-        if (!relaunch) return;
-        memcpy(relaunch, original, bytes);
-        STARTUPINFOW rsi;
-        ZeroMemory(&rsi, sizeof(rsi));
-        rsi.cb = sizeof(rsi);
-        PROCESS_INFORMATION rpi;
-        ZeroMemory(&rpi, sizeof(rpi));
-        BOOL started = FALSE;
-        if (SetEnvironmentVariableW(L"HALO3_UPDATE_RELAUNCHED", L"1")) {
-            started = CreateProcessW(self, relaunch, NULL, NULL, FALSE, 0, NULL, NULL, &rsi, &rpi);
-            SetEnvironmentVariableW(L"HALO3_UPDATE_RELAUNCHED", NULL);
-        }
-        free(relaunch);
-        if (started) {
-            CloseHandle(rpi.hProcess);
-            CloseHandle(rpi.hThread);
-            ExitProcess(0);
-        }
+        relaunch_self_after_update();
     }
 }
 
 static int launch_game(void) {
     ensure_dir_recursive(g_cfg.data_dir);
 
-    SetEnvironmentVariableW(L"HALO3_DATA", g_cfg.data_dir);
-    SetEnvironmentVariableW(L"HALO3_DISC", g_cfg.disc_path);
-    SetEnvironmentVariableW(L"HALO3_SHADER_PACK", g_cfg.custom_shader_pack ? g_cfg.shader_pack : NULL);
+    set_graphics_environment();
     if (g_cfg.profile_name[0] && !gamertag_ieq(g_cfg.profile_name, "Player 1")) {
         wchar_t wprof[64] = {0};
         MultiByteToWideChar(CP_UTF8, 0, g_cfg.profile_name, -1, wprof, 63);
@@ -2299,8 +2751,6 @@ static int launch_game(void) {
     }
 
     wchar_t tmp[64];
-    if (GetEnvironmentVariableW(L"HALO3_VULKAN", tmp, 64) == 0)
-        SetEnvironmentVariableW(L"HALO3_VULKAN", L"1");
     if (GetEnvironmentVariableW(L"PORT_STUB_CONTINUE", tmp, 64) == 0)
         SetEnvironmentVariableW(L"PORT_STUB_CONTINUE", L"1");
     SetLastError(ERROR_SUCCESS);
@@ -2319,6 +2769,22 @@ static int launch_game(void) {
         launcher_error(L"bin\\halo3.exe was not found next to Halo3.exe.", L"Halo 3 - Missing Binary");
         return 1;
     }
+
+    if (!g_ui.prewarming) {
+        start_prewarm();
+        HANDLE events[] = {g_ui.worker_thread, g_ui.prewarm_progress};
+        if (g_ui.worker_thread && g_ui.prewarm_progress && !g_cfg.headless &&
+            WaitForMultipleObjects(2, events, FALSE, INFINITE) == WAIT_OBJECT_0 + 1)
+            run_setup_gui(GetModuleHandleW(NULL), 0);
+        if (g_ui.worker_thread) {
+            WaitForSingleObject(g_ui.worker_thread, INFINITE);
+            CloseHandle(g_ui.worker_thread);
+            g_ui.worker_thread = NULL;
+        }
+    }
+    if (g_ui.prewarm_progress) CloseHandle(g_ui.prewarm_progress);
+    if (g_ui.cancel_requested) return 0;
+    SetEnvironmentVariableW(L"HALO3_PREWARM_ONLY", NULL);
 
     wchar_t cmd[CMD_CAP];
     const wchar_t *argv[] = { game_exe, NULL };
@@ -2620,11 +3086,10 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     if (pr == 100) return 0;
     if (pr != 0) return pr;
 
+    InitializeCriticalSection(&g_ui.lock);
     load_launcher_prefs();
     if (prepare_only) {
-        InitializeCriticalSection(&g_ui.lock);
         DWORD rc = setup_worker_proc(NULL);
-        DeleteCriticalSection(&g_ui.lock);
         return (int)rc;
     }
     if (direct_play) {
@@ -2646,9 +3111,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
 
     if (g_cfg.headless) {
         if (!ready || g_cfg.odst_dlc_src[0]) {
-            InitializeCriticalSection(&g_ui.lock);
             DWORD rc = setup_worker_proc(NULL);
-            DeleteCriticalSection(&g_ui.lock);
             if (rc != 0) return (int)rc;
         }
         return launch_game();

@@ -22,7 +22,7 @@
 #ifdef HALO3_64BIT
 namespace
 {
-constexpr unsigned int k_bitmap_format_cache_size = 64;
+constexpr unsigned int k_bitmap_format_cache_size = 512;
 
 struct s_bitmap_format_cache_entry
 {
@@ -63,6 +63,9 @@ thread_local __attribute__((tls_model("local-exec"))) s_bitmap_format_cache g_bi
 __declspec(thread) s_bitmap_format_cache g_bitmap_format_cache;
 #endif
 }
+
+bool port_h3_hd_logo_get_texture(long tag_index, long index, const bitmap_data *orig_bitmap,
+    class c_rasterizer_texture_ref *out_element, struct bitmap_data const **out_entry, __int64 *out_datum);
 #endif
 
 // @address 0x1677a0 ?bitmap_group_get_xenon_hardware_format@@YAEJJPAVc_rasterizer_texture_ref@@PAPBUbitmap_data@@PA_J@Z
@@ -72,18 +75,23 @@ inline unsigned char bitmap_group_get_xenon_hardware_format(long tag_index, long
 {
     const auto *definition = TAG_GET('bitm', bitmap_group, tag_index);
     const auto *bitmaps = (const bitmap_data *)definition->bitmaps.address;
+#ifdef HALO3_64BIT
+    if (index == 0 && definition->bitmaps.count > 0 &&
+        port_h3_hd_logo_get_texture(tag_index, index, &bitmaps[index], out_element, out_entry, out_datum))
+    {
+        return true;
+    }
+#endif
     const long thread_index = get_current_thread_index();
     const auto &resource_cache = g_geometry_globals.manager->m_resource_cache;
     const auto *render_cache = resource_cache.m_render_access.m_per_thread_access_cache[thread_index];
 
 #ifdef HALO3_64BIT
     auto &cache = g_bitmap_format_cache;
-    const long frame = c_render_globals::get_frame_index();
     const auto *header = cache_files_get_header();
-    if (cache.frame != frame || cache.tags != global_tag_instances || cache.checksum != header->checksum ||
+    if (cache.tags != global_tag_instances || cache.checksum != header->checksum ||
         cache.map_timestamp != header->timestamp328 || cache.render_access != render_cache)
     {
-        cache.frame = frame;
         cache.tags = global_tag_instances;
         cache.checksum = header->checksum;
         cache.map_timestamp = header->timestamp328;
@@ -91,8 +99,8 @@ inline unsigned char bitmap_group_get_xenon_hardware_format(long tag_index, long
         ++cache.generation;
     }
     const auto tag_key = static_cast<unsigned long>(tag_index);
-    const auto bucket = (tag_key ^ (tag_key >> 16) ^ (static_cast<unsigned long>(index) * 37)) & (k_bitmap_format_cache_size - 1);
-    auto &cached = cache.entries[bucket];
+    const auto bucket = ((tag_key * 2654435761u) ^ (static_cast<unsigned long>(index) * 2246822519u)) >> 23;
+    auto &cached = cache.entries[bucket & (k_bitmap_format_cache_size - 1)];
 
     // Both tag storage and render snapshots can be reused. Check the current
     // tag route and the live resource row before returning the cached outputs.

@@ -1,0 +1,49 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1880" height="275" viewBox="-124 -125 7520 1100" role="img" aria-labelledby="title desc">
+  <title id="title">Halo 3</title>
+  <desc id="desc">Press wordmark with ice-blue menu lighting and a soft blue glow.</desc>
+  <defs>
+    <g id="wordmark">
+      <path id="outline-H" d="M10.5 48 H361 V374 H942 V136.5 A531.7945 211.1511 -16.224 0 1 1197 235 V702 H1272.5 V762 H1197 V796 H1024 V760 H941.5 V474 H438 V645 Q438 735.5 590.5 735.5 V796 H561 Q505 796 505 826.5 H227 V796 H39.5 V735.5 H132 Q138.5 735.5 138.5 724 V167 C138.5 127 111.7 109.5 75 109.5 H10.5 V48 Z"/>
+      <path id="outline-A" d="M1388 796 V705 H1481 L1735 421.5 H1808 L1863 368 H2133 L2018 249 L1977 291 H1850 L1969 159 H1991 L2102 34 L2731 701 H2871 V763 H2706 V796.5 H2491 C2491 766.2 2466.9 760.5 2439 760.5 H2381 V700.5 H2429 L2222 470 H1974 L1821 646 Q1773.6222 700.5 1836 700.5 H1918 V763.5 H1720 Q1676.0206 763.5 1642 796.5 L1388 796 Z"/>
+      <path id="outline-L" d="M2956.5 48 H3284 V85 H3489 V160 H3438 C3384.1 160 3373 195.5 3373 243 V634.5 H3829 C3888.9 634.5 3956 629 3956 560 H4020.5 V761 H3936 L3898 796.5 H3190 V763 H2982.5 V700 H3038 Q3108 700 3108 664 V148 C3108 115.8 3085.7 109.5 3055 109.5 H2956.5 V48 Z"/>
+      <path id="outline-O" d="M4063.5 347 H4175 A911.0978 507.1717 6.7215 0 1 4564 74 L4556.8635 47.3408 A758.6896 415.518 0 0 1 5625.976 349.8531 A45.2885 45.2885 0 0 0 5669 381 H5792.5 V447.5 H5661 A28.4159 28.4159 0 0 0 5633.1713 470.1688 A758.6896 415.518 0 0 1 4779.3952 835.3703 L4770.5 807 A237.8881 57.6951 14.3697 0 1 4437 702 L4495 637 C4648.0428 705.8693 4887.2241 720.4324 5074.3654 678.1072 C5261.5067 635.782 5396.608 536.5685 5408.1782 436.3732 C5419.7484 336.1779 5307.7874 235.0008 5127.6383 186.5741 C4947.4891 138.1475 4699.1518 142.4713 4525.7795 195.1028 C4352.4073 247.7343 4254 348.6735 4254 449.5 H4103 L4063.5 347 Z"/>
+      <path id="outline-core" d="M4968.9 389 H5059.5 V449.5 H4969.8 A138.1 79.3 0 1 1 4968.9 389 Z"/>
+      <path id="outline-3" d="M5993 582 L6065 512 C6123.4141 557.563 6187.8532 598.1739 6284.467 632.5712 C6381.0807 666.9684 6509.8691 695.1519 6641.2949 694.8958 C6772.7208 694.6398 6906.7841 665.9442 6978.4466 625.1491 C7050.1092 584.3541 7059.3709 531.4595 7019.8348 484.246 C6980.2987 437.0325 6891.9647 395.5 6740 395.5 H6624.5 V327 H6668 L6799 196 H6400 C6343 196 6321 210.2 6321 261 H6256.5 V104 H6341 L6396 47 H6964.5 V85.5 H7133.5 V158 H7081 Q7020.7207 158 6980 198 L6867 309 C7118.6606 321.0797 7259.2659 437.5093 7264.8087 545.689 C7270.3515 653.8686 7140.8317 753.7983 6945.2279 803.8093 C6749.6241 853.8203 6487.9362 853.9126 6294 786 L6284 757 A832.4543 974.3021 -1.1587 0 1 5993 582 Z"/>
+      <g id="registered-mark" transform="translate(5737 313.5)" fill="#89bbe5" opacity="0.80">
+        <circle r="24.1" fill="none" stroke="#89bbe5" stroke-width="3.6"/>
+        <path fill-rule="evenodd" d="M-10.5 -13.8 H1.2 C7.5 -13.8 11.1 -11 11.1 -5.9 C11.1 -2.8 9.5 -0.7 6.6 0.4 C9.2 1.3 10.4 3.3 10.7 6.7 L11.2 13.3 H6.6 L6.1 6.8 C5.8 3.6 4.4 2.3 1.3 2.3 H-5.7 V13.3 H-10.5 Z M-5.7 -10.1 V-1.5 H1 C4.8 -1.5 6.5 -2.9 6.5 -5.8 C6.5 -8.7 4.6 -10.1 1 -10.1 Z"/>
+      </g>
+    </g>
+    <linearGradient id="ice" gradientUnits="userSpaceOnUse" x1="0" y1="8.5" x2="0" y2="839.5">
+      <stop offset="0" stop-color="#d6eefb"/>
+      <stop offset="0.13" stop-color="#d1eafa"/>
+      <stop offset="0.25" stop-color="#c4e2f9"/>
+      <stop offset="0.38" stop-color="#afd7f1"/>
+      <stop offset="0.56" stop-color="#a2c9e8"/>
+      <stop offset="0.73" stop-color="#92bade"/>
+      <stop offset="0.89" stop-color="#87b1db"/>
+      <stop offset="1" stop-color="#7eaad2"/>
+    </linearGradient>
+    <filter id="menu-light" filterUnits="userSpaceOnUse" primitiveUnits="userSpaceOnUse" x="-124" y="-125" width="7520" height="1100" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="31" result="wide"/>
+      <feFlood flood-color="#4088ec" flood-opacity="0.90" result="bloom-color"/>
+      <feComposite in="bloom-color" in2="wide" operator="in" result="bloom"/>
+      <feGaussianBlur in="SourceAlpha" stdDeviation="6.5" result="tight"/>
+      <feFlood flood-color="#4d9af2" flood-opacity="0.45" result="rim-color"/>
+      <feComposite in="rim-color" in2="tight" operator="in" result="rim"/>
+      <feGaussianBlur in="SourceAlpha" stdDeviation="17" result="soft-alpha"/>
+      <feOffset in="soft-alpha" dx="-3" dy="-5" result="inside"/>
+      <feComposite in="SourceAlpha" in2="inside" operator="out" result="inner-edge"/>
+      <feFlood flood-color="#476e9e" flood-opacity="0.38" result="edge-shade-color"/>
+      <feComposite in="edge-shade-color" in2="inner-edge" operator="in" result="edge-shade"/>
+      <feMerge>
+        <feMergeNode in="bloom"/>
+        <feMergeNode in="rim"/>
+        <feMergeNode in="SourceGraphic"/>
+        <feMergeNode in="edge-shade"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <use xlink:href="#wordmark" fill="url(#ice)" filter="url(#menu-light)"/>
+</svg>

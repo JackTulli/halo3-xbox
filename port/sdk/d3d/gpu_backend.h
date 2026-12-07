@@ -282,6 +282,7 @@ enum e_gpu_backend_kind {
     k_gpu_backend_none = 0,
     k_gpu_backend_vulkan = 1,
     k_gpu_backend_d3d12 = 2,
+    k_gpu_backend_metal = 3,
 };
 
 /* Window systems a surface may be created for (instance extensions or factories are chosen at creation). The values
@@ -293,6 +294,8 @@ enum e_gpu_window_system {
     k_gpu_window_system_xcb = 3,
     k_gpu_window_system_headless = 4, /* a swapchain with no window (testing) */
     k_gpu_window_system_wayland = 5,
+    k_gpu_window_system_android = 6,
+    k_gpu_window_system_metal = 7,
 };
 
 struct s_gpu_backend_create_info {
@@ -305,8 +308,11 @@ struct s_gpu_backend_create_info {
     uint32_t pipeline_cache_size;
     gpu_log_function log;             /* NULL: port_write_error (port/sdk/runtime) */
     void *log_context;
+    uint32_t presentation_only;       /* frames, shared buffers and presentation; no game draw commands */
     uint32_t xenos_features;          /* nonzero: also turn on what translated Xenos shaders use (shader pack version
                                          3 / 4) when the device has it (caps report what it got) */
+    uint32_t compile_only;            /* headless cache compiler, no frame resources */
+    uint32_t shader_abi;              /* 0 for generic rendering, 2 for Performance, 5 or 6 for Original */
 };
 
 /* What a backend and its device can do. Filled at creation, constant afterwards. */
@@ -328,6 +334,7 @@ struct s_gpu_caps {
     uint32_t buffer_device_address;   /* 1: vertex fetch / memexport by device address; 0: by view + byte offset */
     uint32_t vertex_id_excludes_base_vertex;
     uint32_t point_sprites;           /* 1: points rasterized as sprites from PointSize; 0: the pack's point GS */
+    uint32_t unit_point_size_only;    /* native rasterization limited to one host pixel */
     uint32_t triangle_fans;           /* 1: k_gpu_topology_triangle_fan drawn as such; 0: fans come as triangle lists */
     uint32_t clip_distance;
     uint32_t geometry;                /* geometry shaders (rectangle lists; point lists without point_sprites) */
@@ -339,6 +346,9 @@ struct s_gpu_caps {
     /* the universal Xenos layout's bind counts must fit (gpu_xenos_layout checks them too) */
     uint32_t max_stage_samplers, max_stage_sampled_images, max_stage_uniform_buffers, max_dynamic_uniform_buffers;
     uint32_t max_bind_groups;
+    uint32_t pipeline_cache_loaded;   /* compatible initial Vulkan cache accepted by the driver */
+    uint8_t filter_to_half[k_gpu_format_count]; /* sampled formats that need float16 for linear filtering */
+    uint32_t pwl_float16;             /* gamma targets use float16 when RGBA16 UNORM cannot be filtered */
 };
 
 /* Counters since the backend was made (HALO3_FRAME_STATS, HALO3_FRAME_TRACE). */
@@ -586,6 +596,8 @@ enum e_gpu_clear_flags {
     k_gpu_clear_depth = 2,
     k_gpu_clear_stencil = 4,
     k_gpu_discard_color = 8, // upcoming draw replaces every sample in the selected attachment
+    k_gpu_untouched_depth = 16,   // standalone pass accesses only the other aspect
+    k_gpu_untouched_stencil = 32,
 };
 
 struct s_gpu_clear {
@@ -806,6 +818,7 @@ enum e_gpu_renderer {
     k_gpu_renderer_auto = 0,   /* the platform's default: Vulkan (Linux; Windows with Direct3D 12 when it cannot start) */
     k_gpu_renderer_vulkan = 1,
     k_gpu_renderer_d3d12 = 2,
+    k_gpu_renderer_metal = 3,
 };
 
 /* The renderer the launch asks for: HALO3_RENDERER (auto | vulkan | d3d12; port_config fills it from halo3.ini's
@@ -831,6 +844,11 @@ const char *gpu_backend_name(uint32_t kind);
 gpu_result gpu_backend_create(uint32_t kind, const struct s_gpu_backend_create_info *info, s_gpu_backend **out_backend);
 
 /* The backends' own creators (gpu_backend.cpp's registry). */
+#ifdef __APPLE__
+gpu_result metal_gpu_backend_create(const struct s_gpu_backend_create_info *info, s_gpu_backend **out_backend);
+int port_metal_smoke(const char *metallib, const char *pack);
+#endif
+
 gpu_result vulkan_gpu_backend_create(const struct s_gpu_backend_create_info *info, s_gpu_backend **out_backend);
 #ifdef HALO3_64BIT
 /* Fast path for a 4x EDRAM depth view. Returns 0 when the caller should use rectangle copies. */

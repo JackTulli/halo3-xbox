@@ -211,7 +211,7 @@ public:
     {
         long reference = datum_ref;
         bool valid = reference != 0 && reference != -1;
-        return valid ? (D3DTexture *)(unsigned long long)(unsigned long)reference : 0;
+        return valid ? (D3DTexture *)port_tag_decode((unsigned int)reference) : 0;
     }
 #else
     union
@@ -1049,7 +1049,7 @@ static __forceinline D3DTexture *rasterizer_text_get_d3d_texture(long handle)
     if (rasterizer_text_handle_valid(handle))
     {
 #ifdef HALO3_64BIT
-        result = (D3DTexture *)(uintptr_t)(unsigned long)handle;
+        result = (D3DTexture *)port_tag_decode((unsigned int)handle);
 #else
         // The handle payload is either a cache texture header index or the D3D
         // texture pointer itself (c_rasterizer_texture_ref's union).
@@ -1088,12 +1088,12 @@ static int rasterizer_text_hd_strike(const char *name, e_port_hd_font_family *fa
     if (!strncmp(name, "conduit-", 8))
     {
         name += 8;
-        *family = PORT_HD_FONT_DISPLAY;
+        *family = PORT_HD_FONT_CONDUIT;
     }
     else if (!strncmp(name, "tvnord-", 7))
     {
         name += 7;
-        *family = PORT_HD_FONT_BODY;
+        *family = PORT_HD_FONT_TVNORD;
     }
     else
         return 0;
@@ -1148,8 +1148,8 @@ D3DTexture *port_hd_place_glyph(int slot, float screen_scale, real_rectangle2d *
     const float dx = sx * strike_texels_per_pixel;
     const float dy = sy * strike_texels_per_pixel;
     const float x = position->x0 + (tile.x - retail_texels->x0 + retail.ink_center_x) * sx - hd.ink_center_x * dx;
-    // The sharpened display atlas has its half-coverage baseline slightly above retail.
-    const float baseline_offset = retail.family == PORT_HD_FONT_DISPLAY ? 0.0625f : 0.0f;
+    // The sharpened Conduit atlas has its half-coverage baseline slightly above retail.
+    const float baseline_offset = retail.family == PORT_HD_FONT_CONDUIT ? 0.0625f : 0.0f;
     const float baseline_y = position->y0 + (tile.y - retail_texels->y0 + retail.top + baseline_offset) * sy;
     const float y = baseline_y - hd.bearing_y * dy;
     const float w = hd.width * dx, h = hd.height * dy;

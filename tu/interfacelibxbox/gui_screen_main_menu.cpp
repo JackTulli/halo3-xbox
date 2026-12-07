@@ -1,5 +1,9 @@
 // interfacelibxbox/gui_screen_main_menu.obj: from the records 0x4a88a0 0x4a8c18 0x4a8e80 0x4a8e88 0x4a91a8 0x4a9250 0x4a9390
 #include "interface/user_interface_dialog_globals.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "port_start_menu_settings.h"
+#include "tag_files/string_ids.h"
+#endif
 #include "bink/bink_playback_types.h"
 #include "interface/gui_screen_menu_externs.h"
 #include "interface/gui_screen_widget_text.h"
@@ -310,6 +314,21 @@ void c_main_menu_screen_widget::update(unsigned long current_milliseconds)
             bool faded_in = g_window_manager.m_fade == 1.0f;
             if (faded_in)
                 g_window_manager.m_fade_in = 0;
+#if !defined(_XBOX) || defined(__clang__)
+            bool intro_pending = (((unsigned long)g_user_interface_globals.flags.peek() >> 3) & 1) != 0;
+            if (!intro_pending && g_window_manager.m_fade < 0.05f &&
+                g_window_manager.get_responding_screen_in_window(_controller0, _console_window) == this &&
+                !g_window_manager.get_screen_by_name(_console_window, _string_id_alpha_motd) &&
+                port_release_toast_consume(0, 0, 0, 0)) {
+                void *memory = ::user_interface_malloc_tracked(sizeof(c_load_screen_message), (char const *)(0), 0);
+                if (memory) {
+                    c_load_screen_message *message =
+                        new (memory) c_load_screen_message(_string_id_alpha_motd, k_any_controller, _console_window, _main_menu_string_top_most);
+                    if (message)
+                        ::user_interface_messaging_post(message);
+                }
+            }
+#endif
         }
     }
     gui_screen_widget_set_display_group(

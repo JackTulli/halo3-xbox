@@ -42,8 +42,15 @@ static void tag_resource_fixup_data_references(c_basic_buffer<void> data_to_fixu
     for (long index = 0; index < fixups.count(); index++)
     {
         const s_tag_resource_fixup_location &fixup = fixups[index];
+#ifdef HALO3_64BIT
+        unsigned int *destination = data_to_fixup.get_as_type_from_offset<unsigned int>(fixup.offset);
+        uintptr_t value = get_value_from_fixup(fixup.value, data, cache_data, optional_data);
+        *destination = (fixup.value >> 29) == _tag_resource_fixup_type_value
+            ? (unsigned int)value : address_from_pointer((void *)value);
+#else
         uintptr_t *destination = data_to_fixup.get_as_type_from_offset<uintptr_t>(fixup.offset);
         *destination = get_value_from_fixup(fixup.value, data, cache_data, optional_data);
+#endif
     }
 }
 

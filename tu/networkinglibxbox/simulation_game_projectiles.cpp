@@ -229,9 +229,8 @@ long c_simulation_vehicle_entity_definition::create_object(long p1, const void *
     unsigned short a;
     char pad156[5];
     unsigned char b;
-    char pad15c[0x180 - 0x15c];
+    char pad15c[0x184 - 0x15c];
 };
-  // match: 0x4353b8: the 0x180-byte placement prefix is reserved on the stack.
   s_projectile_placement local;
   local.a = 0;
   local.b = 0;

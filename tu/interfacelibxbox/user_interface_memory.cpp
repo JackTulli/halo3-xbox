@@ -61,10 +61,16 @@ extern "C" void user_interface_memory_initialize(e_map_memory_configuration conf
     bool use_small_pool;
     int pool_size;
     s_memory_pool *pool;
+#if !defined(_XBOX) || defined(__clang__)
+    pool_size = 0x4000000; // 64 MB on PC so 4x HD map icons (1852x608) never OOM the UI heap
+#else
     pool_size = 0xd00000;
+#endif
     use_small_pool = (configuration == 4) || (configuration == 5) || (configuration == 6);
     if (use_small_pool) {
-#ifdef HALO3_64BIT
+#if !defined(_XBOX) || defined(__clang__)
+        pool_size = 0x800000;
+#elif defined(HALO3_64BIT)
         pool_size = 0x100000;
 #else
         pool_size = 0x80000;

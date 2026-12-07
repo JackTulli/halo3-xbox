@@ -14,61 +14,143 @@ ORIG_ARGS=("$@")
 LOCAL_VERSION="unknown"
 [[ -f "$SHARE/VERSION" ]] && LOCAL_VERSION="$(tr -d '\r\n' < "$SHARE/VERSION")"
 
+DATA_DIR="${HALO3_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/halo3}"
+PINNED_FILE="$DATA_DIR/pinned_version.txt"
+
 DO_UPDATE="auto"
-for a in "$@"; do
-  case "$a" in
-    --version|-h|--help|--prepare|--play)
-      exec "$BIN/halo3-launcher" "$@"
+TARGET_VERSION="${HALO3_TARGET_VERSION:-}"
+ACTION="run"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --list-versions)
+      ACTION="list"
+      shift
+      ;;
+    --switch-version)
+      ACTION="switch"
+      TARGET_VERSION="${2:-}"
+      shift 2 || break
+      ;;
+    --version|-h|--help|--install|--uninstall|--prepare|--play)
+      exec "$BIN/halo3-launcher" "${ORIG_ARGS[@]}"
       ;;
     --update)
       DO_UPDATE="force"
+      shift
       ;;
     --no-update)
       DO_UPDATE="no"
+      shift
+      ;;
+    *)
+      shift
       ;;
   esac
 done
 
+updater_curl_setup() {
+  UPD_REPO="${HALO3_UPDATE_REPO:-summers-aaron/halo-3}"
+  UPD_API_BASE="${HALO3_UPDATE_API_BASE:-https://api.github.com/repos/${UPD_REPO}}"
+  UPD_TOKEN="${HALO3_UPDATE_TOKEN:-${HALO3_GITHUB_TOKEN:-${GITHUB_TOKEN:-}}}"
+  UPD_PROTOCOLS='=https'
+  UPD_ASSET_KEY=browser_download_url
+  UPD_AUTH=()
+  [[ "$UPD_API_BASE" == http://* ]] && UPD_PROTOCOLS='=http,https'
+  if [[ -n "$UPD_TOKEN" && "$UPD_API_BASE" == https://api.github.com/* ]]; then
+    UPD_AUTH=(-H "Authorization: Bearer $UPD_TOKEN")
+    UPD_ASSET_KEY=url
+  fi
+  UPD_CURL_OPTS=(-q -fsSL --globoff --proto "$UPD_PROTOCOLS" --proto-redir "$UPD_PROTOCOLS"
+    --connect-timeout 2 -H "User-Agent: halo3-pc-updater" "${UPD_AUTH[@]}")
+}
+
+list_available_versions() {
+  command -v curl python3 >/dev/null 2>&1 || return 1
+  updater_curl_setup
+  local api_url="${UPD_API_BASE}/releases?per_page=20"
+  local json
+  json="$(curl "${UPD_CURL_OPTS[@]}" --max-time 4 --max-filesize 2097152 \
+    -H "Accept: application/vnd.github+json" -- "$api_url" 2>/dev/null)" || return 1
+  python3 -c '
+import json, sys
+releases = json.load(sys.stdin)
+if not isinstance(releases, list):
+    sys.exit(1)
+for rel in releases:
+    if rel.get("draft"):
+        continue
+    tag = rel.get("tag_name", "")
+    if not tag:
+        continue
+    names = {a.get("name", "") for a in rel.get("assets", [])}
+    if "Halo3-x86_64.AppImage" in names and "Halo3-x86_64.AppImage.sha256" in names:
+        print(tag)
+' <<< "$json" 2>/dev/null
+}
+
 check_and_apply_update() {
   local mode="$1"
+  local explicit_target="${2:-}"
+  local relaunch="${3:-1}"
   [[ "${RECOMPLAUNCHER:-}" == "1" ]] && return 0
-  [[ "$mode" == "no" ]] && return 0
-  [[ "${HALO3_NO_UPDATE:-0}" == "1" && "$mode" != "force" ]] && return 0
-  [[ "${HALO3_WINDOW:-1}" == "0" && "$mode" != "force" ]] && return 0
+  if [[ -z "$explicit_target" ]]; then
+    [[ "$mode" == "no" ]] && return 0
+    [[ "${HALO3_NO_UPDATE:-0}" == "1" && "$mode" != "force" ]] && return 0
+    [[ "${HALO3_WINDOW:-1}" == "0" && "$mode" != "force" ]] && return 0
+  fi
   [[ -n "${FLATPAK_ID:-}" || -e /.flatpak-info ]] && return 0
-  local version_pattern='v?([0-9]+)\.([0-9]+)\.([0-9]+)(-([0-9]+)-g[0-9a-fA-F]+)?(-dirty)?'
-  [[ "$LOCAL_VERSION" =~ ^$version_pattern$ ]] || return 0
+  local version_pattern='v?([0-9]+)\.([0-9]+)\.([0-9]+)(\.([0-9]+))?(-([0-9]+)-g[0-9a-fA-F]+)?(-dirty)?'
+  if [[ -z "$explicit_target" ]]; then
+    [[ "$LOCAL_VERSION" =~ ^$version_pattern$ ]] || return 0
+  fi
   command -v curl python3 sha256sum flock >/dev/null 2>&1 || return 0
+
+  # Read pinned version when not given an explicit target.
+  local pinned=""
+  if [[ -z "$explicit_target" && -f "$PINNED_FILE" ]]; then
+    pinned="$(tr -d '\r\n ' < "$PINNED_FILE" 2>/dev/null || true)"
+    [[ "${pinned,,}" == "latest" || "${pinned,,}" == "auto" ]] && pinned=""
+  fi
+  local desired="$explicit_target"
+  [[ -z "$desired" ]] && desired="$pinned"
+  [[ "${desired,,}" == "latest" || "${desired,,}" == "auto" ]] && desired=""
+
+  # If pinned to the version already running, skip auto-update.
+  if [[ -n "$desired" && -z "$explicit_target" ]]; then
+    local norm_local="${LOCAL_VERSION#v}"
+    local norm_desired="${desired#v}"
+    [[ "$norm_local" == "$norm_desired" ]] && return 0
+  fi
 
   local dir original_id
   dir="$(dirname -- "${APPIMAGE:-.}")"
   if [[ ! -f "${APPIMAGE:-}" || -L "$APPIMAGE" || ! -w "$APPIMAGE" || ! -w "$dir" || ! -x "$dir" ]]; then
-    if [[ "$mode" == "force" ]]; then
+    if [[ "$mode" == "force" || -n "$explicit_target" ]]; then
       echo "halo3: cannot self-update (a writable AppImage and parent directory are required)" >&2
     fi
-    return 0
+    return 1
   fi
-  original_id="$(stat -Lc '%d:%i' -- "$APPIMAGE" 2>/dev/null)" || return 0
+  original_id="$(stat -Lc '%d:%i' -- "$APPIMAGE" 2>/dev/null)" || return 1
 
-  local repo="${HALO3_UPDATE_REPO:-summers-aaron/halo-3}"
-  local api_url="${HALO3_UPDATE_API_URL:-https://api.github.com/repos/${repo}/releases/latest}"
-  local token="${HALO3_UPDATE_TOKEN:-${HALO3_GITHUB_TOKEN:-${GITHUB_TOKEN:-}}}"
-  local protocols='=https' asset_url_key=browser_download_url
-  local curl_auth=()
-  [[ "$api_url" == http://* ]] && protocols='=http,https'
-  if [[ -n "$token" && "$api_url" == https://api.github.com/* ]]; then
-    curl_auth=(-H "Authorization: Bearer $token")
-    asset_url_key=url
+  updater_curl_setup
+  local api_url
+  if [[ -n "$desired" ]]; then
+    [[ "$desired" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+    api_url="${UPD_API_BASE}/releases/tags/${desired}"
+  else
+    api_url="${HALO3_UPDATE_API_URL:-${UPD_API_BASE}/releases?per_page=20}"
   fi
-  local curl_opts=(-q -fsSL --globoff --proto "$protocols" --proto-redir "$protocols"
-    --connect-timeout 2 -H "User-Agent: halo3-pc-updater" "${curl_auth[@]}")
+  [[ "$api_url" == http://* ]] && UPD_PROTOCOLS='=http,https' && \
+    UPD_CURL_OPTS=(-q -fsSL --globoff --proto "$UPD_PROTOCOLS" --proto-redir "$UPD_PROTOCOLS" \
+      --connect-timeout 2 -H "User-Agent: halo3-pc-updater" "${UPD_AUTH[@]}")
 
   local json parsed
-  json="$(curl "${curl_opts[@]}" --max-time 5 --max-filesize 1048576 \
-    -H "Accept: application/vnd.github+json" -- "$api_url" 2>/dev/null)" || return 0
+  json="$(curl "${UPD_CURL_OPTS[@]}" --max-time 5 --max-filesize 2097152 \
+    -H "Accept: application/vnd.github+json" -- "$api_url" 2>/dev/null)" || return 1
 
-  # Compare the numeric tag and commit distance. Builds without an ordered
-  # version cannot safely be replaced, and dirty builds keep their base order.
+  # Compare the numeric tag and commit distance unless switching to an explicit target.
+  local allow_any="0"
+  [[ -n "$desired" ]] && allow_any="1"
   parsed="$(python3 -c '
 import json
 import re
@@ -77,17 +159,38 @@ import sys
 def version(text):
     match = re.fullmatch(sys.argv[3], text)
     if match:
-        major, minor, patch, _, distance, _ = match.groups()
-        return int(major), int(minor), int(patch), int(distance or 0)
+        major, minor, patch, _, hotfix, _, distance, _ = match.groups()
+        return int(major), int(minor), int(patch), int(hotfix or 0), int(distance or 0)
 
-release = json.load(sys.stdin)
-tag = release["tag_name"]
-current, latest = version(sys.argv[1]), version(tag)
-if current is None or latest is None or latest <= current:
+data = json.load(sys.stdin)
+candidates = data if isinstance(data, list) else [data]
+url_key = sys.argv[2]
+allow_any = sys.argv[4] == "1"
+
+release = None
+assets = None
+for cand in candidates:
+    if not isinstance(cand, dict):
+        continue
+    if isinstance(data, list) and (cand.get("draft") or cand.get("prerelease")):
+        continue
+    cand_assets = {asset["name"]: asset for asset in cand.get("assets", [])}
+    if "Halo3-x86_64.AppImage" in cand_assets and "Halo3-x86_64.AppImage.sha256" in cand_assets:
+        release = cand
+        assets = cand_assets
+        break
+
+if release is None:
     sys.exit(1)
 
-url_key = sys.argv[2]
-assets = {asset["name"]: asset for asset in release["assets"]}
+tag = release["tag_name"]
+if not allow_any:
+    current, latest = version(sys.argv[1]), version(tag)
+    if current is None or latest is None or latest <= current:
+        sys.exit(1)
+elif tag.lstrip("v") == sys.argv[1].lstrip("v"):
+    sys.exit(1)
+
 urls = [assets[name][url_key] for name in ("Halo3-x86_64.AppImage", "Halo3-x86_64.AppImage.sha256")]
 for url in urls:
     if not re.fullmatch(r"https?://[^\s\x00-\x1f\x7f]+", url):
@@ -95,7 +198,7 @@ for url in urls:
     if url_key == "url" and not url.startswith("https://api.github.com/"):
         sys.exit(1)
 print(tag, *urls, sep="\n")
-' "$LOCAL_VERSION" "$asset_url_key" "$version_pattern" <<< "$json" 2>/dev/null)" || return 0
+' "$LOCAL_VERSION" "$UPD_ASSET_KEY" "$version_pattern" "$allow_any" <<< "$json" 2>/dev/null)" || return 0
   local release=()
   mapfile -t release <<< "$parsed"
 
@@ -105,7 +208,7 @@ print(tag, *urls, sep="\n")
     flock -n 9 && [[ "$APPIMAGE" -ef /proc/self/fd/9 ]] &&
       [[ "$(stat -Lc '%d:%i' -- "$APPIMAGE")" == "$original_id" ]] || exit 1
 
-    checksum="$(curl "${curl_opts[@]}" --max-time 5 --max-filesize 4096 \
+    checksum="$(curl "${UPD_CURL_OPTS[@]}" --max-time 5 --max-filesize 4096 \
       -H "Accept: application/octet-stream" -- "${release[2]}")" || exit 1
     [[ "$checksum" != *$'\n'* ]] || exit 1
     read -r expected _ <<< "${checksum%$'\r'}"
@@ -119,13 +222,17 @@ print(tag, *urls, sep="\n")
 
     tmp_app="$(mktemp -- "$dir/.Halo3-update.XXXXXXXX")" || exit 1
     trap 'rm -f -- "$tmp_app"' EXIT
-    curl "${curl_opts[@]}" --max-time 120 -H "Accept: application/octet-stream" \
+    curl "${UPD_CURL_OPTS[@]}" --max-time 120 -H "Accept: application/octet-stream" \
       -o "$tmp_app" -- "${release[1]}" || exit 1
     actual="$(sha256sum < "$tmp_app")" || exit 1
     [[ "${actual%% *}" == "$expected" && "$APPIMAGE" -ef /proc/self/fd/9 ]] || exit 1
     chmod --reference=/proc/self/fd/9 -- "$tmp_app" && mv -fT -- "$tmp_app" "$APPIMAGE"
   ) 2>/dev/null 9< "$APPIMAGE"; then
-    return 0
+    return 1
+  fi
+
+  if [[ "$relaunch" == "0" ]]; then
+    return 10
   fi
 
   echo "==> Updated to ${release[0]}! Relaunching..."
@@ -138,5 +245,14 @@ print(tag, *urls, sep="\n")
   exec "$APPIMAGE" "${relaunch_args[@]}"
 }
 
-check_and_apply_update "$DO_UPDATE"
-exec "$BIN/halo3-launcher" "$@"
+if [[ "$ACTION" == "list" ]]; then
+  list_available_versions
+  exit $?
+elif [[ "$ACTION" == "switch" ]]; then
+  rc=0
+  check_and_apply_update "force" "${TARGET_VERSION:-latest}" "0" || rc=$?
+  exit "$rc"
+fi
+
+check_and_apply_update "$DO_UPDATE" "$TARGET_VERSION" "1" || true
+exec "$BIN/halo3-launcher" "${ORIG_ARGS[@]}"

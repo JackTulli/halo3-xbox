@@ -25,6 +25,7 @@ static volatile unsigned char g_buttons[k_port_mouse_button_count];
 // Keys and mouse buttons that went down since the last poll (port_input_keyboard_state), so a tap released before it is
 // still reported once (port_input.h: taps between two polls). Set during dispatch, taken by the poll.
 static volatile unsigned char g_key_presses[k_port_key_count];
+static unsigned char g_shader_pack_toggle;
 static volatile unsigned char g_button_presses[k_port_mouse_button_count];
 // Wheel notches up / down not given to a poll yet: each is a press of one poll, and a few that come faster than the
 // polls wait for the next ones (more are dropped: a flick of the wheel is a few presses, not a queue of them).
@@ -285,10 +286,18 @@ PORT_MS_ABI void port_input_key(enum e_port_key key, int down)
         }
         if (down)
             __atomic_store_n(&g_last_source_is_kbm, 1, __ATOMIC_RELAXED);
-        if (down && !g_keys[key]) // a press, not a held key's auto-repeat
+        if (down && !g_keys[key]) { // a press, not a held key's auto-repeat
             __atomic_store_n(&g_key_presses[key], 1, __ATOMIC_RELEASE);
+            if (key == k_port_key_f10)
+                __atomic_store_n(&g_shader_pack_toggle, 1, __ATOMIC_RELEASE);
+        }
         g_keys[key] = down != 0;
     }
+}
+
+PORT_MS_ABI int port_input_take_shader_pack_toggle(void)
+{
+    return __atomic_exchange_n(&g_shader_pack_toggle, 0, __ATOMIC_ACQ_REL);
 }
 
 PORT_MS_ABI void port_input_mouse_button(enum e_port_mouse_button button, int down)

@@ -153,7 +153,7 @@ fi
     fi
     echo "    using retail PE sha256=$(sha256sum "$retail_pe" | cut -d" " -f1)"
 
-    xe_abi=$(awk "/^#define XE_ABI_VERSION/ {print \$3}" /src/port/shaders/xenos_spirv_abi.h)
+    xe_abi=$(awk "/^#define XE_ABI_VERSION[[:space:]]/ {print \$3}" /src/port/shaders/xenos_spirv_abi.h)
     xenos_rev=$(LC_ALL=C cat /src/port/tools/xenos_spirv/*.odin /src/port/tools/shaderpack/xenos.odin | sha256sum | cut -c1-8)
     shader_abi="${xe_abi}-${xenos_rev}"
     iso_ts=$(date -u -d "@$SOURCE_DATE_EPOCH" +"%Y-%m-%dT%H:%M:%SZ")
@@ -222,11 +222,25 @@ fi
         bash /src/port/probe/winprobe.sh
     }
 
+    stage_pipeline_keys() {
+      local file
+      for file in /src/port/data/pipeline_keys.bin /src/port/packaging/android/assets/*pipeline_keys.v2.*.bin; do
+        [[ ! -f $file ]] || install -m644 "$file" "$1/"
+      done
+      local perf_pack="/src/tmp/work/performance-shaders/halo3_shaders_performance.pack"
+      if [[ -s $perf_pack ]]; then
+        install -m644 "$perf_pack" "$1/halo3_shaders_performance.pack"
+      else
+        echo "ERROR: Missing Performance shader pack: $perf_pack" >&2
+        exit 1
+      fi
+    }
+
     stage_fonts() {
       local dest=$1
       local src=/src/port/data/fonts
       install -Dm644 "$src/halo3.otf" "$dest/halo3.otf"
-      install -Dm644 "$src/halo3_body.otf" "$dest/halo3_body.otf"
+      install -Dm644 "$src/halo3_tvnord.otf" "$dest/halo3_tvnord.otf"
       if [[ -f "$src/D-DIN.ttf" ]]; then
         install -m644 "$src/D-DIN.ttf" "$src/COPYING.txt" "$dest/"
       fi
@@ -432,10 +446,7 @@ fi
       cp "$LIN_BIN_STAGE/xex2pe"           "$appdir/usr/bin/xex2pe"
       cp "$LIN_BIN_STAGE/shaderpack"       "$appdir/usr/bin/shaderpack"
       cp "$LIN_BIN_STAGE/extract-odst-dlc" "$appdir/usr/bin/extract-odst-dlc"
-      if [[ -f /src/port/data/pipeline_keys.bin ]]; then
-        cp /src/port/data/pipeline_keys.bin "$appdir/usr/bin/pipeline_keys.bin"
-        chmod 0644 "$appdir/usr/bin/pipeline_keys.bin"
-      fi
+      stage_pipeline_keys "$appdir/usr/bin"
 
       stage_fonts "$appdir/usr/bin/fonts"
 
@@ -444,6 +455,8 @@ fi
       cp /etc/halo3-build-manifest           "$appdir/usr/share/halo3/BUILD_MANIFEST"
       install -m644 /src/recomplauncher.json "$appdir/recomplauncher.json"
       cp /src/port/packaging/AppRun          "$appdir/AppRun"
+      install -m755 /src/port/packaging/install-linux.sh "$appdir/usr/share/halo3/install-linux.sh"
+      install -m755 /src/port/packaging/install-linux.sh "$dist/install-linux.sh"
       cp /src/port/packaging/halo3.desktop   "$appdir/halo3.desktop"
       cp /src/port/packaging/halo3.svg       "$appdir/halo3.svg"
       ln -sf halo3.svg                       "$appdir/.DirIcon"
@@ -509,10 +522,7 @@ EOF
       cp "$LIN_BIN_STAGE/xex2pe"           "$fpdir/files/bin/xex2pe"
       cp "$LIN_BIN_STAGE/shaderpack"       "$fpdir/files/bin/shaderpack"
       cp "$LIN_BIN_STAGE/extract-odst-dlc" "$fpdir/files/bin/extract-odst-dlc"
-      if [[ -f /src/port/data/pipeline_keys.bin ]]; then
-        cp /src/port/data/pipeline_keys.bin "$fpdir/files/bin/pipeline_keys.bin"
-        chmod 0644 "$fpdir/files/bin/pipeline_keys.bin"
-      fi
+      stage_pipeline_keys "$fpdir/files/bin"
 
       stage_fonts "$fpdir/files/bin/fonts"
 
@@ -610,10 +620,7 @@ EOF
       cp "$wdir/shaderpack.exe"                   "$WIN_STAGE/bin/shaderpack.exe"
       cp "$wdir/extract-odst-dlc.exe"             "$WIN_STAGE/bin/extract-odst-dlc.exe"
       cp /src/port/packaging/update-windows.ps1   "$WIN_STAGE/bin/update.ps1"
-      if [[ -f /src/port/data/pipeline_keys.bin ]]; then
-        cp /src/port/data/pipeline_keys.bin       "$WIN_STAGE/bin/pipeline_keys.bin"
-        chmod 0644 "$WIN_STAGE/bin/pipeline_keys.bin"
-      fi
+      stage_pipeline_keys "$WIN_STAGE/bin"
       stage_fonts "$WIN_STAGE/bin/fonts"
       printf "%s\n" "$version"                    > "$WIN_STAGE/VERSION"
       printf "%s\n" "$shader_abi"                 > "$WIN_STAGE/SHADER_ABI"

@@ -62,7 +62,7 @@ RUN printf '%s\n' \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl gnupg \
       bash coreutils diffutils findutils gawk grep sed tar gzip xz-utils \
-      zip unzip file binutils make \
+      zip unzip file binutils make python3-pil python3-fonttools inkscape \
       libc6-dev libgcc-10-dev libstdc++-10-dev libfreetype6-dev \
       libx11-dev libdbus-1-dev \
       squashfs-tools desktop-file-utils librsvg2-bin librsvg2-common flatpak ostree faketime nsis \

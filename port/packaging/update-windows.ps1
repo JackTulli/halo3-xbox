@@ -6,6 +6,9 @@ param(
 
     [string]$CurrentVersion = "unknown",
     [string]$Repo = "summers-aaron/halo-3",
+    [string]$TargetVersion = "",
+    [string]$PinnedVersionFile = "",
+    [switch]$ListVersions,
     [switch]$Force
 )
 
@@ -15,23 +18,108 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
 function Get-OrderedVersion([string]$Text) {
-    $Match = [regex]::Match($Text, '^v?([0-9]+\.[0-9]+\.[0-9]+)(?:-([0-9]+)-g[0-9a-fA-F]+)?(?:-dirty)?\z')
+    $Match = [regex]::Match($Text, '^v?([0-9]+\.[0-9]+\.[0-9]+)(?:\.([0-9]+))?(?:-([0-9]+)-g[0-9a-fA-F]+)?(?:-dirty)?\z')
     if ($Match.Success) {
-        $Distance = if ($Match.Groups[2].Success) { $Match.Groups[2].Value } else { '0' }
+        $Fourth = if ($Match.Groups[2].Success) { $Match.Groups[2].Value } elseif ($Match.Groups[3].Success) { $Match.Groups[3].Value } else { '0' }
         $Version = $null
-        if ([version]::TryParse("$($Match.Groups[1].Value).$Distance", [ref]$Version)) {
+        if ([version]::TryParse("$($Match.Groups[1].Value).$Fourth", [ref]$Version)) {
             return $Version
         }
     }
 }
 
-$LocalVersion = Get-OrderedVersion $CurrentVersion
-if ($null -eq $LocalVersion) { exit 0 }
+function Normalize-Tag([string]$Text) {
+    if (-not $Text) { return "" }
+    $t = $Text.Trim()
+    if ($t.StartsWith("v") -or $t.StartsWith("V")) { $t = $t.Substring(1) }
+    return $t
+}
+
 if ($env:HALO3_UPDATE_REPO) { $Repo = $env:HALO3_UPDATE_REPO }
-$ApiUrl = if ($env:HALO3_UPDATE_API_URL) {
+$ApiBase = if ($env:HALO3_UPDATE_API_BASE) {
+    $env:HALO3_UPDATE_API_BASE.TrimEnd('/')
+} else {
+    "https://api.github.com/repos/$Repo"
+}
+
+if ($ListVersions) {
+    $ListUrl = "$ApiBase/releases?per_page=20"
+    $ListUri = $null
+    if (-not [uri]::TryCreate($ListUrl, [UriKind]::Absolute, [ref]$ListUri) -or
+        ($ListUri.Scheme -ne 'https' -and $ListUri.Scheme -ne 'http')) {
+        exit 1
+    }
+    $Token = $null
+    if ($ListUri.Scheme -eq 'https' -and $ListUri.Host -eq 'api.github.com' -and $ListUri.IsDefaultPort) {
+        $Token = if ($env:HALO3_UPDATE_TOKEN) { $env:HALO3_UPDATE_TOKEN } elseif ($env:HALO3_GITHUB_TOKEN) { $env:HALO3_GITHUB_TOKEN } else { $env:GITHUB_TOKEN }
+    }
+    $IsInstallerInstall = Test-Path -LiteralPath (Join-Path $InstallDir "Uninstall.exe") -PathType Leaf
+    $Client = $null
+    $Response = $null
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        Add-Type -AssemblyName System.Net.Http
+        $Client = [Net.Http.HttpClient]::new()
+        $Client.MaxResponseContentBufferSize = 2097152
+        $Client.DefaultRequestHeaders.UserAgent.ParseAdd('halo3-pc-updater')
+        $Client.DefaultRequestHeaders.Accept.ParseAdd('application/vnd.github+json')
+        if ($Token) {
+            $Client.DefaultRequestHeaders.Authorization = [Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $Token)
+        }
+        $Request = $Client.GetAsync($ListUri)
+        if (-not $Request.Wait(4000)) { exit 1 }
+        $Response = $Request.Result
+        if (-not $Response.IsSuccessStatusCode) { exit 1 }
+        $Releases = $Response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
+        foreach ($Rel in $Releases) {
+            if ($Rel.draft -or -not $Rel.tag_name) { continue }
+            $Names = @($Rel.assets | ForEach-Object { $_.name })
+            $HasAsset = $false
+            if ($IsInstallerInstall -and ($Names -ccontains "Halo3-Setup.exe") -and ($Names -ccontains "Halo3-Setup.exe.sha256")) {
+                $HasAsset = $true
+            } elseif (($Names -ccontains "Halo3-Windows-Portable.zip") -and ($Names -ccontains "Halo3-Windows-Portable.zip.sha256")) {
+                $HasAsset = $true
+            } elseif (($Names -ccontains "Halo3-Windows.zip") -and ($Names -ccontains "Halo3-Windows.zip.sha256")) {
+                $HasAsset = $true
+            }
+            if ($HasAsset) { Write-Output $Rel.tag_name }
+        }
+        exit 0
+    } catch {
+        exit 1
+    } finally {
+        if ($Response) { $Response.Dispose() }
+        if ($Client) { $Client.Dispose() }
+    }
+}
+
+$DesiredTag = $TargetVersion.Trim()
+if ($DesiredTag -ieq "latest" -or $DesiredTag -ieq "auto") { $DesiredTag = "" }
+$ExplicitSwitch = $TargetVersion.Trim().Length -gt 0
+
+if (-not $ExplicitSwitch -and $PinnedVersionFile -and (Test-Path -LiteralPath $PinnedVersionFile -PathType Leaf)) {
+    try {
+        $Pinned = (Get-Content -LiteralPath $PinnedVersionFile -Raw).Trim()
+        if ($Pinned -and ($Pinned -ine "latest") -and ($Pinned -ine "auto")) {
+            if ((Normalize-Tag $Pinned) -ceq (Normalize-Tag $CurrentVersion)) {
+                exit 0
+            }
+            $DesiredTag = $Pinned
+        }
+    } catch { }
+}
+
+$AllowAnyDirection = ($DesiredTag.Length -gt 0)
+$LocalVersion = Get-OrderedVersion $CurrentVersion
+if (-not $AllowAnyDirection -and $null -eq $LocalVersion) { exit 0 }
+
+$ApiUrl = if ($DesiredTag.Length -gt 0) {
+    if ($DesiredTag -notmatch '^[A-Za-z0-9._-]+$') { exit 1 }
+    "$ApiBase/releases/tags/$DesiredTag"
+} elseif ($env:HALO3_UPDATE_API_URL) {
     $env:HALO3_UPDATE_API_URL
 } else {
-    "https://api.github.com/repos/$Repo/releases/latest"
+    "$ApiBase/releases?per_page=20"
 }
 
 $ApiUri = $null
@@ -53,7 +141,7 @@ try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     Add-Type -AssemblyName System.Net.Http
     $Client = [Net.Http.HttpClient]::new()
-    $Client.MaxResponseContentBufferSize = 1048576
+    $Client.MaxResponseContentBufferSize = 2097152
     $Client.DefaultRequestHeaders.UserAgent.ParseAdd('halo3-pc-updater')
     $Client.DefaultRequestHeaders.Accept.ParseAdd('application/vnd.github+json')
     if ($Token) {
@@ -61,10 +149,10 @@ try {
     }
 
     $Request = $Client.GetAsync($ApiUri)
-    if (-not $Request.Wait(3000)) { exit 0 }
+    if (-not $Request.Wait(5000)) { exit 0 }
     $Response = $Request.Result
     if (-not $Response.IsSuccessStatusCode) { exit 0 }
-    $Release = $Response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
+    $ParsedJson = $Response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
 } catch {
     exit 0
 } finally {
@@ -72,28 +160,44 @@ try {
     if ($Client) { $Client.Dispose() }
 }
 
-$LatestVersion = Get-OrderedVersion $Release.tag_name
-if ($null -eq $LatestVersion -or $LatestVersion -le $LocalVersion) {
-    if ($Force -and $LatestVersion -eq $LocalVersion) {
-        Write-Host "halo3: already up to date ($CurrentVersion)"
+$IsInstallerInstall = Test-Path -LiteralPath (Join-Path $InstallDir "Uninstall.exe") -PathType Leaf
+$IsList = $ParsedJson -is [System.Array]
+$Candidates = if ($IsList) { $ParsedJson } else { @($ParsedJson) }
+
+$Release = $null
+$Package = $null
+$Checksum = $null
+foreach ($Cand in $Candidates) {
+    if (-not $Cand) { continue }
+    if ($IsList -and ($Cand.draft -or $Cand.prerelease)) { continue }
+    $CandPkg = $null
+    if ($IsInstallerInstall) {
+        $CandPkg = $Cand.assets | Where-Object { $_.name -ceq "Halo3-Setup.exe" } | Select-Object -First 1
     }
+    if (-not $CandPkg) { $CandPkg = $Cand.assets | Where-Object { $_.name -ceq "Halo3-Windows-Portable.zip" } | Select-Object -First 1 }
+    if (-not $CandPkg) { $CandPkg = $Cand.assets | Where-Object { $_.name -ceq "Halo3-Windows.zip" } | Select-Object -First 1 }
+    if (-not $CandPkg) { continue }
+    $CandSha = $Cand.assets | Where-Object { $_.name -ceq "$($CandPkg.name).sha256" } | Select-Object -First 1
+    if (-not $CandSha) { continue }
+    $Release = $Cand
+    $Package = $CandPkg
+    $Checksum = $CandSha
+    break
+}
+if (-not $Release -or -not $Package -or -not $Checksum) { exit 0 }
+
+$LatestVersion = Get-OrderedVersion $Release.tag_name
+if (-not $AllowAnyDirection) {
+    if ($null -eq $LatestVersion -or $LatestVersion -le $LocalVersion) {
+        if ($Force -and $LatestVersion -eq $LocalVersion) {
+            Write-Host "halo3: already up to date ($CurrentVersion)"
+        }
+        exit 0
+    }
+} elseif ((Normalize-Tag $Release.tag_name) -ceq (Normalize-Tag $CurrentVersion)) {
     exit 0
 }
 
-function Get-ReleaseAsset([string]$Name) {
-    $Release.assets | Where-Object { $_.name -ceq $Name } | Select-Object -First 1
-}
-
-# Keep installer and portable installs in their original format.
-$Package = $null
-if (Test-Path -LiteralPath (Join-Path $InstallDir "Uninstall.exe") -PathType Leaf) {
-    $Package = Get-ReleaseAsset "Halo3-Setup.exe"
-}
-if (-not $Package) { $Package = Get-ReleaseAsset "Halo3-Windows-Portable.zip" }
-if (-not $Package) { $Package = Get-ReleaseAsset "Halo3-Windows.zip" }
-if (-not $Package) { exit 0 }
-$Checksum = Get-ReleaseAsset "$($Package.name).sha256"
-if (-not $Checksum) { exit 0 }
 $IsInstaller = $Package.name -ceq "Halo3-Setup.exe"
 
 function Save-ReleaseAsset($Asset, [string]$Destination, [int]$Timeout) {
@@ -129,8 +233,13 @@ try {
         exit 0
     }
 
-    $InstalledVersion = Get-OrderedVersion (Get-Content -LiteralPath $VersionPath -Raw).Trim()
-    if ($null -eq $InstalledVersion -or $LatestVersion -le $InstalledVersion) { exit 0 }
+    $InstalledText = (Get-Content -LiteralPath $VersionPath -Raw).Trim()
+    if (-not $AllowAnyDirection) {
+        $InstalledVersion = Get-OrderedVersion $InstalledText
+        if ($null -eq $InstalledVersion -or $LatestVersion -le $InstalledVersion) { exit 0 }
+    } elseif ((Normalize-Tag $Release.tag_name) -ceq (Normalize-Tag $InstalledText)) {
+        exit 0
+    }
 
     $TempDir = Join-Path $InstallDir (".halo3-update-" + [guid]::NewGuid().ToString("N"))
     [IO.Directory]::CreateDirectory($TempDir) | Out-Null

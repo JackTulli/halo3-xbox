@@ -330,12 +330,45 @@ void c_gui_custom_bitmap_widget::assemble_render_data(s_gui_widget_render_data *
     static_cast<s_gui_bitmap_widget_render_data *>(render_data)->custom_storage_index = m_storage_index;
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" int port_config_hd_text(void);
+static bool gui_custom_bitmap_widget_hd_toggled(const void *widget)
+{
+    struct s_hd_entry { const void *widget; int hd_state; };
+    static s_hd_entry s_entries[16];
+    static int s_next = 0;
+    int cur = port_config_hd_text() != 0 ? 1 : 0;
+    for (int i = 0; i < 16; i++)
+    {
+        if (s_entries[i].widget == widget)
+        {
+            if (s_entries[i].hd_state != cur)
+            {
+                s_entries[i].hd_state = cur;
+                return true;
+            }
+            return false;
+        }
+    }
+    s_entries[s_next].widget = widget;
+    s_entries[s_next].hd_state = cur;
+    s_next = (s_next + 1) & 15;
+    return false;
+}
+#endif
+
 // @address 0x492118 ?update@c_gui_custom_bitmap_widget@@UAAXK@Z
 void c_gui_custom_bitmap_widget::update(unsigned long current_milliseconds)
 {
     c_gui_widget::update(current_milliseconds);
     if (bitmap_index == -1)
     {
+#if !defined(_XBOX) || defined(__clang__)
+        if (m_loaded_map_image[0] != '\0' && m_map_image[0] != '\0' && gui_custom_bitmap_widget_hd_toggled(this))
+        {
+            m_loaded_map_image[0] = '\0';
+        }
+#endif
         if (strncmp(m_map_image, m_loaded_map_image, sizeof(m_map_image)) != 0)
         {
             reset();

@@ -4,7 +4,7 @@
 // Links ONLY against libc, libm, libpthread, libdl (GLIBC <= 2.31).
 // Runtime-dlopens:
 //   - libX11.so.6       (dark Halo 3 setup & progress window with Xdnd drag-and-drop)
-//   - libfreetype.so.6  (renders bundled fonts; crisp bitmap fallback if absent)
+//   - libfreetype.so.6  (renders system or bundled fonts, with a bitmap fallback)
 //   - libdbus-1.so.3    (XDG Desktop Portal FileChooser.OpenFile - works in Flatpak sandbox
 //                        with zero --filesystem=host, and native KDE/GNOME pickers on AppImage;
 //                        falls back to kdialog / zenity)
@@ -34,6 +34,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/types.h>
@@ -50,32 +51,9 @@
 
 #define PATH_CAP 2048
 #define GAMERTAG_MAX 15
-#define PROFILE_LIST_MAX 32
+#define PROFILE_LIST_MAX 64
 
-// Halo 3 dark color palette (0x00RRGGBB)
-#define COL_BG          0x0D1520u
-#define COL_CARD        0x142130u
-#define COL_CARD_BORDER 0x263D57u
-#define COL_ACCENT      0x3898D8u
-#define COL_ACCENT_HI   0x52AEECu
-#define COL_ACCENT_DN   0x2476B0u
-#define COL_BTN         0x1C2D42u
-#define COL_BTN_HI      0x263C58u
-#define COL_BTN_DN      0x142234u
-#define COL_BTN_DIS     0x161F2Bu
-#define COL_AMBER_BTN   0x362412u
-#define COL_AMBER_HI    0x4D3318u
-#define COL_AMBER_DN    0x26190Cu
-#define COL_AMBER_BD    0xD8851Cu
-#define COL_AMBER_BD_HI 0xFFAE3Du
-#define COL_AMBER_TEXT  0xFFE2B0u
-#define COL_TEXT        0xEAF4FFu
-#define COL_TEXT_DIM    0x8EAAC4u
-#define COL_TEXT_HINT   0x6886A2u
-#define COL_TEXT_DIS    0x566A80u
-#define COL_BAR_BG      0x0A111Au
-#define COL_ERR         0xFF7070u
-#define COL_OK          0x5EE39Eu
+#include "launcher_theme.h"
 
 // ---------------------------------------------------------------------------
 // Configuration & shared state
@@ -101,6 +79,7 @@ typedef struct {
     int  rebuild_shaders;
     int  force_setup;
     int  headless;
+    int  portable_mode;
     int  is_flatpak;
     int  jobs;
 } LauncherConfig;
@@ -116,15 +95,15 @@ enum {
     BTN_REBUILD,
     BTN_DATA,
     BTN_ODST,
+    BTN_MENU,
     BTN_CANCEL,
 };
 
 typedef struct {
     int id;
-    int x, y, w, h;
+    UiRect rect;
     int primary;
     int enabled;
-    int visible;
     const char *label;
 } UiButton;
 
@@ -139,6 +118,7 @@ typedef struct {
     int             odst_only_job;
     int             ready_to_play;
     int             dlc_loaded;
+    int             prewarming;
     int             launch_after_ui;
     int             has_error;
     int             error_only_mode;
@@ -151,6 +131,7 @@ typedef struct {
 } UiState;
 
 static UiState g_ui;
+static pthread_cond_t prewarm_notice = PTHREAD_COND_INITIALIZER;
 
 // ---------------------------------------------------------------------------
 // Utility helpers
@@ -428,7 +409,7 @@ static void load_launcher_prefs(void) {
             // Strip only the record terminator. The disc path may end in spaces.
             line[strcspn(line, "\r\n")] = 0;
             if (strncmp(line, "profile=", 8) == 0) {
-                snprintf(saved_profile, sizeof(saved_profile), "%s", line + 8);
+                snprintf(saved_profile, sizeof(saved_profile), "%.*s", GAMERTAG_MAX, line + 8);
                 trim_ws(saved_profile);
             } else if (strncmp(line, "skip_launcher=", 14) == 0) {
                 g_cfg.skip_launcher = (atoi(line + 14) != 0);
@@ -454,7 +435,7 @@ static void load_launcher_prefs(void) {
                 if (strlen(line) >= 18 && line[16] == ' ') {
                     const char *gt = line + 17;
                     if (gamertag_valid(gt)) {
-                        snprintf(catalog_tmp[catalog_n++], GAMERTAG_MAX + 1, "%s", gt);
+                        strcpy(catalog_tmp[catalog_n++], gt);  // gamertag_valid checked the length
                     }
                 }
             }
@@ -478,6 +459,39 @@ static void load_launcher_prefs(void) {
     add_profile_unique(g_cfg.profile_name);
     add_profile_unique("Player 1");
     for (int i = 0; i < catalog_n; ++i) add_profile_unique(catalog_tmp[i]);
+
+    // 4. Also pick up any Live-linked profiles in <data>/live_account.*.json
+    DIR *ld = opendir(g_cfg.data_dir);
+    if (ld) {
+        struct dirent *de;
+        while ((de = readdir(ld)) != NULL && g_cfg.profile_count < PROFILE_LIST_MAX) {
+            size_t nlen = strlen(de->d_name);
+            if (strncmp(de->d_name, "live_account.", 13) != 0 || nlen < 19 ||
+                strcmp(de->d_name + nlen - 5, ".json") != 0)
+                continue;
+            char jp[PATH_CAP];
+            join_path(jp, sizeof(jp), g_cfg.data_dir, de->d_name);
+            FILE *jf = fopen(jp, "rb");
+            if (!jf) continue;
+            char jbuf[512];
+            size_t jr = fread(jbuf, 1, sizeof(jbuf) - 1, jf);
+            fclose(jf);
+            jbuf[jr] = 0;
+            const char *k = strstr(jbuf, "\"gamertag\"");
+            if (!k) continue;
+            const char *c = strchr(k + 10, ':');
+            if (!c) continue;
+            const char *q1 = strchr(c + 1, '"');
+            if (!q1) continue;
+            const char *q2 = strchr(q1 + 1, '"');
+            if (!q2 || q2 <= q1 + 1 || (size_t)(q2 - (q1 + 1)) > GAMERTAG_MAX) continue;
+            char gt[GAMERTAG_MAX + 1];
+            memcpy(gt, q1 + 1, (size_t)(q2 - (q1 + 1)));
+            gt[q2 - (q1 + 1)] = 0;
+            if (gamertag_valid(gt)) add_profile_unique(gt);
+        }
+        closedir(ld);
+    }
 }
 
 static int write_launcher_prefs_stream(FILE *f, const char *disc) {
@@ -594,9 +608,9 @@ static void distro_vulkan_hint(char *out, size_t cap) {
         char line[512];
         while (fgets(line, sizeof(line), f)) {
             if (strncmp(line, "ID=", 3) == 0) {
-                snprintf(id, sizeof(id), "%s", line + 3);
+                snprintf(id, sizeof(id), "%.*s", (int)sizeof(id) - 1, line + 3);
             } else if (strncmp(line, "ID_LIKE=", 8) == 0) {
-                snprintf(id_like, sizeof(id_like), "%s", line + 8);
+                snprintf(id_like, sizeof(id_like), "%.*s", (int)sizeof(id_like) - 1, line + 8);
             }
         }
         fclose(f);
@@ -786,6 +800,7 @@ static void ui_set_status(int pct, int err, const char *stage, const char *detai
     g_ui.has_error = err;
     if (stage) snprintf(g_ui.stage_text, sizeof(g_ui.stage_text), "%s", stage);
     if (detail) snprintf(g_ui.detail_text, sizeof(g_ui.detail_text), "%s", detail);
+    if (g_ui.prewarming) pthread_cond_signal(&prewarm_notice);
     pthread_mutex_unlock(&g_ui.lock);
     if (prepare_only && stage && !err && pct >= 0) {
         printf("progress %.2g %s\n", pct / 100.0, stage);
@@ -797,6 +812,8 @@ static void ui_set_status(int pct, int err, const char *stage, const char *detai
 // ---------------------------------------------------------------------------
 // Subprocess runner with live PROGRESS parsing & setup.log recording
 // ---------------------------------------------------------------------------
+static void prewarm_progress(const char *line);
+
 static int run_tool_with_progress(const char *const argv[], FILE *log_file,
                                   int pct_start, int pct_end, const char *stage_label,
                                   char *last_err, size_t last_err_cap) {
@@ -831,7 +848,10 @@ static int run_tool_with_progress(const char *const argv[], FILE *log_file,
     char line[1024];
     size_t line_len = 0;
     ssize_t nr;
-    while ((nr = read(pfd[0], chunk, sizeof(chunk))) > 0) {
+    for (;;) {
+        nr = read(pfd[0], chunk, sizeof(chunk));
+        if (nr < 0 && errno == EINTR) continue;
+        if (nr <= 0) break;
         if (log_file) {
             fwrite(chunk, 1, (size_t)nr, log_file);
             fflush(log_file);
@@ -845,7 +865,9 @@ static int run_tool_with_progress(const char *const argv[], FILE *log_file,
             if (c == '\r') continue;
             if (c == '\n') {
                 line[line_len] = 0;
-                if (strncmp(line, "PROGRESS ", 9) == 0) {
+                if (!stage_label) {
+                    prewarm_progress(line);
+                } else if (strncmp(line, "PROGRESS ", 9) == 0) {
                     char *endp = NULL;
                     long p = strtol(line + 9, &endp, 10);
                     if (p < 0) p = 0;
@@ -864,7 +886,7 @@ static int run_tool_with_progress(const char *const argv[], FILE *log_file,
                         ui_set_status(mapped, 0, stage_label, "Extracting 79 Halo 3 achievements & icons (1,750 G)...");
                     }
                 } else if (line_len > 0) {
-                    snprintf(last_err, last_err_cap, "%s", line);
+                    snprintf(last_err, last_err_cap, "%.*s", (int)last_err_cap - 1, line);
                 }
                 line_len = 0;
             } else if (line_len < sizeof(line) - 1) {
@@ -1221,7 +1243,8 @@ static void *setup_worker_proc(void *arg) {
         if (setup_cancelled()) goto cancelled;
         if (rc != 0 || shader_pack_abi(output->tmp) != XE_ABI_VERSION) {
             ui_set_status(0, 1, "Shader Compilation Failed",
-                          rc != 0 && last_err[0] ? last_err : "The helper did not produce a valid ABI 5 shader pack. See setup.log for details.");
+                          (prepare_only || g_cfg.headless) && rc != 0 && last_err[0] ? last_err :
+                          "Could not build the Original shader pack. See setup.log for details.");
             goto finish;
         }
         if (g_cfg.shader_abi[0]) {
@@ -1260,7 +1283,7 @@ static void *setup_worker_proc(void *arg) {
     }
     if (disc_changed) strcpy(g_cfg.saved_disc_path, external);
     g_cfg.rebuild_shaders = 0;
-    ui_set_status(prepare_only ? 100 : 0, 0, "Ready to Play",
+    ui_set_status(prepare_only ? 100 : 0, 0, prepare_only ? "Ready to Play" : "Ready to play",
                   did_odst ? "ODST Disc 2 DLC and Vulkan shaders ready." : "Retail disc and Vulkan shaders ready.");
     ok = 1;
     goto finish;
@@ -1333,6 +1356,8 @@ typedef struct {
     FT_Error (*Done_Face)(FT_Face);
     FT_Error (*Set_Pixel_Sizes)(FT_Face, FT_UInt, FT_UInt);
     FT_Error (*Load_Char)(FT_Face, FT_ULong, FT_Int32);
+    FT_Error (*Render_Glyph)(FT_GlyphSlot, FT_Render_Mode);
+    void (*Embolden)(FT_GlyphSlot);
     FT_Library lib;
     FT_Face    face;
     int        ok;
@@ -1350,12 +1375,23 @@ static void ft_init(void) {
     g_ft.Done_Face       = dlsym(g_ft.so, "FT_Done_Face");
     g_ft.Set_Pixel_Sizes = dlsym(g_ft.so, "FT_Set_Pixel_Sizes");
     g_ft.Load_Char       = dlsym(g_ft.so, "FT_Load_Char");
-    if (!g_ft.Init_FreeType || !g_ft.New_Face || !g_ft.Set_Pixel_Sizes || !g_ft.Load_Char) return;
+    g_ft.Render_Glyph    = dlsym(g_ft.so, "FT_Render_Glyph");
+    g_ft.Embolden        = dlsym(g_ft.so, "FT_GlyphSlot_Embolden");
+    if (!g_ft.Init_FreeType || !g_ft.New_Face || !g_ft.Set_Pixel_Sizes || !g_ft.Load_Char || !g_ft.Render_Glyph) return;
     if (g_ft.Init_FreeType(&g_ft.lib) != 0) return;
-    const char *fonts[] = { "fonts/halo3.otf", "fonts/D-DIN.ttf" };
+    const char *fonts[] = {
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "fonts/D-DIN.ttf", "fonts/halo3.otf",
+    };
     for (size_t i = 0; i < sizeof(fonts) / sizeof(fonts[0]); i++) {
-        join_path(font_path, sizeof(font_path), g_cfg.bin_dir, fonts[i]);
-        if (g_ft.New_Face(g_ft.lib, font_path, 0, &g_ft.face) == 0) {
+        const char *path = fonts[i];
+        if (path[0] != '/') {
+            if (!join_path(font_path, sizeof(font_path), g_cfg.bin_dir, path)) continue;
+            path = font_path;
+        }
+        if (g_ft.New_Face(g_ft.lib, path, 0, &g_ft.face) == 0) {
             g_ft.ok = 1;
             break;
         }
@@ -1376,6 +1412,7 @@ typedef struct {
     void *so;
     Display *(*XOpenDisplay)(const char *);
     int      (*XCloseDisplay)(Display *);
+    char    *(*XGetDefault)(Display *, const char *, const char *);
     Window   (*XCreateSimpleWindow)(Display *, Window, int, int, unsigned int, unsigned int, unsigned int, unsigned long, unsigned long);
     int      (*XDestroyWindow)(Display *, Window);
     int      (*XMapWindow)(Display *, Window);
@@ -1413,6 +1450,7 @@ static int x11_load(void) {
 #define LOAD_X(sym) do { g_x11.sym = dlsym(g_x11.so, #sym); if (!g_x11.sym) return 0; } while (0)
     LOAD_X(XOpenDisplay);
     LOAD_X(XCloseDisplay);
+    LOAD_X(XGetDefault);
     LOAD_X(XCreateSimpleWindow);
     LOAD_X(XDestroyWindow);
     LOAD_X(XMapWindow);
@@ -1459,97 +1497,7 @@ static int x11_shift_held(void) {
 // ---------------------------------------------------------------------------
 // Software 32-bit framebuffer renderer (anti-aliased Halo 3 UI)
 // ---------------------------------------------------------------------------
-typedef struct {
-    int       w, h;
-    uint32_t *px;
-} Surface;
-
-static inline uint32_t blend_pixel(uint32_t dst, uint32_t src, uint8_t a) {
-    if (a == 0) return dst;
-    if (a == 255) return src;
-    uint32_t ia = 255u - a;
-    uint32_t r = (((src >> 16) & 255u) * a + ((dst >> 16) & 255u) * ia + 127u) / 255u;
-    uint32_t g = (((src >> 8)  & 255u) * a + ((dst >> 8)  & 255u) * ia + 127u) / 255u;
-    uint32_t b = (( src        & 255u) * a + ( dst        & 255u) * ia + 127u) / 255u;
-    return (r << 16) | (g << 8) | b;
-}
-
-static void surf_fill(Surface *s, int x, int y, int w, int h, uint32_t col) {
-    int x0 = x < 0 ? 0 : x;
-    int y0 = y < 0 ? 0 : y;
-    int x1 = x + w > s->w ? s->w : x + w;
-    int y1 = y + h > s->h ? s->h : y + h;
-    for (int j = y0; j < y1; ++j) {
-        uint32_t *row = s->px + j * s->w;
-        for (int i = x0; i < x1; ++i) row[i] = col;
-    }
-}
-
-static void surf_round_rect(Surface *s, int x, int y, int w, int h, int rad, uint32_t fill, uint32_t border) {
-    if (w <= 0 || h <= 0) return;
-    if (rad * 2 > w) rad = w / 2;
-    if (rad * 2 > h) rad = h / 2;
-    int x0 = x < 0 ? 0 : x;
-    int y0 = y < 0 ? 0 : y;
-    int x1 = x + w > s->w ? s->w : x + w;
-    int y1 = y + h > s->h ? s->h : y + h;
-    float cx0 = (float)(x + rad);
-    float cy0 = (float)(y + rad);
-    float cx1 = (float)(x + w - 1 - rad);
-    float cy1 = (float)(y + h - 1 - rad);
-    float r = (float)rad;
-
-    for (int py = y0; py < y1; ++py) {
-        uint32_t *row = s->px + py * s->w;
-        float fy = (float)py;
-        float dy = 0.0f;
-        if (fy < cy0) dy = cy0 - fy;
-        else if (fy > cy1) dy = fy - cy1;
-        for (int px = x0; px < x1; ++px) {
-            float fx = (float)px;
-            float dx = 0.0f;
-            if (fx < cx0) dx = cx0 - fx;
-            else if (fx > cx1) dx = fx - cx1;
-            float dist;
-            if (dx > 0.0f && dy > 0.0f) {
-                dist = sqrtf(dx * dx + dy * dy) - r;
-            } else {
-                float ex = (fx < cx0) ? (cx0 - fx - r) : (fx > cx1 ? (fx - cx1 - r) : -r);
-                float ey = (fy < cy0) ? (cy0 - fy - r) : (fy > cy1 ? (fy - cy1 - r) : -r);
-                dist = ex > ey ? ex : ey;
-            }
-            if (dist > 0.7f) continue;
-            uint32_t c = (dist > -1.2f) ? border : fill;
-            if (dist > -0.5f) {
-                float alpha = 1.0f - (dist + 0.5f) / 1.2f;
-                if (alpha < 0.0f) alpha = 0.0f;
-                if (alpha > 1.0f) alpha = 1.0f;
-                row[px] = blend_pixel(row[px], c, (uint8_t)(alpha * 255.0f));
-            } else {
-                row[px] = c;
-            }
-        }
-    }
-}
-
 #include "halo3_icon_48.h"
-
-static void surf_draw_halo_badge(Surface *s, int x, int y) {
-    for (int iy = 0; iy < HALO3_ICON_H; ++iy) {
-        int py = y + iy;
-        if (py < 0 || py >= s->h) continue;
-        uint32_t *row = s->px + py * s->w;
-        const uint32_t *src = HALO3_ICON_48 + iy * HALO3_ICON_W;
-        for (int ix = 0; ix < HALO3_ICON_W; ++ix) {
-            int px = x + ix;
-            if (px < 0 || px >= s->w) continue;
-            uint32_t argb = src[ix];
-            uint8_t a = (uint8_t)(argb >> 24);
-            if (a == 0) continue;
-            row[px] = (a == 255) ? (argb & 0xFFFFFFu) : blend_pixel(row[px], argb & 0xFFFFFFu, a);
-        }
-    }
-}
 
 static uint32_t utf8_next(const char **p) {
     const unsigned char *s = (const unsigned char *)*p;
@@ -1572,7 +1520,8 @@ static uint32_t utf8_next(const char **p) {
     return '?';
 }
 
-static int text_width_px(const char *txt, int px_size) {
+static int text_width_px(Surface *s, const char *txt, int size) {
+    int px_size = (int)lroundf(size * s->scale);
     if (g_ft.ok) {
         g_ft.Set_Pixel_Sizes(g_ft.face, 0, (FT_UInt)px_size);
         int w = 0;
@@ -1580,19 +1529,25 @@ static int text_width_px(const char *txt, int px_size) {
         while (*p) {
             uint32_t cp = utf8_next(&p);
             if (g_ft.Load_Char(g_ft.face, cp, FT_LOAD_DEFAULT) == 0) {
+                if (size >= 16 && g_ft.Embolden) g_ft.Embolden(g_ft.face->glyph);
                 w += (int)(g_ft.face->glyph->advance.x >> 6);
             }
         }
-        return w;
+        return (int)ceilf(w / s->scale);
     }
-    int sc = px_size >= 22 ? 3 : (px_size >= 14 ? 2 : 1);
+    int sc = px_size / 9 > 0 ? px_size / 9 : 1;
     int n = 0;
     const char *p = txt;
     while (*p) { utf8_next(&p); n++; }
-    return n * 6 * sc;
+    return (int)ceilf(n * 6 * sc / s->scale);
 }
 
 static void surf_draw_text(Surface *s, int x, int y_top, int px_size, uint32_t col, const char *txt, int max_w) {
+    int bold = px_size >= 16;
+    px_size = (int)lroundf(px_size * s->scale);
+    x = (int)lroundf(x * s->scale);
+    y_top = (int)lroundf(y_top * s->scale);
+    max_w = (int)lroundf(max_w * s->scale);
     if (g_ft.ok) {
         g_ft.Set_Pixel_Sizes(g_ft.face, 0, (FT_UInt)px_size);
         int pen_x = x;
@@ -1600,8 +1555,10 @@ static void surf_draw_text(Surface *s, int x, int y_top, int px_size, uint32_t c
         const char *p = txt;
         while (*p) {
             uint32_t cp = utf8_next(&p);
-            if (g_ft.Load_Char(g_ft.face, cp, FT_LOAD_RENDER) != 0) continue;
+            if (g_ft.Load_Char(g_ft.face, cp, FT_LOAD_DEFAULT) != 0) continue;
             FT_GlyphSlot g = g_ft.face->glyph;
+            if (bold && g_ft.Embolden) g_ft.Embolden(g);
+            if (g_ft.Render_Glyph(g, FT_RENDER_MODE_NORMAL) != 0) continue;
             int adv = (int)(g->advance.x >> 6);
             if (max_w > 0 && (pen_x - x) + adv > max_w) break;
             int gx = pen_x + g->bitmap_left;
@@ -1621,7 +1578,7 @@ static void surf_draw_text(Surface *s, int x, int y_top, int px_size, uint32_t c
         }
         return;
     }
-    int sc = px_size >= 22 ? 3 : (px_size >= 14 ? 2 : 1);
+    int sc = px_size / 9 > 0 ? px_size / 9 : 1;
     int pen_x = x;
     const char *p = txt;
     while (*p) {
@@ -1634,7 +1591,10 @@ static void surf_draw_text(Surface *s, int x, int y_top, int px_size, uint32_t c
         for (int cx = 0; cx < 5; ++cx) {
             for (int cy = 0; cy < 7; ++cy) {
                 if ((gl[cx] >> cy) & 1) {
-                    surf_fill(s, pen_x + cx * sc, y_top + cy * sc + 2, sc, sc, col);
+                    int left = pen_x + cx * sc, top = y_top + cy * sc;
+                    for (int j = top; j < top + sc && j < s->h; ++j)
+                        for (int i = left; i < left + sc && i < s->w; ++i)
+                            if (i >= 0 && j >= 0) s->px[j * s->w + i] = col;
                 }
             }
         }
@@ -1663,7 +1623,7 @@ static void surf_draw_wrapped(Surface *s, int x, int y, int max_w, int max_lines
                 line[len] = cur[len];
                 line[len + 1] = 0;
                 if (cur[len] == ' ') last_space = cur + len;
-                if (text_width_px(line, px_size) > max_w && len > 0) {
+                if (text_width_px(s, line, px_size) > max_w && len > 0) {
                     if (last_space && last_space > cur) {
                         len = (size_t)(last_space - cur);
                     }
@@ -2041,12 +2001,291 @@ static void open_folder_in_desktop(const char *path) {
 // ---------------------------------------------------------------------------
 // X11 Setup & Progress GUI
 // ---------------------------------------------------------------------------
+static int managed_install(void) {
+    const char *recomp = getenv("RECOMPLAUNCHER");
+    const char *data = getenv("RECOMPLAUNCHER_DATA");
+    return g_cfg.is_flatpak || (recomp && strcmp(recomp, "1") == 0) || (data && *data);
+}
+
+static void exec_menu_installer(const char *action) {
+    char script[PATH_CAP];
+    if (!join_path(script, sizeof(script), g_cfg.share_dir, "install-linux.sh")) {
+        fprintf(stderr, "halo3: installation helper path is too long.\n");
+        return;
+    }
+    if (strcmp(action, "--install") == 0)
+        execl(script, script, "--from-file", getenv("APPIMAGE"), (char *)NULL);
+    else
+        execl(script, script, action, (char *)NULL);
+    perror(script);
+}
+
+static pid_t start_menu_installer(const char *action, int error_fd) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (error_fd >= 0 && dup2(error_fd, STDERR_FILENO) < 0) _exit(1);
+        exec_menu_installer(action);
+        _exit(1);
+    }
+    return pid;
+}
+
+static int menu_installed(void) {
+    int status;
+    pid_t pid = start_menu_installer("--status", -1);
+    if (pid < 0) return 0;
+    while (waitpid(pid, &status, 0) < 0)
+        if (errno != EINTR) return 0;
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+#define VERSION_LIST_MAX 20
+
+static int g_orig_argc;
+static char **g_orig_argv;
+
+typedef struct {
+    char tags[VERSION_LIST_MAX][64];
+    int  count;
+    int  loading;
+    int  done;
+    int  dirty;
+    char pinned[64];
+    char switch_target[64];
+    int  switch_relaunch;
+} VersionState;
+
+static VersionState g_ver;
+
+static const char *version_norm(const char *s) {
+    if (!s) return "";
+    if (s[0] == 'v' || s[0] == 'V') return s + 1;
+    return s;
+}
+
+static int version_eq(const char *a, const char *b) {
+    return strcmp(version_norm(a), version_norm(b)) == 0;
+}
+
+static int find_apprun_path(char *out, size_t cap) {
+    const char *appdir = getenv("APPDIR");
+    if (appdir && appdir[0]) {
+        join_path(out, cap, appdir, "AppRun");
+        if (access(out, X_OK) == 0) return 1;
+    }
+    char probe[PATH_CAP];
+    join_path(probe, sizeof(probe), g_cfg.bin_dir, "../../AppRun");
+    if (access(probe, X_OK) == 0) {
+        snprintf(out, cap, "%s", probe);
+        return 1;
+    }
+    return 0;
+}
+
+static int can_self_switch_version(void) {
+    if (g_cfg.is_flatpak || managed_install()) return 0;
+    const char *appimage = getenv("APPIMAGE");
+    if (!appimage || !appimage[0]) return 0;
+    struct stat st;
+    if (lstat(appimage, &st) != 0 || !S_ISREG(st.st_mode)) return 0;
+    if (access(appimage, W_OK) != 0) return 0;
+    char dir[PATH_CAP];
+    snprintf(dir, sizeof(dir), "%s", appimage);
+    char *slash = strrchr(dir, '/');
+    if (slash) *slash = 0;
+    else snprintf(dir, sizeof(dir), ".");
+    if (access(dir, W_OK | X_OK) != 0) return 0;
+    char apprun[PATH_CAP];
+    return find_apprun_path(apprun, sizeof(apprun));
+}
+
+static void load_pinned_version(void) {
+    g_ver.pinned[0] = 0;
+    char path[PATH_CAP];
+    join_path(path, sizeof(path), g_cfg.data_dir, "pinned_version.txt");
+    char buf[64] = {0};
+    read_small_text_file(path, buf, sizeof(buf));
+    trim_ws(buf);
+    if (buf[0] && strcasecmp(buf, "latest") != 0 && strcasecmp(buf, "auto") != 0) {
+        snprintf(g_ver.pinned, sizeof(g_ver.pinned), "%s", buf);
+    }
+}
+
+static void save_pinned_version(const char *tag) {
+    char path[PATH_CAP];
+    join_path(path, sizeof(path), g_cfg.data_dir, "pinned_version.txt");
+    if (!tag || !tag[0] || strcasecmp(tag, "latest") == 0 || strcasecmp(tag, "auto") == 0) {
+        g_ver.pinned[0] = 0;
+        unlink(path);
+        return;
+    }
+    ensure_dir_recursive(g_cfg.data_dir);
+    FILE *fp = fopen(path, "w");
+    if (fp) {
+        fprintf(fp, "%s\n", tag);
+        fclose(fp);
+    }
+    snprintf(g_ver.pinned, sizeof(g_ver.pinned), "%s", tag);
+}
+
+static void format_version_pill(char *out, size_t cap, int can_switch) {
+    char base[128];
+    version_tag(base, sizeof(base), g_cfg.local_version);
+    if (can_switch) {
+        if (g_ver.pinned[0])
+            snprintf(out, cap, "%s (Pinned)", base);
+        else
+            snprintf(out, cap, "%s", base);
+    } else {
+        snprintf(out, cap, "%s", base);
+    }
+}
+
+static void *version_list_worker(void *arg) {
+    (void)arg;
+    char apprun[PATH_CAP];
+    if (!find_apprun_path(apprun, sizeof(apprun))) {
+        pthread_mutex_lock(&g_ui.lock);
+        g_ver.loading = 0;
+        g_ver.done = 1;
+        g_ver.dirty = 1;
+        pthread_mutex_unlock(&g_ui.lock);
+        return NULL;
+    }
+    int pipefd[2];
+    if (pipe(pipefd) != 0) {
+        pthread_mutex_lock(&g_ui.lock);
+        g_ver.loading = 0;
+        g_ver.done = 1;
+        g_ver.dirty = 1;
+        pthread_mutex_unlock(&g_ui.lock);
+        return NULL;
+    }
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(pipefd[0]);
+        dup2(pipefd[1], STDOUT_FILENO);
+        close(pipefd[1]);
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) { dup2(devnull, STDERR_FILENO); close(devnull); }
+        char *const argv[] = { apprun, "--list-versions", NULL };
+        execv(apprun, argv);
+        _exit(127);
+    }
+    close(pipefd[1]);
+    char tags[VERSION_LIST_MAX][64];
+    int count = 0;
+    if (pid > 0) {
+        FILE *fp = fdopen(pipefd[0], "r");
+        if (fp) {
+            char line[128];
+            while (count < VERSION_LIST_MAX && fgets(line, sizeof(line), fp)) {
+                trim_ws(line);
+                if (line[0]) {
+                    snprintf(tags[count], sizeof(tags[count]), "%.63s", line);
+                    count++;
+                }
+            }
+            fclose(fp);
+        } else {
+            close(pipefd[0]);
+        }
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    } else {
+        close(pipefd[0]);
+    }
+    pthread_mutex_lock(&g_ui.lock);
+    g_ver.count = count;
+    for (int i = 0; i < count; ++i)
+        snprintf(g_ver.tags[i], sizeof(g_ver.tags[i]), "%s", tags[i]);
+    g_ver.loading = 0;
+    g_ver.done = 1;
+    g_ver.dirty = 1;
+    pthread_mutex_unlock(&g_ui.lock);
+    return NULL;
+}
+
+static void *version_switch_worker(void *arg) {
+    (void)arg;
+    char target[64];
+    pthread_mutex_lock(&g_ui.lock);
+    snprintf(target, sizeof(target), "%s", g_ver.switch_target);
+    g_ver.switch_relaunch = 0;
+    pthread_mutex_unlock(&g_ui.lock);
+
+    char label[128];
+    snprintf(label, sizeof(label), "Switching to %s...", target[0] ? target : "latest");
+    ui_set_status(35, 0, label, "Downloading release and verifying SHA-256 checksum...");
+
+    char apprun[PATH_CAP];
+    int rc = 1;
+    if (find_apprun_path(apprun, sizeof(apprun))) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            setenv("HALO3_DATA_DIR", g_cfg.data_dir, 1);
+            char *const argv[] = { apprun, "--switch-version", target[0] ? target : "latest", NULL };
+            execv(apprun, argv);
+            _exit(127);
+        }
+        if (pid > 0) {
+            g_ui.active_child = pid;
+            int status = 0;
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+            g_ui.active_child = 0;
+            if (WIFEXITED(status)) rc = WEXITSTATUS(status);
+        }
+    }
+
+    pthread_mutex_lock(&g_ui.lock);
+    if (rc == 10) {
+        g_ver.switch_relaunch = 1;
+        g_ui.done_ok = 1;
+    } else if (rc == 0) {
+        // Already on that exact version/checksum
+        g_ui.done_ok = 1;
+    } else {
+        g_ui.done_ok = 0;
+    }
+    g_ui.done_flag = 1;
+    pthread_mutex_unlock(&g_ui.lock);
+
+    if (rc == 10) {
+        ui_set_status(100, 0, "Version updated", "Relaunching Halo 3...");
+    } else if (rc == 0) {
+        ui_set_status(0, 0, "Ready to play", "Already running the selected version.");
+    } else {
+        ui_set_status(0, 1, "Version switch failed", "Could not download or verify the selected release. Check your internet connection.");
+    }
+    return NULL;
+}
+
+static void start_version_switch(const char *target) {
+    if (g_ui.busy) return;
+    g_ui.busy = 1;
+    g_ui.has_error = 0;
+    g_ui.cancel_requested = 0;
+    g_ui.done_flag = 0;
+    pthread_mutex_lock(&g_ui.lock);
+    snprintf(g_ver.switch_target, sizeof(g_ver.switch_target), "%s", target ? target : "latest");
+    g_ver.switch_relaunch = 0;
+    pthread_mutex_unlock(&g_ui.lock);
+    if (pthread_create(&g_ui.worker, NULL, version_switch_worker, NULL) == 0) {
+        g_ui.worker_started = 1;
+    } else {
+        g_ui.busy = 0;
+    }
+}
+
 typedef struct {
     Display  *dpy;
     Window    win;
     GC        gc;
     XImage   *img;
+    unsigned long channels[3][256]; // non-RGB888 X11 visuals
     Surface   surf;
+    uint32_t *backdrop;
+    char      version[180], data_label[PATH_CAP + 4];
     Atom      wm_delete;
     Atom      xdnd_aware, xdnd_enter, xdnd_position, xdnd_status, xdnd_drop, xdnd_selection, xdnd_finished, atom_uri_list, atom_action_copy;
     Window    xdnd_src;
@@ -2057,239 +2296,315 @@ typedef struct {
     int       input_focused;
     int       dropdown_open;
     int       dropdown_hover;
+    int       dropdown_scroll;
     int       chk_hover;
     int       drop_btn_hover;
+    int       can_switch_version;
+    int       ver_btn_hover;
+    int       ver_dropdown_open;
+    int       ver_dropdown_hover;
+    int       ver_dropdown_scroll;
+    UiRect    ver_pill;
+    int       show_menu_action;
+    int       menu_installed;
+    pid_t     menu_pid;
+    int       menu_error_fd;
     char      profile_err[96];
 } XGui;
-
-// Interactive widget rectangles inside the main card (card_x=28, card_y=90, card_w=604, card_h=218)
-static const int UI_CARD_X = 28, UI_CARD_Y = 90, UI_CARD_W = 604, UI_CARD_H = 218;
-static const int UI_INP_X  = 128, UI_INP_Y = 172, UI_INP_W = 244, UI_INP_H = 34;
-static const int UI_DRP_X  = 376, UI_DRP_Y = 172, UI_DRP_W = 34,  UI_DRP_H = 34;
-static const int UI_CHK_X  = 48,  UI_CHK_Y = 254, UI_CHK_W = 360, UI_CHK_H = 24;
 
 static int pt_in(int mx, int my, int x, int y, int w, int h) {
     return mx >= x && mx < x + w && my >= y && my < y + h;
 }
 
-static void surf_draw_chevron_down(Surface *s, int cx, int cy, uint32_t col) {
-    for (int row = 0; row < 5; ++row) {
-        int span = 4 - row;
-        for (int dx = -span; dx <= span; ++dx) {
-            int px = cx + dx, py = cy - 2 + row;
-            if (px >= 0 && px < s->w && py >= 0 && py < s->h) {
-                s->px[py * s->w + px] = col;
-            }
-        }
-    }
-}
-
-static void surf_draw_checkmark(Surface *s, int x, int y, uint32_t col) {
-    // Crisp 2px-thick checkmark inside an 18x18 box
-    static const int pts[][2] = {
-        {4,9},{5,10},{6,11},{7,12},{8,11},{9,10},{10,9},{11,8},{12,7},{13,6},{14,5}
-    };
-    for (size_t i = 0; i < sizeof(pts) / sizeof(pts[0]); ++i) {
-        for (int dy = 0; dy <= 1; ++dy) {
-            int px = x + pts[i][0], py = y + pts[i][1] + dy;
-            if (px >= 0 && px < s->w && py >= 0 && py < s->h) s->px[py * s->w + px] = col;
-        }
-    }
+static void add_button(XGui *g, int id, UiRect rect, const char *label, int primary, int enabled) {
+    g->btns[g->nbtns++] = (UiButton){id, rect, primary, enabled, label};
 }
 
 static void xgui_layout_buttons(XGui *g) {
-    int pad = 28;
-    int bw = 142, bh = 36, gap = 12;
-    int y1 = 324, y2 = 370;
-    int c0 = pad;
-    int c1 = pad + (bw + gap);
-    int c2 = pad + (bw + gap) * 2;
-    int c3 = pad + (bw + gap) * 3;
+    int idle = !g_ui.busy;
     g->nbtns = 0;
-
+    UiRect close = ui_close;
+    if (g_ui.error_only_mode) close.y = 322;
+    add_button(g, BTN_CANCEL, close, idle ? "Close" : "Cancel", 0, 1);
     if (g_ui.error_only_mode) {
-        g->btns[g->nbtns++] = (UiButton){ BTN_DATA,   c0, y2, bw, bh, 0, 1, 1, "Open Data Folder" };
-        g->btns[g->nbtns++] = (UiButton){ BTN_CANCEL, c3, y2, bw, bh, 1, 1, 1, "Close" };
+        add_button(g, BTN_DATA, (UiRect){44, 246, 250, 40}, "Open data folder", 0, 1);
         return;
     }
-
-    int idle = !g_ui.busy;
-    if (g_ui.ready_to_play && idle) {
-        g->btns[g->nbtns++] = (UiButton){ BTN_PLAY,    c0, y1, bw, bh, 1, 1, 1, "Play Halo 3" };
-        g->btns[g->nbtns++] = (UiButton){ BTN_ISO,     c1, y1, bw, bh, 0, 1, 1, "Change .ISO..." };
-        g->btns[g->nbtns++] = (UiButton){ BTN_FOLDER,  c2, y1, bw, bh, 0, 1, 1, "Disc Folder..." };
-    } else {
-        g->btns[g->nbtns++] = (UiButton){ BTN_ISO,     c0, y1, bw, bh, 1, idle, 1, "Select .ISO..." };
-        g->btns[g->nbtns++] = (UiButton){ BTN_FOLDER,  c1, y1, bw, bh, 0, idle, 1, "Disc Folder..." };
+    if (g->show_menu_action)
+        add_button(g, BTN_MENU, ui_menu, g->menu_installed ? "Remove from Applications Menu"
+                                                          : "Install to Applications Menu", 0, idle && !g->menu_pid);
+    if (idle) {
+        if (g_ui.ready_to_play) {
+            add_button(g, BTN_PLAY, ui_primary, "Play Halo 3", 1, 1);
+            add_button(g, BTN_ISO, ui_change_iso, "Change disc ISO", 0, 1);
+            add_button(g, BTN_FOLDER, ui_change_folder, "Choose folder", 0, 1);
+        } else {
+            add_button(g, BTN_ISO, ui_primary, "Select Halo 3 ISO", 1, 1);
+            add_button(g, BTN_FOLDER, ui_folder, "Choose extracted folder", 0, 1);
+        }
     }
-    if (idle && !g_cfg.custom_shader_pack && !g_cfg.iso_path[0] && is_valid_disc_dir(g_cfg.disc_path))
-        g->btns[g->nbtns++] = (UiButton){ BTN_REBUILD, c3, y1, bw, bh, 0, 1, 1, "Rebuild Shaders" };
-    g->btns[g->nbtns++] = (UiButton){ BTN_DATA,   c0, y2, bw, bh, 0, 1,    1, "Open Data Folder" };
-    g->btns[g->nbtns++] = (UiButton){ BTN_ODST,   c1, y2, bw, bh, 0, idle, 1, "Add ODST Disc 2 DLC" };
-    g->btns[g->nbtns++] = (UiButton){ BTN_CANCEL, c3, y2, bw, bh, 0, 1,    1, idle ? "Close" : "Cancel" };
+    int rebuild = idle && !g_cfg.custom_shader_pack && !g_cfg.iso_path[0] && is_valid_disc_dir(g_cfg.disc_path);
+    if (rebuild) add_button(g, BTN_REBUILD, ui_rebuild, "Rebuild shaders", 0, 1);
+    add_button(g, BTN_ODST, rebuild ? ui_odst_narrow : ui_odst, "Add ODST Disc 2 (MP) ISO", 0, idle);
+    add_button(g, BTN_DATA, ui_data, "Open data folder", 0, 1);
+}
+
+static void draw_centered(Surface *s, UiRect r, const char *text, int size, uint32_t color) {
+    int x = r.x + (r.w - text_width_px(s, text, size)) / 2;
+    surf_draw_text(s, x, r.y + (r.h - size) / 2 + 1, size, color, text, r.w);
+}
+
+// A round-ended stroke at device resolution for the two small control glyphs.
+static void draw_stroke(Surface *s, int x1, int y1, int x2, int y2, uint32_t color) {
+    float dx = x2 - x1, dy = y2 - y1;
+    int left = (int)((fminf(x1, x2) - 2) * s->scale);
+    int top = (int)((fminf(y1, y2) - 2) * s->scale);
+    int right = (int)ceilf((fmaxf(x1, x2) + 2) * s->scale);
+    int bottom = (int)ceilf((fmaxf(y1, y2) + 2) * s->scale);
+    for (int y = top; y < bottom; ++y) {
+        for (int x = left; x < right; ++x) {
+            float u = (x + .5f) / s->scale - x1, v = (y + .5f) / s->scale - y1;
+            float t = unit((u * dx + v * dy) / (dx * dx + dy * dy));
+            float dist = hypotf(u - t * dx, v - t * dy);
+            uint32_t *p = &s->px[y * s->w + x];
+            *p = mix_color(*p, color, .5f + (1 - dist) * s->scale);
+        }
+    }
+}
+
+// The normal 24-bit TrueColor visual shares our framebuffer. Convert only when
+// the X server uses a different scanline layout, byte order or channel depth.
+static int attach_ximage(XGui *g) {
+    XImage *img = g->img;
+    if (!img) return 0;
+    if (img->bits_per_pixel == 32 && img->bytes_per_line == 4 * g->surf.w &&
+        img->byte_order == (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ ? LSBFirst : MSBFirst) &&
+        img->red_mask == 0xff0000 && img->green_mask == 0xff00 && img->blue_mask == 0xff) {
+        img->data = (char *)g->surf.px;
+        return 1;
+    }
+    unsigned long masks[] = {img->red_mask, img->green_mask, img->blue_mask};
+    for (int c = 0; c < 3; ++c) {
+        if (!masks[c]) return 0;
+        int shift = __builtin_ctzl(masks[c]);
+        for (unsigned long i = 0; i < 256; ++i)
+            g->channels[c][i] = ((i * (masks[c] >> shift) + 127) / 255) << shift;
+    }
+    img->data = calloc((size_t)img->bytes_per_line, img->height);
+    return img->data != NULL;
 }
 
 static void xgui_render(XGui *g) {
     Surface *s = &g->surf;
+    pthread_mutex_lock(&g_ui.lock);
+    int probing = g_ui.prewarming && !g_ui.stage_text[0];
+    pthread_mutex_unlock(&g_ui.lock);
+    if (probing) return;
     xgui_layout_buttons(g);
-
-    surf_fill(s, 0, 0, s->w, s->h, COL_BG);
-    surf_fill(s, 0, 0, s->w, 4, COL_ACCENT);
-
-    int pad = 28;
-    // 48x48 icon at y=23..71 (center y=47); title+subtitle block visually centered on y=47
-    surf_draw_halo_badge(s, pad, 23);
-    surf_draw_text(s, pad + 64, 28, 26, COL_TEXT, "HALO 3", 0);
-
-    char sub[256];
-    snprintf(sub, sizeof(sub), "Native 64-bit PC Port - %s%s",
-             g_cfg.local_version[0] ? g_cfg.local_version : "Linux",
-             g_cfg.is_flatpak ? "  (Flatpak)" : "");
-    surf_draw_text(s, pad + 64, 55, 13, COL_TEXT_DIM, sub, s->w - pad * 2 - 64);
-
-    // Main card
-    surf_round_rect(s, UI_CARD_X, UI_CARD_Y, UI_CARD_W, UI_CARD_H, 10, COL_CARD, COL_CARD_BORDER);
+    memcpy(s->px, g->backdrop, (size_t)s->w * s->h * sizeof(*s->px));
+    draw_centered(s, (UiRect){25, 22, 48, 48}, "H3", 18, COL_TEXT);
+    int tx = 88;
+    for (const char *c = "HALO 3"; *c; ++c) {
+        char glyph[] = {*c, 0};
+        surf_draw_text(s, tx, 32, 28, COL_TEXT, glyph, 0);
+        tx += text_width_px(s, glyph, 28) + 3;
+    }
+    format_version_pill(g->version, sizeof(g->version), g->can_switch_version);
+    int vw = text_width_px(s, g->version, 13);
+    if (vw > 460) vw = 460;
+    if (g->can_switch_version && !g_ui.error_only_mode) {
+        int pw = vw + 32;
+        int px = 776 - pw;
+        int py = 32;
+        int ph = 28;
+        g->ver_pill = (UiRect){px, py, pw, ph};
+        uint32_t bg = g->ver_dropdown_open ? COL_BTN_HI : (g->ver_btn_hover ? COL_BTN_HI : COL_BAR_BG);
+        uint32_t edge = (g->ver_dropdown_open || g->ver_btn_hover) ? COL_ACCENT : COL_LINE;
+        surf_round_rect(s, px, py, pw, ph, 6, bg, edge);
+        surf_draw_text(s, px + 10, py + 7, 13, (g->ver_btn_hover || g->ver_dropdown_open) ? COL_TEXT : COL_TEXT_DIM, g->version, vw);
+        int ax = px + pw - 13, ay = py + ph / 2;
+        uint32_t ac = (g->ver_btn_hover || g->ver_dropdown_open) ? COL_TEXT : COL_TEXT_DIM;
+        draw_stroke(s, ax - 4, ay - 2, ax, ay + 2, ac);
+        draw_stroke(s, ax, ay + 2, ax + 4, ay - 2, ac);
+    } else {
+        g->ver_pill = (UiRect){0, 0, 0, 0};
+        surf_draw_text(s, 776 - vw, 40, 13, COL_TEXT_DIM, g->version, vw);
+    }
 
     char stage[256], detail[1024];
-    int pct, err, busy;
+    int pct, err;
     pthread_mutex_lock(&g_ui.lock);
     snprintf(stage, sizeof(stage), "%s", g_ui.stage_text);
     snprintf(detail, sizeof(detail), "%s", g_ui.detail_text);
     pct = g_ui.progress_pct;
     err = g_ui.has_error;
-    busy = g_ui.busy;
     pthread_mutex_unlock(&g_ui.lock);
-
-    int cx = UI_CARD_X + 20, cw = UI_CARD_W - 40;
-    uint32_t stage_col = err ? COL_ERR : (pct == 100 && !busy ? COL_OK : COL_TEXT);
-    int stage_max_w = (g_ui.dlc_loaded && !g_ui.error_only_mode) ? (cw - 96) : cw;
-    surf_draw_text(s, cx, UI_CARD_Y + 18, 16, stage_col, stage, stage_max_w);
-    if (g_ui.dlc_loaded && !g_ui.error_only_mode) {
-        const char *badge = "DLC Loaded";
-        int bw = text_width_px(badge, 11) + 20;
-        if (bw < 80) bw = 80;
-        int bh = 22;
-        int bx = cx + cw - bw;
-        int by = UI_CARD_Y + 15;
-        surf_round_rect(s, bx, by, bw, bh, 11, 0x132E22u, 0x3CC978u);
-        int btw = text_width_px(badge, 11);
-        surf_draw_text(s, bx + (bw - btw) / 2, by + 7, 11, 0x7CE8A8u, badge, bw - 8);
+    if (pct > 100) pct = 100;
+    int busy = g_ui.busy;
+    int width = g_ui.error_only_mode ? 712 : 382;
+    int heading = text_width_px(s, stage, 25) > width ? 19 : 25;
+    surf_draw_text(s, 44, 109, heading, err ? COL_ERR : COL_TEXT, stage, width);
+    int lines = g_ui.error_only_mode ? 5 : busy ? 4 : err ? 3 : 2;
+    surf_draw_wrapped(s, 44, 144, width, lines, err ? 13 : 15, COL_TEXT_DIM, detail);
+    if (busy) {
+        surf_round_rect(s, 44, 242, 382, 8, 4, COL_BAR_BG, COL_LINE);
+        if (pct > 0)
+            paint_shape(s, (UiRect){44, 242, 382 * pct / 100, 8}, 4, 0x609bbc, COL_ACCENT, COL_ACCENT, 0);
+        char progress[16];
+        snprintf(progress, sizeof(progress), "%d%%", pct);
+        surf_draw_text(s, 426 - text_width_px(s, progress, 14), 262, 14, COL_ACCENT, progress, 0);
     }
-    surf_draw_wrapped(s, cx, UI_CARD_Y + 46, cw, 2, 13, err ? COL_ERR : COL_TEXT_DIM, detail);
-
     if (!g_ui.error_only_mode) {
-        if (busy || pct > 0) {
-            int bx = cx, by = UI_CARD_Y + 116, bw = cw, bh = 22;
-            surf_round_rect(s, bx, by, bw, bh, 6, COL_BAR_BG, COL_CARD_BORDER);
-            if (pct > 0) {
-                int fw = ((bw - 2) * pct) / 100;
-                if (fw < 10) fw = 10;
-                if (fw > bw - 2) fw = bw - 2;
-                uint32_t fc = (pct >= 100) ? COL_OK : COL_ACCENT;
-                surf_round_rect(s, bx + 1, by + 1, fw, bh - 2, 5, fc, fc);
-            }
-            char pbuf[32];
-            snprintf(pbuf, sizeof(pbuf), "%d%%", pct);
-            int pw = text_width_px(pbuf, 12);
-            surf_draw_text(s, bx + bw - pw, by + 28, 12, COL_TEXT_DIM, pbuf, 0);
-        } else {
-            // Gamertag input + existing-profile selector row
-            surf_draw_text(s, cx, UI_INP_Y + 2, 13, COL_TEXT_DIM, "Gamertag", 76);
-            surf_draw_text(s, cx, UI_INP_Y + 19, 10, COL_TEXT_HINT, "1-15 chars", 76);
+        surf_draw_text(s, 480, 110, 21, COL_TEXT, "Player profile", 276);
+        surf_draw_text(s, 480, 146, 14, COL_TEXT_DIM, "Gamertag", 120);
+        surf_draw_text(s, 756 - text_width_px(s, "1–15 characters", 12), 148, 12,
+                       COL_TEXT_DIM, "1–15 characters", 130);
+        uint32_t edge = g->profile_err[0] ? COL_ERR : g->input_focused && !busy ? COL_ACCENT : COL_LINE;
+        surf_round_rect(s, UI_INP_X, UI_INP_Y, UI_INP_W, UI_INP_H, 8, COL_BAR_BG, edge);
+        const char *name = g_cfg.profile_name[0] ? g_cfg.profile_name : "Player 1";
+        surf_draw_text(s, UI_INP_X + 12, UI_INP_Y + 11, 15, busy ? COL_TEXT_DIS : COL_TEXT, name, UI_INP_W - 24);
+        if (g->input_focused && !busy)
+            surf_round_rect(s, UI_INP_X + 13 + text_width_px(s, g_cfg.profile_name, 15), UI_INP_Y + 9,
+                            1, 18, 0, COL_ACCENT, COL_ACCENT);
 
-            uint32_t inp_border = g->profile_err[0] ? COL_ERR : (g->input_focused ? COL_ACCENT : COL_CARD_BORDER);
-            surf_round_rect(s, UI_INP_X, UI_INP_Y, UI_INP_W, UI_INP_H, 6, COL_BAR_BG, inp_border);
-
-            const char *disp = g_cfg.profile_name[0] ? g_cfg.profile_name : "Player 1";
-            uint32_t txt_col = g_cfg.profile_name[0] ? COL_TEXT : COL_TEXT_HINT;
-            surf_draw_text(s, UI_INP_X + 12, UI_INP_Y + 9, 14, txt_col, disp, UI_INP_W - 24);
-            if (g->input_focused) {
-                int caret_x = UI_INP_X + 12 + text_width_px(g_cfg.profile_name, 14) + 1;
-                if (caret_x < UI_INP_X + UI_INP_W - 6) {
-                    surf_fill(s, caret_x, UI_INP_Y + 8, 2, 18, COL_ACCENT_HI);
-                }
-            }
-
-            // Dropdown toggle button (only usable when > 1 profile exists)
-            int drp_en = (g_cfg.profile_count > 1);
-            uint32_t drp_bg = !drp_en ? COL_BTN_DIS
-                            : (g->dropdown_open ? COL_BTN_DN : (g->drop_btn_hover ? COL_BTN_HI : COL_BTN));
-            uint32_t drp_bd = !drp_en ? 0x1E2C3Eu
-                            : ((g->dropdown_open || g->drop_btn_hover) ? COL_ACCENT : COL_CARD_BORDER);
-            uint32_t drp_fg = drp_en ? COL_TEXT : COL_TEXT_DIS;
-            surf_round_rect(s, UI_DRP_X, UI_DRP_Y, UI_DRP_W, UI_DRP_H, 6, drp_bg, drp_bd);
-            surf_draw_chevron_down(s, UI_DRP_X + UI_DRP_W / 2, UI_DRP_Y + UI_DRP_H / 2, drp_fg);
-
-            // Validation message beside dropdown (only shown on error)
-            if (g->profile_err[0]) {
-                surf_draw_text(s, UI_DRP_X + UI_DRP_W + 12, UI_INP_Y + 10, 11, COL_ERR, g->profile_err,
-                               (UI_CARD_X + UI_CARD_W - 20) - (UI_DRP_X + UI_DRP_W + 12));
-            }
-
-            // Data folder path
-            char path_line[PATH_CAP + 16];
-            snprintf(path_line, sizeof(path_line), "Data: %s", g_cfg.data_dir);
-            surf_draw_text(s, cx, UI_CARD_Y + 132, 12, COL_TEXT_HINT, path_line, cw);
-
-            // Skip launcher checkbox
-            int cbx = UI_CHK_X, cby = UI_CHK_Y + 3;
-            uint32_t cb_bg = g_cfg.skip_launcher ? COL_ACCENT : COL_BAR_BG;
-            uint32_t cb_bd = (g_cfg.skip_launcher || g->chk_hover) ? COL_ACCENT_HI : COL_CARD_BORDER;
-            surf_round_rect(s, cbx, cby, 18, 18, 4, cb_bg, cb_bd);
-            if (g_cfg.skip_launcher) surf_draw_checkmark(s, cbx, cby, 0xFFFFFFu);
-            surf_draw_text(s, cbx + 26, UI_CHK_Y + 4, 13, g->chk_hover ? COL_TEXT : COL_TEXT_DIM,
-                           "Skip launcher (run with --setup to re-open)", cw - 30);
+        int drp_en = !busy && g_cfg.profile_count > 1;
+        uint32_t drp_bg = !drp_en ? COL_BTN_DIS : g->dropdown_open ? COL_BTN_DN :
+                          g->drop_btn_hover ? COL_BTN_HI : COL_BTN;
+        surf_round_rect(s, UI_DRP_X, UI_DRP_Y, UI_DRP_W, UI_DRP_H, 8, drp_bg, COL_LINE);
+        uint32_t arrow = drp_en ? COL_TEXT : COL_TEXT_DIS;
+        int ax = UI_DRP_X + UI_DRP_W / 2, ay = UI_DRP_Y + UI_DRP_H / 2;
+        draw_stroke(s, ax - 4, ay - 2, ax, ay + 2, arrow);
+        draw_stroke(s, ax, ay + 2, ax + 4, ay - 2, arrow);
+        surf_draw_text(s, 480, 214, 13, COL_ERR, g->profile_err, 276);
+        uint32_t cb = g_cfg.skip_launcher ? COL_ACCENT : COL_BAR_BG;
+        surf_round_rect(s, UI_CHK_X, UI_CHK_Y + 1, 18, 18, 4, cb, g->chk_hover && !busy ? COL_ACCENT : COL_LINE);
+        if (g_cfg.skip_launcher) {
+            draw_stroke(s, UI_CHK_X + 4, UI_CHK_Y + 10, UI_CHK_X + 7, UI_CHK_Y + 13, COL_INK);
+            draw_stroke(s, UI_CHK_X + 7, UI_CHK_Y + 13, UI_CHK_X + 14, UI_CHK_Y + 6, COL_INK);
         }
+        surf_draw_text(s, 508, 238, 15, busy ? COL_TEXT_DIS : COL_TEXT, "Skip launcher on startup", 248);
+        surf_draw_text(s, 508, 262, 13, COL_TEXT_DIM, "Run with --setup to reopen.", 248);
+
+        surf_draw_text(s, 44, 336, 20, COL_TEXT, "DLC Map Packs", 382);
+        surf_draw_text(s, 44, 360, 13, COL_TEXT_DIM,
+                       g_ui.dlc_loaded ? "ODST Disc 2 (13 maps) installed" : "13 extra maps from Halo 3: ODST Disc 2", 382);
+        surf_draw_text(s, 480, 336, 20, COL_TEXT, "Data folder", 276);
+        surf_draw_text(s, 480, 360, 13, COL_TEXT_DIM, g->data_label, 276);
     }
 
-    // Buttons (uniform 142x36 shape, 6px radius, 13px centered label)
     for (int i = 0; i < g->nbtns; ++i) {
         UiButton *b = &g->btns[i];
-        if (!b->visible) continue;
-        uint32_t bg, border, fg;
-        if (!b->enabled) {
-            bg = COL_BTN_DIS; border = 0x1E2C3Eu; fg = COL_TEXT_DIS;
-        } else if (b->primary) {
-            bg = (g->down_id == b->id) ? COL_ACCENT_DN : (g->hover_id == b->id ? COL_ACCENT_HI : COL_ACCENT);
-            border = COL_ACCENT_HI;
-            fg = 0xFFFFFFu;
-        } else if (b->id == BTN_ODST) {
-            bg = (g->down_id == b->id) ? COL_AMBER_DN : (g->hover_id == b->id ? COL_AMBER_HI : COL_AMBER_BTN);
-            border = (g->hover_id == b->id) ? COL_AMBER_BD_HI : COL_AMBER_BD;
-            fg = COL_AMBER_TEXT;
-        } else {
-            bg = (g->down_id == b->id) ? COL_BTN_DN : (g->hover_id == b->id ? COL_BTN_HI : COL_BTN);
-            border = (g->hover_id == b->id) ? COL_ACCENT : COL_CARD_BORDER;
-            fg = COL_TEXT;
-        }
-        surf_round_rect(s, b->x, b->y, b->w, b->h, 6, bg, border);
-        int fsz = 13;
-        int tw = text_width_px(b->label, fsz);
-        int tx = b->x + (b->w - tw) / 2;
-        int ty = b->y + (b->h - fsz) / 2 + 1;
-        surf_draw_text(s, tx, ty, fsz, fg, b->label, b->w - 8);
+        int down = g->down_id == b->id, hot = g->hover_id == b->id;
+        uint32_t bg = !b->enabled ? COL_BTN_DIS :
+                      b->primary ? (down ? COL_GOLD_DN : hot ? COL_GOLD_HI : COL_GOLD) :
+                                   (down ? COL_BTN_DN : hot ? COL_BTN_HI : COL_BTN);
+        uint32_t edge = b->primary ? bg : hot && b->enabled ? COL_ACCENT : COL_LINE;
+        paint_shape(s, b->rect, 9, bg, bg, edge, 0);
+        draw_centered(s, b->rect, b->label, b->primary ? 16 : 14,
+                      !b->enabled ? COL_TEXT_DIS : b->primary ? COL_INK : COL_TEXT);
     }
 
     // Floating profile dropdown popup (drawn on top of card & buttons when open)
     if (g->dropdown_open && !busy && !g_ui.error_only_mode && g_cfg.profile_count > 1) {
-        int show_n = g_cfg.profile_count > 7 ? 7 : g_cfg.profile_count;
+        int show_n = g_cfg.profile_count > 8 ? 8 : g_cfg.profile_count;
+        int max_scroll = g_cfg.profile_count - show_n;
+        if (g->dropdown_scroll < 0) g->dropdown_scroll = 0;
+        if (g->dropdown_scroll > max_scroll) g->dropdown_scroll = max_scroll;
         int item_h = 30;
         int mx = UI_INP_X, my = UI_INP_Y + UI_INP_H + 4;
-        int mw = UI_INP_W + 4 + UI_DRP_W, mh = show_n * item_h + 8;
+        int mw = UI_DRP_X + UI_DRP_W - UI_INP_X, mh = show_n * item_h + 8;
+        int sb_w = max_scroll > 0 ? 12 : 0;
         surf_round_rect(s, mx, my, mw, mh, 8, 0x101C2Au, COL_ACCENT);
         for (int i = 0; i < show_n; ++i) {
+            int p_idx = g->dropdown_scroll + i;
+            if (p_idx < 0 || p_idx >= g_cfg.profile_count) break;
             int iy = my + 4 + i * item_h;
-            int active = gamertag_ieq(g_cfg.profiles[i], g_cfg.profile_name);
-            if (g->dropdown_hover == i) {
-                surf_round_rect(s, mx + 4, iy + 1, mw - 8, item_h - 2, 5, COL_BTN_HI, COL_BTN_HI);
+            int active = gamertag_ieq(g_cfg.profiles[p_idx], g_cfg.profile_name);
+            if (g->dropdown_hover == p_idx) {
+                surf_round_rect(s, mx + 4, iy + 1, mw - 8 - sb_w, item_h - 2, 5, COL_BTN_HI, COL_BTN_HI);
             }
             if (active) {
-                surf_round_rect(s, mx + 12, iy + 11, 8, 8, 4, COL_ACCENT_HI, COL_ACCENT_HI);
+                surf_round_rect(s, mx + 12, iy + 11, 8, 8, 4, COL_ACCENT, COL_ACCENT);
             }
-            surf_draw_text(s, mx + 28, iy + 7, 13, active ? 0xFFFFFFu : COL_TEXT, g_cfg.profiles[i], mw - 38);
+            surf_draw_text(s, mx + 28, iy + 7, 13, active ? 0xFFFFFFu : COL_TEXT, g_cfg.profiles[p_idx], mw - 38 - sb_w);
+        }
+        if (max_scroll > 0) {
+            int tx = mx + mw - 10, ty = my + 6, tw = 4, th = mh - 12;
+            int thumb_h = (th * show_n) / g_cfg.profile_count;
+            if (thumb_h < 22) thumb_h = 22;
+            int thumb_y = ty + ((th - thumb_h) * g->dropdown_scroll) / max_scroll;
+            surf_round_rect(s, tx, ty, tw, th, 2, COL_LINE, COL_LINE);
+            surf_round_rect(s, tx, thumb_y, tw, thumb_h, 2, COL_ACCENT, COL_ACCENT);
         }
     }
 
+    // Floating version picker dropdown (drawn on top of everything when open)
+    if (g->ver_dropdown_open && !busy && !g_ui.error_only_mode && g->can_switch_version) {
+        pthread_mutex_lock(&g_ui.lock);
+        int vcount = g_ver.count;
+        int vloading = g_ver.loading;
+        char vtags[VERSION_LIST_MAX][64];
+        for (int i = 0; i < vcount; ++i) snprintf(vtags[i], sizeof(vtags[i]), "%s", g_ver.tags[i]);
+        pthread_mutex_unlock(&g_ui.lock);
+
+        int total_rows = 1 + (vcount > 0 ? vcount : 1); // row 0 = Latest (Auto-Update); rest = tags or status row
+        int show_n = total_rows > 8 ? 8 : total_rows;
+        int max_scroll = total_rows - show_n;
+        if (g->ver_dropdown_scroll < 0) g->ver_dropdown_scroll = 0;
+        if (g->ver_dropdown_scroll > max_scroll) g->ver_dropdown_scroll = max_scroll;
+        int item_h = 30;
+        int mw = 216, mh = show_n * item_h + 8;
+        int mx = 776 - mw, my = g->ver_pill.y + g->ver_pill.h + 4;
+        int sb_w = max_scroll > 0 ? 12 : 0;
+        surf_round_rect(s, mx, my, mw, mh, 8, 0x101C2Au, COL_ACCENT);
+        for (int i = 0; i < show_n; ++i) {
+            int r_idx = g->ver_dropdown_scroll + i;
+            if (r_idx < 0 || r_idx >= total_rows) break;
+            int iy = my + 4 + i * item_h;
+            char row_text[96];
+            int selectable = 1;
+            int active = 0;
+            if (r_idx == 0) {
+                snprintf(row_text, sizeof(row_text), "Latest (Auto-Update)");
+                active = (g_ver.pinned[0] == 0);
+            } else if (vcount == 0) {
+                snprintf(row_text, sizeof(row_text), "%s", vloading ? "Fetching versions..." : "No releases available");
+                selectable = 0;
+            } else {
+                const char *tag = vtags[r_idx - 1];
+                int is_curr = version_eq(tag, g_cfg.local_version);
+                if (is_curr) snprintf(row_text, sizeof(row_text), "%s (current)", tag);
+                else snprintf(row_text, sizeof(row_text), "%s", tag);
+                active = g_ver.pinned[0] && version_eq(tag, g_ver.pinned);
+            }
+            if (selectable && g->ver_dropdown_hover == r_idx) {
+                surf_round_rect(s, mx + 4, iy + 1, mw - 8 - sb_w, item_h - 2, 5, COL_BTN_HI, COL_BTN_HI);
+            }
+            if (active) {
+                surf_round_rect(s, mx + 12, iy + 11, 8, 8, 4, COL_ACCENT, COL_ACCENT);
+            }
+            uint32_t col = !selectable ? COL_TEXT_DIS : (active ? 0xFFFFFFu : COL_TEXT);
+            surf_draw_text(s, mx + 28, iy + 7, 13, col, row_text, mw - 38 - sb_w);
+        }
+        if (max_scroll > 0) {
+            int tx = mx + mw - 10, ty = my + 6, tw = 4, th = mh - 12;
+            int thumb_h = (th * show_n) / total_rows;
+            if (thumb_h < 22) thumb_h = 22;
+            int thumb_y = ty + ((th - thumb_h) * g->ver_dropdown_scroll) / max_scroll;
+            surf_round_rect(s, tx, ty, tw, th, 2, COL_LINE, COL_LINE);
+            surf_round_rect(s, tx, thumb_y, tw, thumb_h, 2, COL_ACCENT, COL_ACCENT);
+        }
+    }
+
+    if (g->img->data != (char *)s->px) {
+        for (int y = 0; y < s->h; ++y) {
+            for (int x = 0; x < s->w; ++x) {
+                uint32_t rgb = s->px[y * s->w + x];
+                XPutPixel(g->img, x, y, g->channels[0][rgb >> 16] | g->channels[1][(rgb >> 8) & 255] |
+                                        g->channels[2][rgb & 255]);
+            }
+        }
+    }
     g_x11.XPutImage(g->dpy, g->win, g->gc, g->img, 0, 0, 0, 0, (unsigned int)s->w, (unsigned int)s->h);
     g_x11.XFlush(g->dpy);
 }
@@ -2308,10 +2623,47 @@ static void xgui_pump_expose(void *ctx) {
 static int xgui_hit_button(XGui *g, int mx, int my) {
     for (int i = 0; i < g->nbtns; ++i) {
         UiButton *b = &g->btns[i];
-        if (!b->visible || !b->enabled) continue;
-        if (mx >= b->x && mx < b->x + b->w && my >= b->y && my < b->y + b->h) return b->id;
+        if (!b->enabled) continue;
+        if (pt_in(mx, my, b->rect.x, b->rect.y, b->rect.w, b->rect.h)) return b->id;
     }
     return BTN_NONE;
+}
+
+static void set_graphics_environment(void) {
+    setenv("HALO3_DATA", g_cfg.data_dir, 1);
+    setenv("HALO3_DISC", g_cfg.disc_path, 1);
+    if (g_cfg.custom_shader_pack) setenv("HALO3_SHADER_PACK", g_cfg.shader_pack, 1);
+    else unsetenv("HALO3_SHADER_PACK");
+    setenv("HALO3_VULKAN", "1", 0);
+}
+
+// This child owns the compiler. On failure Play still proceeds. Only an
+// explicit Cancel prevents the handoff to the game.
+static void *prewarm_worker(void *unused) {
+    (void)unused;
+    char exe[PATH_CAP], error[128];
+    const char *argv[] = {exe, NULL};
+    if (join_path(exe, sizeof(exe), g_cfg.bin_dir, "halo3"))
+        run_tool_with_progress(argv, NULL, 0, 100, NULL, error, sizeof(error));
+    pthread_mutex_lock(&g_ui.lock);
+    g_ui.done_flag = 1;
+    pthread_cond_signal(&prewarm_notice);
+    pthread_mutex_unlock(&g_ui.lock);
+    ui_wake();
+    return NULL;
+}
+
+static void start_prewarm(void) {
+    set_graphics_environment();
+    g_ui.prewarming = g_ui.busy = 1;
+    g_ui.cancel_requested = g_ui.publishing = g_ui.done_flag = 0;
+    g_ui.stage_text[0] = 0;
+    // The probe inherits this flag. Clear it before the subsequent game exec.
+    if (!setenv("HALO3_PREWARM_ONLY", "1", 1) &&
+        pthread_create(&g_ui.worker, NULL, prewarm_worker, NULL) == 0)
+        g_ui.worker_started = 1;
+    else
+        g_ui.done_flag = 1;
 }
 
 static void start_setup_worker(void) {
@@ -2382,24 +2734,63 @@ static int run_setup_gui(int auto_start, int error_only, const char *err_title, 
     if (!dpy) return 0;
 
     ft_init();
-    if (pipe(g_ui.wake_pipe) != 0) { g_ui.wake_pipe[0] = g_ui.wake_pipe[1] = -1; }
-    else {
-        fcntl(g_ui.wake_pipe[0], F_SETFL, O_NONBLOCK);
-        fcntl(g_ui.wake_pipe[1], F_SETFL, O_NONBLOCK);
-    }
-
     XGui g;
     memset(&g, 0, sizeof(g));
     g.dpy = dpy;
-    g.surf.w = 660;
-    g.surf.h = 434;
+    g.show_menu_action = !error_only && !managed_install() && file_exists(getenv("APPIMAGE"));
+    g.menu_installed = g.show_menu_action && menu_installed();
+    g.menu_error_fd = -1;
     g.dropdown_hover = -1;
-    g.surf.px = calloc((size_t)(g.surf.w * g.surf.h), sizeof(uint32_t));
-
+    g.ver_dropdown_hover = -1;
+    load_pinned_version();
+    g.can_switch_version = !error_only && can_self_switch_version();
+    if (g.can_switch_version && !g_ver.done && !g_ver.loading) {
+        g_ver.loading = 1;
+        pthread_t vtid;
+        if (pthread_create(&vtid, NULL, version_list_worker, NULL) == 0) {
+            pthread_detach(vtid);
+        } else {
+            g_ver.loading = 0;
+        }
+    }
     int scr = DefaultScreen(dpy);
     Window root = RootWindow(dpy, scr);
-    int sw = DisplayWidth(dpy, scr);
-    int sh = DisplayHeight(dpy, scr);
+    int sw = DisplayWidth(dpy, scr), sh = DisplayHeight(dpy, scr);
+    // Respect the desktop Xft DPI (including fractional scaling) and GTK's explicit override.
+    char *dpi = g_x11.XGetDefault(dpy, "Xft", "dpi");
+    const char *gtk_scale = getenv("GDK_SCALE");
+    float scale = dpi ? strtof(dpi, NULL) / 96 : 1;
+    if (gtk_scale && atoi(gtk_scale) > 0) scale = (float)atoi(gtk_scale);
+    scale = fminf(fmaxf(scale, 1), 4);
+    int height = error_only ? 370 : UI_HEIGHT;
+    g.surf.scale = fminf(scale, fminf((float)sw / UI_WIDTH, (float)(sh - 36) / height));
+    if (g.surf.scale < .25f) g.surf.scale = .25f;
+    g.surf.w = (int)lroundf(UI_WIDTH * g.surf.scale);
+    g.surf.h = (int)lroundf(height * g.surf.scale);
+    g.surf.px = calloc((size_t)g.surf.w * g.surf.h, sizeof(uint32_t));
+    g.backdrop = malloc((size_t)g.surf.w * g.surf.h * sizeof(uint32_t));
+    if (!g.surf.px || !g.backdrop) goto cleanup;
+    Surface background = g.surf;
+    background.px = g.backdrop;
+    paint_backdrop(&background, error_only);
+    version_tag(g.version, sizeof(g.version), g_cfg.local_version);
+    // Keep the trailing directory names readable when the full data path is too long.
+    const char *suffix = g_cfg.data_dir;
+    const char *home = getenv("HOME");
+    size_t home_len = home ? strlen(home) : 0;
+    const char *prefix = "";
+    if (home_len && strncmp(suffix, home, home_len) == 0 && suffix[home_len] == '/') {
+        suffix += home_len;
+        prefix = "~";
+    }
+    while (*suffix) {
+        snprintf(g.data_label, sizeof(g.data_label), "%s%s", prefix, suffix);
+        if (text_width_px(&g.surf, g.data_label, 13) <= 276) break;
+        prefix = "…";
+        const char *slash = strchr(suffix + 1, '/');
+        if (slash) suffix = slash;
+        else utf8_next(&suffix);
+    }
     int wx = (sw > g.surf.w) ? (sw - g.surf.w) / 2 : 0;
     int wy = (sh > g.surf.h) ? (sh - g.surf.h) / 2 : 0;
 
@@ -2421,7 +2812,7 @@ static int run_setup_gui(int auto_start, int error_only, const char *err_title, 
     XClassHint *ch = g_x11.XAllocClassHint();
     if (ch) {
         ch->res_name = "halo3-launcher";
-        ch->res_class = "io.github.summers_aaron.Halo3";
+        ch->res_class = g_cfg.is_flatpak ? "io.github.summers_aaron.Halo3" : "halo3";
         g_x11.XSetClassHint(dpy, g.win, ch);
         g_x11.XFree(ch);
     }
@@ -2463,20 +2854,22 @@ static int run_setup_gui(int auto_start, int error_only, const char *err_title, 
 
     g.gc = g_x11.XCreateGC(dpy, g.win, 0, NULL);
     g.img = g_x11.XCreateImage(dpy, DefaultVisual(dpy, scr), (unsigned int)DefaultDepth(dpy, scr),
-                               ZPixmap, 0, (char *)g.surf.px,
+                               ZPixmap, 0, NULL,
                                (unsigned int)g.surf.w, (unsigned int)g.surf.h, 32, 0);
+
+    if (!g.gc || !attach_ximage(&g)) goto cleanup;
 
     g_ui.error_only_mode = error_only;
     g_ui.dlc_loaded = check_odst_dlc_installed();
     if (error_only) {
         ui_set_status(0, 1, err_title ? err_title : "Halo 3 - Error", err_msg ? err_msg : "");
-    } else {
+    } else if (!g_ui.prewarming) {
         char reason[256];
         g_ui.ready_to_play = check_setup_ready(reason, sizeof(reason));
         if (g_ui.ready_to_play && !auto_start) {
-            ui_set_status(0, 0, "Ready to Play", "Retail disc and Vulkan shaders cached.");
+            ui_set_status(0, 0, "Ready to play", "Retail disc and Vulkan shaders cached.");
         } else {
-            ui_set_status(0, 0, "Halo 3 Setup", reason[0] ? reason : "Preparing Halo 3 data...");
+            ui_set_status(0, 0, "Set up Halo 3", reason[0] ? reason : "Preparing Halo 3 data...");
         }
     }
 
@@ -2493,18 +2886,52 @@ static int run_setup_gui(int auto_start, int error_only, const char *err_title, 
     while (running) {
         int need_draw = 0;
 
-        // Check worker completion
+        if (g.menu_pid > 0) {
+            int status;
+            if (waitpid(g.menu_pid, &status, WNOHANG) == g.menu_pid) {
+                int ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+                char error[sizeof(g_ui.detail_text)] = "";
+                if (g.menu_error_fd >= 0) {
+                    if (!ok && pread(g.menu_error_fd, error, sizeof(error) - 1, 0) > 0) trim_ws(error);
+                    close(g.menu_error_fd);
+                    g.menu_error_fd = -1;
+                }
+                const char *detail = g.menu_installed ? "Removed from Applications. Your game data is preserved."
+                                                      : "Open Halo 3 from Applications.";
+                if (!ok) detail = error[0] ? error : "Run the installer in a terminal for details.";
+                g.menu_pid = 0;
+                // Removing the currently running installed copy leaves no image to reinstall.
+                g.show_menu_action = file_exists(getenv("APPIMAGE"));
+                g.menu_installed = g.show_menu_action && menu_installed();
+                ui_set_status(0, !ok, ok ? "Applications Menu Updated" : "Could Not Update Applications Menu", detail);
+                need_draw = 1;
+            }
+        }
+
+        // Check worker completion & background version list update
         pthread_mutex_lock(&g_ui.lock);
         int done = g_ui.done_flag;
         int ok = g_ui.done_ok;
         g_ui.done_flag = 0;
+        int ver_dirty = g_ver.dirty;
+        g_ver.dirty = 0;
+        int ver_relaunch = g_ver.switch_relaunch;
         pthread_mutex_unlock(&g_ui.lock);
+        if (ver_dirty) need_draw = 1;
         if (done) {
             if (g_ui.worker_started) {
                 pthread_join(g_ui.worker, NULL);
                 g_ui.worker_started = 0;
             }
             g_ui.busy = 0;
+            if (ver_relaunch) {
+                running = 0;
+                break;
+            }
+            if (g_ui.prewarming) {
+                g_ui.launch_after_ui = !g_ui.cancel_requested;
+                break;
+            }
             g_ui.dlc_loaded = check_odst_dlc_installed();
             g_ui.ready_to_play = ok && check_setup_ready(NULL, 0);
             need_draw = 1;
@@ -2523,22 +2950,53 @@ static int run_setup_gui(int auto_start, int error_only, const char *err_title, 
                 KeySym ks = 0;
                 int n = g_x11.XLookupString(&ev.xkey, buf, (int)sizeof(buf) - 1, &ks, NULL);
                 if (ks == XK_Escape) {
-                    if (g.dropdown_open) { g.dropdown_open = 0; need_draw = 1; }
+                    if (g.ver_dropdown_open) { g.ver_dropdown_open = 0; g.ver_dropdown_hover = -1; need_draw = 1; }
+                    else if (g.dropdown_open) { g.dropdown_open = 0; need_draw = 1; }
                     else if (g.input_focused) { g.input_focused = 0; need_draw = 1; }
                     else { running = 0; }
                 } else if (ks == XK_Return || ks == XK_KP_Enter) {
                     if (g.dropdown_open) {
+                        if (g.dropdown_hover >= 0 && g.dropdown_hover < g_cfg.profile_count) {
+                            snprintf(g_cfg.profile_name, sizeof(g_cfg.profile_name), "%s", g_cfg.profiles[g.dropdown_hover]);
+                            g.profile_err[0] = 0;
+                            save_launcher_prefs();
+                        }
                         g.dropdown_open = 0;
+                        g.dropdown_hover = -1;
                         need_draw = 1;
                     } else if (g_ui.ready_to_play) {
                         if (commit_selected_profile(g.profile_err, sizeof(g.profile_err))) {
                             g.profile_err[0] = 0;
-                            g_ui.launch_after_ui = 1;
-                            running = 0;
+                            start_prewarm();
                         } else {
                             need_draw = 1;
                         }
                     }
+                } else if (g.dropdown_open && (ks == XK_Up || ks == XK_Down || ks == XK_Page_Up ||
+                                               ks == XK_Page_Down || ks == XK_Home || ks == XK_End)) {
+                    int show_n = g_cfg.profile_count > 8 ? 8 : g_cfg.profile_count;
+                    int max_scroll = g_cfg.profile_count - show_n;
+                    int cur = g.dropdown_hover;
+                    if (cur < 0 || cur >= g_cfg.profile_count) {
+                        cur = 0;
+                        for (int i = 0; i < g_cfg.profile_count; ++i) {
+                            if (gamertag_ieq(g_cfg.profiles[i], g_cfg.profile_name)) { cur = i; break; }
+                        }
+                    }
+                    if (ks == XK_Up) cur -= 1;
+                    else if (ks == XK_Down) cur += 1;
+                    else if (ks == XK_Page_Up) cur -= show_n;
+                    else if (ks == XK_Page_Down) cur += show_n;
+                    else if (ks == XK_Home) cur = 0;
+                    else if (ks == XK_End) cur = g_cfg.profile_count - 1;
+                    if (cur < 0) cur = 0;
+                    if (cur >= g_cfg.profile_count) cur = g_cfg.profile_count - 1;
+                    g.dropdown_hover = cur;
+                    if (cur < g.dropdown_scroll) g.dropdown_scroll = cur;
+                    if (cur >= g.dropdown_scroll + show_n) g.dropdown_scroll = cur - show_n + 1;
+                    if (g.dropdown_scroll < 0) g.dropdown_scroll = 0;
+                    if (g.dropdown_scroll > max_scroll) g.dropdown_scroll = max_scroll;
+                    need_draw = 1;
                 } else if (g.input_focused) {
                     if (ks == XK_BackSpace) {
                         size_t len = strlen(g_cfg.profile_name);
@@ -2562,15 +3020,38 @@ static int run_setup_gui(int auto_start, int error_only, const char *err_title, 
                 break;
             }
             case MotionNotify: {
-                int mx = ev.xmotion.x, my = ev.xmotion.y;
+                int mx = (int)(ev.xmotion.x / g.surf.scale), my = (int)(ev.xmotion.y / g.surf.scale);
+                if (g.ver_dropdown_open) {
+                    pthread_mutex_lock(&g_ui.lock);
+                    int vcount = g_ver.count;
+                    pthread_mutex_unlock(&g_ui.lock);
+                    int total_rows = 1 + (vcount > 0 ? vcount : 1);
+                    int show_n = total_rows > 8 ? 8 : total_rows;
+                    int max_scroll = total_rows - show_n;
+                    int sb_w = max_scroll > 0 ? 12 : 0;
+                    int mw = 216, mh = show_n * 30 + 8;
+                    int dx = 776 - mw, dy = g.ver_pill.y + g.ver_pill.h + 4;
+                    int vhov = -1;
+                    if (pt_in(mx, my, dx + 4, dy + 4, mw - 8 - sb_w, mh - 8)) {
+                        int row = (my - (dy + 4)) / 30;
+                        int r_idx = g.ver_dropdown_scroll + row;
+                        if (row >= 0 && row < show_n && r_idx >= 0 && r_idx < total_rows && (r_idx == 0 || vcount > 0))
+                            vhov = r_idx;
+                    }
+                    if (vhov != g.ver_dropdown_hover) { g.ver_dropdown_hover = vhov; need_draw = 1; }
+                    break;
+                }
                 if (g.dropdown_open) {
-                    int show_n = g_cfg.profile_count > 7 ? 7 : g_cfg.profile_count;
+                    int show_n = g_cfg.profile_count > 8 ? 8 : g_cfg.profile_count;
+                    int max_scroll = g_cfg.profile_count - show_n;
+                    int sb_w = max_scroll > 0 ? 12 : 0;
                     int dx = UI_INP_X, dy = UI_INP_Y + UI_INP_H + 4;
-                    int dw = UI_INP_W + 4 + UI_DRP_W, dh = show_n * 30 + 8;
+                    int dw = UI_DRP_X + UI_DRP_W - UI_INP_X, dh = show_n * 30 + 8;
                     int dhov = -1;
-                    if (pt_in(mx, my, dx + 4, dy + 4, dw - 8, dh - 8)) {
-                        dhov = (my - (dy + 4)) / 30;
-                        if (dhov < 0 || dhov >= show_n) dhov = -1;
+                    if (pt_in(mx, my, dx + 4, dy + 4, dw - 8 - sb_w, dh - 8)) {
+                        int row = (my - (dy + 4)) / 30;
+                        if (row >= 0 && row < show_n && g.dropdown_scroll + row < g_cfg.profile_count)
+                            dhov = g.dropdown_scroll + row;
                     }
                     if (dhov != g.dropdown_hover) { g.dropdown_hover = dhov; need_draw = 1; }
                     break;
@@ -2581,28 +3062,139 @@ static int run_setup_gui(int auto_start, int error_only, const char *err_title, 
                 if (chov != g.chk_hover) { g.chk_hover = chov; need_draw = 1; }
                 int dh = (!g_ui.busy && !g_ui.error_only_mode && g_cfg.profile_count > 1 && pt_in(mx, my, UI_DRP_X, UI_DRP_Y, UI_DRP_W, UI_DRP_H));
                 if (dh != g.drop_btn_hover) { g.drop_btn_hover = dh; need_draw = 1; }
+                int vh = (!g_ui.busy && !g_ui.error_only_mode && g.can_switch_version && g.ver_pill.w > 0 &&
+                          pt_in(mx, my, g.ver_pill.x, g.ver_pill.y, g.ver_pill.w, g.ver_pill.h));
+                if (vh != g.ver_btn_hover) { g.ver_btn_hover = vh; need_draw = 1; }
                 break;
             }
             case LeaveNotify:
-                if (g.hover_id != BTN_NONE || g.chk_hover || g.drop_btn_hover || g.dropdown_hover != -1) {
+                if (g.hover_id != BTN_NONE || g.chk_hover || g.drop_btn_hover || g.dropdown_hover != -1 ||
+                    g.ver_btn_hover || g.ver_dropdown_hover != -1) {
                     g.hover_id = BTN_NONE;
                     g.chk_hover = 0;
                     g.drop_btn_hover = 0;
                     g.dropdown_hover = -1;
+                    g.ver_btn_hover = 0;
+                    g.ver_dropdown_hover = -1;
                     need_draw = 1;
                 }
                 break;
             case ButtonPress:
+                if (g.ver_dropdown_open && (ev.xbutton.button == Button4 || ev.xbutton.button == Button5)) {
+                    pthread_mutex_lock(&g_ui.lock);
+                    int vcount = g_ver.count;
+                    pthread_mutex_unlock(&g_ui.lock);
+                    int total_rows = 1 + (vcount > 0 ? vcount : 1);
+                    int show_n = total_rows > 8 ? 8 : total_rows;
+                    int max_scroll = total_rows - show_n;
+                    if (max_scroll > 0) {
+                        int ns = g.ver_dropdown_scroll + (ev.xbutton.button == Button4 ? -1 : 1);
+                        if (ns < 0) ns = 0;
+                        if (ns > max_scroll) ns = max_scroll;
+                        if (ns != g.ver_dropdown_scroll) {
+                            g.ver_dropdown_scroll = ns;
+                            need_draw = 1;
+                        }
+                    }
+                    break;
+                }
+                if (g.dropdown_open && (ev.xbutton.button == Button4 || ev.xbutton.button == Button5)) {
+                    int show_n = g_cfg.profile_count > 8 ? 8 : g_cfg.profile_count;
+                    int max_scroll = g_cfg.profile_count - show_n;
+                    if (max_scroll > 0) {
+                        int ns = g.dropdown_scroll + (ev.xbutton.button == Button4 ? -1 : 1);
+                        if (ns < 0) ns = 0;
+                        if (ns > max_scroll) ns = max_scroll;
+                        if (ns != g.dropdown_scroll) {
+                            g.dropdown_scroll = ns;
+                            int mx = (int)(ev.xbutton.x / g.surf.scale), my = (int)(ev.xbutton.y / g.surf.scale);
+                            int dx = UI_INP_X, dy = UI_INP_Y + UI_INP_H + 4;
+                            int dw = UI_DRP_X + UI_DRP_W - UI_INP_X, dh = show_n * 30 + 8;
+                            if (pt_in(mx, my, dx + 4, dy + 4, dw - 20, dh - 8)) {
+                                int row = (my - (dy + 4)) / 30;
+                                g.dropdown_hover = (row >= 0 && row < show_n && ns + row < g_cfg.profile_count) ? ns + row : -1;
+                            }
+                            need_draw = 1;
+                        }
+                    }
+                    break;
+                }
                 if (ev.xbutton.button == Button1) {
-                    int mx = ev.xbutton.x, my = ev.xbutton.y;
+                    int mx = (int)(ev.xbutton.x / g.surf.scale), my = (int)(ev.xbutton.y / g.surf.scale);
+                    if (g.ver_dropdown_open) {
+                        pthread_mutex_lock(&g_ui.lock);
+                        int vcount = g_ver.count;
+                        char vtags[VERSION_LIST_MAX][64];
+                        for (int i = 0; i < vcount; ++i) snprintf(vtags[i], sizeof(vtags[i]), "%s", g_ver.tags[i]);
+                        pthread_mutex_unlock(&g_ui.lock);
+                        int total_rows = 1 + (vcount > 0 ? vcount : 1);
+                        int show_n = total_rows > 8 ? 8 : total_rows;
+                        int max_scroll = total_rows - show_n;
+                        int sb_w = max_scroll > 0 ? 12 : 0;
+                        int mw = 216, mh = show_n * 30 + 8;
+                        int dx = 776 - mw, dy = g.ver_pill.y + g.ver_pill.h + 4;
+                        if (max_scroll > 0 && pt_in(mx, my, dx + mw - sb_w - 4, dy, sb_w + 4, mh)) {
+                            int rel = my - (dy + 6);
+                            int span = mh - 12;
+                            if (rel < 0) rel = 0;
+                            if (rel > span) rel = span;
+                            g.ver_dropdown_scroll = span > 0 ? (rel * max_scroll + span / 2) / span : 0;
+                            if (g.ver_dropdown_scroll < 0) g.ver_dropdown_scroll = 0;
+                            if (g.ver_dropdown_scroll > max_scroll) g.ver_dropdown_scroll = max_scroll;
+                            need_draw = 1;
+                            break;
+                        }
+                        if (pt_in(mx, my, dx, dy, mw, mh)) {
+                            int row = (my - (dy + 4)) / 30;
+                            int r_idx = g.ver_dropdown_scroll + row;
+                            if (row >= 0 && row < show_n && r_idx == 0) {
+                                save_pinned_version(NULL);
+                                g.ver_dropdown_open = 0;
+                                g.ver_dropdown_hover = -1;
+                                if (vcount > 0 && !version_eq(vtags[0], g_cfg.local_version)) {
+                                    start_version_switch("latest");
+                                }
+                                need_draw = 1;
+                                break;
+                            } else if (row >= 0 && row < show_n && vcount > 0 && r_idx >= 1 && r_idx <= vcount) {
+                                const char *chosen = vtags[r_idx - 1];
+                                save_pinned_version(chosen);
+                                g.ver_dropdown_open = 0;
+                                g.ver_dropdown_hover = -1;
+                                if (!version_eq(chosen, g_cfg.local_version)) {
+                                    start_version_switch(chosen);
+                                }
+                                need_draw = 1;
+                                break;
+                            }
+                        }
+                        g.ver_dropdown_open = 0;
+                        g.ver_dropdown_hover = -1;
+                        need_draw = 1;
+                        break;
+                    }
                     if (g.dropdown_open) {
-                        int show_n = g_cfg.profile_count > 7 ? 7 : g_cfg.profile_count;
+                        int show_n = g_cfg.profile_count > 8 ? 8 : g_cfg.profile_count;
+                        int max_scroll = g_cfg.profile_count - show_n;
+                        int sb_w = max_scroll > 0 ? 12 : 0;
                         int dx = UI_INP_X, dy = UI_INP_Y + UI_INP_H + 4;
-                        int dw = UI_INP_W + 4 + UI_DRP_W, dh = show_n * 30 + 8;
+                        int dw = UI_DRP_X + UI_DRP_W - UI_INP_X, dh = show_n * 30 + 8;
+                        if (max_scroll > 0 && pt_in(mx, my, dx + dw - sb_w - 4, dy, sb_w + 4, dh)) {
+                            int rel = my - (dy + 6);
+                            int span = dh - 12;
+                            if (rel < 0) rel = 0;
+                            if (rel > span) rel = span;
+                            g.dropdown_scroll = span > 0 ? (rel * max_scroll + span / 2) / span : 0;
+                            if (g.dropdown_scroll < 0) g.dropdown_scroll = 0;
+                            if (g.dropdown_scroll > max_scroll) g.dropdown_scroll = max_scroll;
+                            need_draw = 1;
+                            break;
+                        }
                         if (pt_in(mx, my, dx, dy, dw, dh)) {
-                            int idx = (my - (dy + 4)) / 30;
-                            if (idx >= 0 && idx < show_n) {
-                                snprintf(g_cfg.profile_name, sizeof(g_cfg.profile_name), "%s", g_cfg.profiles[idx]);
+                            int row = (my - (dy + 4)) / 30;
+                            int p_idx = g.dropdown_scroll + row;
+                            if (row >= 0 && row < show_n && p_idx >= 0 && p_idx < g_cfg.profile_count) {
+                                snprintf(g_cfg.profile_name, sizeof(g_cfg.profile_name), "%s", g_cfg.profiles[p_idx]);
                                 g.profile_err[0] = 0;
                                 save_launcher_prefs();
                             }
@@ -2613,6 +3205,16 @@ static int run_setup_gui(int auto_start, int error_only, const char *err_title, 
                         break;
                     }
                     if (!g_ui.busy && !g_ui.error_only_mode) {
+                        if (g.can_switch_version && g.ver_pill.w > 0 &&
+                            pt_in(mx, my, g.ver_pill.x, g.ver_pill.y, g.ver_pill.w, g.ver_pill.h)) {
+                            g.input_focused = 0;
+                            g.dropdown_open = 0;
+                            g.ver_dropdown_open = !g.ver_dropdown_open;
+                            g.ver_dropdown_hover = -1;
+                            g.ver_dropdown_scroll = 0;
+                            need_draw = 1;
+                            break;
+                        }
                         if (pt_in(mx, my, UI_INP_X, UI_INP_Y, UI_INP_W, UI_INP_H)) {
                             g.input_focused = 1;
                             need_draw = 1;
@@ -2622,6 +3224,17 @@ static int run_setup_gui(int auto_start, int error_only, const char *err_title, 
                             g.input_focused = 0;
                             g.dropdown_open = !g.dropdown_open;
                             g.dropdown_hover = -1;
+                            if (g.dropdown_open) {
+                                int show_n = g_cfg.profile_count > 8 ? 8 : g_cfg.profile_count;
+                                int max_scroll = g_cfg.profile_count - show_n;
+                                int active_idx = 0;
+                                for (int i = 0; i < g_cfg.profile_count; ++i) {
+                                    if (gamertag_ieq(g_cfg.profiles[i], g_cfg.profile_name)) { active_idx = i; break; }
+                                }
+                                g.dropdown_scroll = active_idx - show_n / 2;
+                                if (g.dropdown_scroll < 0) g.dropdown_scroll = 0;
+                                if (g.dropdown_scroll > max_scroll) g.dropdown_scroll = max_scroll;
+                            }
                             need_draw = 1;
                             break;
                         }
@@ -2640,14 +3253,15 @@ static int run_setup_gui(int auto_start, int error_only, const char *err_title, 
                 break;
             case ButtonRelease:
                 if (ev.xbutton.button == Button1) {
-                    int clicked = (g.down_id != BTN_NONE && g.down_id == xgui_hit_button(&g, ev.xbutton.x, ev.xbutton.y)) ? g.down_id : BTN_NONE;
+                    int mx = (int)(ev.xbutton.x / g.surf.scale), my = (int)(ev.xbutton.y / g.surf.scale);
+                    int clicked = g.down_id == xgui_hit_button(&g, mx, my) ? g.down_id : BTN_NONE;
                     g.down_id = BTN_NONE;
                     need_draw = 1;
+                    if (g_ui.prewarming && clicked != BTN_CANCEL) break;
                     if (clicked == BTN_PLAY) {
                         if (commit_selected_profile(g.profile_err, sizeof(g.profile_err))) {
                             g.profile_err[0] = 0;
-                            g_ui.launch_after_ui = 1;
-                            running = 0;
+                            start_prewarm();
                         }
                     } else if (clicked == BTN_ISO) {
                         if (!commit_selected_profile(g.profile_err, sizeof(g.profile_err))) break;
@@ -2709,6 +3323,18 @@ static int run_setup_gui(int auto_start, int error_only, const char *err_title, 
                         }
                     } else if (clicked == BTN_DATA) {
                         open_folder_in_desktop(g_cfg.data_dir);
+                    } else if (clicked == BTN_MENU && !g.menu_pid) {
+                        g.menu_error_fd = memfd_create("halo3-installer", MFD_CLOEXEC);
+                        g.menu_pid = start_menu_installer(g.menu_installed ? "--uninstall" : "--install", g.menu_error_fd);
+                        if (g.menu_pid < 0) {
+                            ui_set_status(0, 1, "Could Not Start Installer", strerror(errno));
+                            g.menu_pid = 0;
+                            if (g.menu_error_fd >= 0) close(g.menu_error_fd);
+                            g.menu_error_fd = -1;
+                        } else {
+                            ui_set_status(0, 0, "Updating Applications Menu", g.menu_installed ?
+                                          "Removing the installed copy..." : "Installing the AppImage...");
+                        }
                     } else if (clicked == BTN_CANCEL) {
                         if (g_ui.busy) cancel_setup_worker();
                         else running = 0;
@@ -2795,19 +3421,39 @@ static int run_setup_gui(int auto_start, int error_only, const char *err_title, 
         }
     }
 
+    // Keep the AppDir mounted until an in-flight installation finishes.
+    if (g.menu_pid > 0)
+        while (waitpid(g.menu_pid, NULL, 0) < 0 && errno == EINTR) {}
+    if (g.menu_error_fd >= 0) close(g.menu_error_fd);
     if (g_ui.worker_started) {
         cancel_setup_worker();
         pthread_join(g_ui.worker, NULL);
         g_ui.worker_started = 0;
     }
 
-    if (g.img) { g.img->data = NULL; XDestroyImage(g.img); }
+cleanup:
+    if (g.img) {
+        if (g.img->data == (char *)g.surf.px) g.img->data = NULL;
+        XDestroyImage(g.img);
+    }
+    free(g.backdrop);
     free(g.surf.px);
     if (g.gc) g_x11.XFreeGC(dpy, g.gc);
-    g_x11.XDestroyWindow(dpy, g.win);
+    if (g.win) g_x11.XDestroyWindow(dpy, g.win);
     g_x11.XCloseDisplay(dpy);
-    if (g_ui.wake_pipe[0] >= 0) { close(g_ui.wake_pipe[0]); close(g_ui.wake_pipe[1]); }
     ft_shutdown();
+    if (g_ver.switch_relaunch) {
+        const char *appimage = getenv("APPIMAGE");
+        if (appimage && appimage[0]) {
+            setenv("HALO3_NO_UPDATE", "1", 1);
+            if (g_orig_argv && g_orig_argc > 0) {
+                execv(appimage, g_orig_argv);
+            } else {
+                char *const fallback[] = { (char *)appimage, NULL };
+                execv(appimage, fallback);
+            }
+        }
+    }
     return g_ui.launch_after_ui;
 }
 
@@ -2910,12 +3556,14 @@ static void print_help(void) {
         "  --version               Print bundled version and exit\n"
         "  -h, --help              Show this help message"
     );
+    if (!managed_install())
+        puts("  --install / --uninstall Add or remove the standalone AppImage in Applications");
 }
 
 static int init_defaults(void) {
     memset(&g_cfg, 0, sizeof(g_cfg));
     pthread_mutex_init(&g_ui.lock, NULL);
-    g_ui.wake_pipe[0] = g_ui.wake_pipe[1] = -1;
+    if (pipe2(g_ui.wake_pipe, O_CLOEXEC | O_NONBLOCK) != 0) { g_ui.wake_pipe[0] = g_ui.wake_pipe[1] = -1; }
 
     char self[PATH_CAP] = {0};
     ssize_t len = readlink("/proc/self/exe", self, sizeof(self) - 1);
@@ -2940,11 +3588,19 @@ static int init_defaults(void) {
     join_path(f, sizeof(f), g_cfg.share_dir, "SHADER_ABI");
     read_small_text_file(f, g_cfg.shader_abi, sizeof(g_cfg.shader_abi));
 
+    char portable_root[PATH_CAP];
+    const char *image = getenv("APPIMAGE");
+    if (image && image[0]) parent_dir(image, portable_root, sizeof(portable_root));
+    else strcpy(portable_root, g_cfg.bin_dir);
+    g_cfg.portable_mode = join_path(f, PATH_CAP, portable_root, "portable.txt") && file_exists(f);
+
     const char *env_data = getenv("RECOMPLAUNCHER_DATA");
     if (!env_data || !*env_data) env_data = getenv("HALO3_DATA");
     if (env_data && env_data[0]) {
         if (strlen(env_data) >= sizeof(g_cfg.data_dir)) return 0;
         strcpy(g_cfg.data_dir, env_data);
+    } else if (g_cfg.portable_mode) {
+        if (!join_path(g_cfg.data_dir, PATH_CAP, portable_root, "data")) return 0;
     } else {
         const char *xdg = getenv("XDG_DATA_HOME");
         if (xdg && xdg[0]) {
@@ -2986,6 +3642,14 @@ static int parse_args(int argc, char **argv) {
         } else if (strcmp(a, "--version") == 0) {
             print_version();
             return 100;
+        } else if (strcmp(a, "--install") == 0 || strcmp(a, "--uninstall") == 0) {
+            if (managed_install()) return 100;
+            if (!file_exists(getenv("APPIMAGE"))) {
+                fprintf(stderr, "halo3: %s requires the standalone Halo 3 AppImage.\n", a);
+                return 1;
+            }
+            exec_menu_installer(a);
+            return 1;
         } else if (strcmp(a, "--prepare") == 0) {
             prepare_only = 1;
         } else if (strcmp(a, "--play") == 0) {
@@ -3116,7 +3780,7 @@ static int parse_args(int argc, char **argv) {
         strcpy(g_cfg.data_dir, data);
     }
     const char *managed = getenv("RECOMPLAUNCHER_DATA");
-    if (managed && *managed && !getenv("HALO3_CONFIG")) {
+    if ((g_cfg.portable_mode || (managed && *managed)) && !getenv("HALO3_CONFIG")) {
         char config[PATH_CAP];
         if (!join_path(config, PATH_CAP, g_cfg.data_dir, "halo3.ini") ||
             setenv("HALO3_CONFIG", config, 1) != 0) goto path_error;
@@ -3135,11 +3799,7 @@ path_error:
 static int launch_game(void) {
     ensure_dir_recursive(g_cfg.data_dir);
 
-    setenv("HALO3_DATA", g_cfg.data_dir, 1);
-    setenv("HALO3_DISC", g_cfg.disc_path, 1);
-    if (g_cfg.custom_shader_pack) setenv("HALO3_SHADER_PACK", g_cfg.shader_pack, 1);
-    else unsetenv("HALO3_SHADER_PACK");
-    setenv("HALO3_VULKAN", "1", 0);
+    set_graphics_environment();
     setenv("PORT_STUB_CONTINUE", "1", 0);
 
     // Keep Player 1 on its canonical built-in PORT_PROFILE_OFFLINE_XUID; export custom gamertags.
@@ -3166,6 +3826,24 @@ static int launch_game(void) {
         show_fatal_error("Halo 3 - Missing Binary", "Could not find halo3 game executable next to halo3-launcher.");
         return 1;
     }
+
+    if (!g_ui.prewarming) {
+        start_prewarm();
+        pthread_mutex_lock(&g_ui.lock);
+        while (!g_ui.done_flag && !g_ui.stage_text[0])
+            pthread_cond_wait(&prewarm_notice, &g_ui.lock);
+        int show_progress = !g_ui.done_flag && !g_cfg.headless && getenv("DISPLAY");
+        pthread_mutex_unlock(&g_ui.lock);
+        if (show_progress) run_setup_gui(0, 0, NULL, NULL);
+        if (g_ui.worker_started) {
+            pthread_join(g_ui.worker, NULL);
+            g_ui.worker_started = 0;
+        }
+        if (g_ui.cancel_requested) return 0;
+    }
+    // An immediate game failure may reopen the same window as an error card.
+    g_ui.prewarming = g_ui.busy = g_ui.done_flag = g_ui.launch_after_ui = 0;
+    unsetenv("HALO3_PREWARM_ONLY");
 
     // If invoked from a terminal or headless mode, exec directly so stdout/stderr stream live.
     if (g_cfg.headless || isatty(STDOUT_FILENO) || isatty(STDERR_FILENO)) {
@@ -3214,6 +3892,8 @@ static int launch_game(void) {
 }
 
 int main(int argc, char **argv) {
+    g_orig_argc = argc;
+    g_orig_argv = argv;
     // Easy Setup passes the mode first. Initialization errors must be windowless too.
     prepare_only = argc > 1 && strcmp(argv[1], "--prepare") == 0;
     direct_play = argc > 1 && strcmp(argv[1], "--play") == 0;
