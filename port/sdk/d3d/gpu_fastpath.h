@@ -90,6 +90,8 @@ s_gpu_pipeline *gpu_fp_pack_graphics_pipeline(s_gpu_fastpath *fp, s_shader_pack 
 uint32_t gpu_fp_frame_count(const s_gpu_fastpath *fp);
 uint32_t gpu_fp_frame_index(const s_gpu_fastpath *fp);
 uint32_t gpu_fp_view_epoch(const s_gpu_fastpath *fp);
+uint64_t gpu_fp_device_local_bytes(const s_gpu_fastpath *fp);
+uint32_t gpu_fp_vram_pressure(s_gpu_fastpath *fp);
 bool gpu_fp_is_rendering(const s_gpu_fastpath *fp);
 uint64_t gpu_fp_bindless_serial(const s_gpu_fastpath *fp);
 uint32_t gpu_fp_bindless_revision(const s_gpu_fastpath *fp);

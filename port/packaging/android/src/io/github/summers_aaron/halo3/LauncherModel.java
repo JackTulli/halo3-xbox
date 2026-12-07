@@ -80,7 +80,7 @@ final class LauncherModel {
     }
     File incompatiblePack;
 
-    private static final int PREWARM_CHUNK_SIZE = 128;
+    private static final int PREWARM_CHUNK_SIZE = 384;
     private static final int MIN_PREWARM_CHUNK_SIZE = 16;
 
     private static final class ChunkResult {

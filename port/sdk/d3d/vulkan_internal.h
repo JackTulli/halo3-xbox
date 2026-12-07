@@ -469,6 +469,7 @@ struct s_vulkan_backend {
     uint32_t presentation;
     uint32_t validation;
     bool image_gather_extended;
+    bool no_mixed_demote_kill;
     bool has_bc;
     bool pwl_float16;
     bool fill_mode_non_solid;
@@ -526,7 +527,10 @@ struct s_vulkan_backend {
     uint32_t pipeline_library_fast_link; /* graphicsPipelineLibraryFastLinking */
     struct s_vulkan_descriptor_pools texture_set_pools; /* vulkan_texture_set_allocate */
     struct s_vulkan_descriptor_pools free_texture_pools; /* reset and reused instead of vkDestroyDescriptorPool */
-    uint32_t rebar_upload;                        /* nonzero when a >=1 GiB DEVICE_LOCAL|HOST_VISIBLE|COHERENT heap exists */
+    uint32_t rebar_upload;                        /* nonzero when a >=6 GiB DEVICE_LOCAL|HOST_VISIBLE|COHERENT heap exists */
+    uint64_t device_local_bytes;
+    uint32_t vram_budget_mb;                      /* optional HALO3_VRAM_BUDGET_MB clamp for testing / manual budget */
+    bool memory_budget;                           /* VK_EXT_memory_budget is enabled */
     bool load_op_none;
     uint32_t color_load_mask;
     struct {

@@ -83,8 +83,21 @@ struct s_vulkan_backend_storage {
     s_vulkan_backend backend;
     s_memexport_batch memexport;
     s_port_gpu_monitor *source_layouts;
+    s_port_gpu_monitor *pipeline_cache_lock;
 };
 static_assert(__is_standard_layout(s_vulkan_backend_storage), "backend storage must share its first member's address");
+
+static void pipeline_cache_lock(s_vulkan_backend *backend)
+{
+    auto *lock = reinterpret_cast<s_vulkan_backend_storage *>(backend)->pipeline_cache_lock;
+    if (lock) port_gpu_monitor_lock(lock);
+}
+
+static void pipeline_cache_unlock(s_vulkan_backend *backend)
+{
+    auto *lock = reinterpret_cast<s_vulkan_backend_storage *>(backend)->pipeline_cache_lock;
+    if (lock) port_gpu_monitor_unlock(lock);
+}
 
 static s_memexport_batch &memexport_batch(s_vulkan_backend *backend)
 {
@@ -755,7 +768,26 @@ static VkResult create_device(s_vulkan_backend *backend)
         backend->buffer_addresses = 1;
     }
     // Both the performance and translated packs can tessellate water.
-    enabled.features.features.tessellationShader = enabled.features.features.shaderClipDistance && supported.features.features.tessellationShader;
+    // Imagination PowerVR DXT hangs inside vkCreateGraphicsPipelines on water_templates patch
+    // pipelines and fails linking fragment shaders that mix OpKill with OpDemoteToHelperInvocation.
+    const bool is_powervr =
+        backend->driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY || backend->properties.vendorID == 0x1010u;
+    backend->no_mixed_demote_kill = is_powervr;
+    // Launch-day PowerVR DXT drivers (Vulkan 1.3.288 / 0x0065a190; fixed in Vulkan 1.4.303 / 0x0067ab5a)
+    // race inside VkPipelineCache when multiple threads build pipelines concurrently, corrupting entries
+    // or crashing CopyShaderState inside vkGetPipelineCacheData.
+    if (is_powervr &&
+        (VK_API_VERSION_MAJOR(backend->properties.apiVersion) < 1u ||
+         (VK_API_VERSION_MAJOR(backend->properties.apiVersion) == 1u &&
+          VK_API_VERSION_MINOR(backend->properties.apiVersion) < 4u))) {
+        auto *storage = reinterpret_cast<s_vulkan_backend_storage *>(backend);
+        if (!storage->pipeline_cache_lock)
+            storage->pipeline_cache_lock = port_gpu_monitor_create();
+        if (storage->pipeline_cache_lock)
+            vulkan_log(backend, "vulkan: serializing VkPipelineCache access on PowerVR Vulkan 1.3 driver");
+    }
+    enabled.features.features.tessellationShader =
+        !is_powervr && enabled.features.features.shaderClipDistance && supported.features.features.tessellationShader;
     // translated Xenos shaders: vertex streams and memexport by buffer device address, rectangle lists through
     // a geometry shader (shader pack version 3, xenos_spirv_abi.h)
     if (backend->xenos_requested) {
@@ -776,7 +808,14 @@ static VkResult create_device(s_vulkan_backend *backend)
             backend->xenos_abi6_supported = true;
         }
     }
+#ifdef __ANDROID__
+    // Mobile Vulkan drivers (e.g. Qualcomm Adreno qglc, PowerVR DDK) either fail shader linking on
+    // aliased dynamic-indexed UBO arrays or bloat VkPipelineCache by 20-50x (~250 MB per 384 pipes
+    // on Adreno 740). ARM Mali already uses reflected descriptor sets cleanly; keep desktop on.
+    int32_t source_tables = 0;
+#else
     int32_t source_tables = 1;
+#endif
     environment_integer("HALO3_VULKAN_SOURCE_TABLES", &source_tables);
     if (source_tables && supported.features.features.shaderUniformBufferArrayDynamicIndexing &&
         supported.features.features.shaderSampledImageArrayDynamicIndexing &&
@@ -788,13 +827,30 @@ static VkResult create_device(s_vulkan_backend *backend)
         vk.vkGetPhysicalDeviceProperties2(backend->physical_device, &props);
         // The two stage tables can coexist with ordinary reflected sets in a mixed pipeline.
         if (!enabled.features.features.robustBufferAccess || limits.robustBufferAccessUpdateAfterBind) {
+            // Keep source_page_size identical between compile_only prewarm and live gameplay so
+            // prewarmed SPIR-V array sizes and VkDescriptorSetLayouts always hit VkPipelineCache.
+            const uint32_t max_page =
+#ifdef __ANDROID__
+                2048u;
+#else
+                k_source_page_size;
+#endif
+            const uint32_t reserve_frames =
+#ifdef __ANDROID__
+                backend->frame_count > 2u ? backend->frame_count : 2u;
+#else
+                backend->frame_count > 3u ? backend->frame_count : 3u;
+#endif
+            const uint32_t reserve_xenos =
+                (backend->xenos_abi6_supported || supports_xenos_abi6(backend, supported))
+                    ? (XE_V6_IMAGES + XE_V6_SAMPLERS) : 0u;
             const uint32_t candidates[] = { k_source_page_size, 4096u, 2048u, 1024u, 512u, 256u };
             for (uint32_t n : candidates) {
-                if (n > k_source_page_size)
+                if (n > max_page)
                     continue;
                 if (vulkan_profile::source_table_limits(props.properties.limits, limits, n,
                         4*(k_source_vertex_indices + k_source_pixel_indices),
-                        6*n*backend->frame_count + (backend->xenos_abi6_supported ? XE_V6_IMAGES + XE_V6_SAMPLERS : 0))) {
+                        6*n*reserve_frames + reserve_xenos)) {
                     enabled.features.features.shaderUniformBufferArrayDynamicIndexing = VK_TRUE;
                     enabled.features.features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
                     enabled.vulkan12.descriptorBindingUniformBufferUpdateAfterBind = VK_TRUE;
@@ -818,7 +874,7 @@ static VkResult create_device(s_vulkan_backend *backend)
     backend->storage_write_without_format = enabled.features.features.shaderStorageImageWriteWithoutFormat != 0;
     backend->occlusion_precise = enabled.features.features.occlusionQueryPrecise != 0;
 
-    const char *extensions[5];
+    const char *extensions[8];
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT pipeline_library = {};
     pipeline_library.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT;
     uint32_t extension_count = 0;
@@ -842,6 +898,11 @@ static VkResult create_device(s_vulkan_backend *backend)
         if (has_extension(available, count, "VK_EXT_load_store_op_none")) {
             extensions[extension_count++] = "VK_EXT_load_store_op_none";
             backend->load_op_none = true;
+        }
+        if (vk.vkGetPhysicalDeviceMemoryProperties2 != 0 &&
+            has_extension(available, count, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) {
+            extensions[extension_count++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+            backend->memory_budget = true;
         }
         if (want_checkpoints) {
             if (has_extension(available, count, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME)) {
@@ -1783,13 +1844,20 @@ static VkResult create_pipeline_cache(s_vulkan_backend *backend, const void *dat
     VkPipelineCacheCreateInfo create = {};
     create.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
     if (data) {
-        VkPipelineCacheHeaderVersionOne header;
+        VkPipelineCacheHeaderVersionOne header = {};
         if (size >= sizeof(header)) memcpy(&header, data, sizeof(header));
+        const bool uuid_match = size >= sizeof(header) &&
+                                !memcmp(header.pipelineCacheUUID, backend->properties.pipelineCacheUUID, VK_UUID_SIZE);
         if (size < sizeof(header) || header.headerSize != sizeof(header) ||
             header.headerVersion != VK_PIPELINE_CACHE_HEADER_VERSION_ONE ||
             header.vendorID != backend->properties.vendorID || header.deviceID != backend->properties.deviceID ||
-            memcmp(header.pipelineCacheUUID, backend->properties.pipelineCacheUUID, VK_UUID_SIZE))
+            !uuid_match) {
+            vulkan_log(backend,
+                       "vulkan: ignoring pipeline cache (size=%u, hdr=%u/%u, dev=0x%x:0x%x vs 0x%x:0x%x, uuid=%u)",
+                       size, header.headerSize, header.headerVersion, header.vendorID, header.deviceID,
+                       backend->properties.vendorID, backend->properties.deviceID, (unsigned)uuid_match);
             data = nullptr;
+        }
     }
     create.initialDataSize = data != 0 ? size : 0;
     create.pInitialData = data;
@@ -1797,6 +1865,8 @@ static VkResult create_pipeline_cache(s_vulkan_backend *backend, const void *dat
     backend->pipeline_cache_loaded = result == VK_SUCCESS && data != nullptr;
     if (result != VK_SUCCESS && data != 0) {
         // Data from another driver or version is rejected by some drivers instead of being ignored: start empty.
+        vulkan_log(backend, "vulkan: vkCreatePipelineCache(initial=%u) failed (%s), starting empty",
+                   size, vulkan_result_string(result));
         create.initialDataSize = 0;
         create.pInitialData = 0;
         result = backend->vk.vkCreatePipelineCache(backend->device, &create, 0, &backend->pipeline_cache);
@@ -1876,9 +1946,13 @@ extern "C" VkResult vulkan_backend_create(const s_vulkan_backend_create_info *in
             if (backend->memory_properties.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
                 device_local_bytes += backend->memory_properties.memoryHeaps[h].size;
         }
+        backend->device_local_bytes = device_local_bytes;
+        int32_t vram_budget_setting = 0;
+        if (environment_integer("HALO3_VRAM_BUDGET_MB", &vram_budget_setting) && vram_budget_setting > 0)
+            backend->vram_budget_mb = (uint32_t)vram_budget_setting;
         if (!explicit_frames && info->frames_in_flight == 0 &&
             (backend->properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ||
-             device_local_bytes < (4096ull << 20))) {
+             device_local_bytes < (6144ull << 20))) {
             backend->frame_count = 2u;
             backend->frame_index = backend->frame_count - 1u;
         }
@@ -1931,9 +2005,11 @@ extern "C" VkResult vulkan_backend_create(const s_vulkan_backend_create_info *in
         submit_worker_start(backend);
     }
     const VkPhysicalDeviceProperties &properties = backend->properties;
-    vulkan_log(backend, "vulkan: using %s (%s, Vulkan %u.%u.%u)%s%s", properties.deviceName,
-               device_type_name(properties.deviceType), VK_API_VERSION_MAJOR(properties.apiVersion),
-               VK_API_VERSION_MINOR(properties.apiVersion), VK_API_VERSION_PATCH(properties.apiVersion),
+    vulkan_log(backend, "vulkan: using %s (%s, Vulkan %u.%u.%u, vendor=0x%04x, driver=%u/0x%08x, source_tables=%u)%s%s",
+               properties.deviceName, device_type_name(properties.deviceType),
+               VK_API_VERSION_MAJOR(properties.apiVersion), VK_API_VERSION_MINOR(properties.apiVersion),
+               VK_API_VERSION_PATCH(properties.apiVersion), properties.vendorID, (uint32_t)backend->driver_id,
+               properties.driverVersion, backend->source_indexing ? backend->source_page_size : 0u,
                backend->validation ? ", validation on" : "", backend->presentation ? ", presentation" : "");
     *out_backend = backend;
     return VK_SUCCESS;
@@ -2040,6 +2116,7 @@ extern "C" void vulkan_backend_destroy(s_vulkan_backend *backend)
     free(backend->pipeline_layout_index.slots);
     free(backend->persistent_sets);
     auto *storage = reinterpret_cast<s_vulkan_backend_storage *>(backend);
+    if (storage->pipeline_cache_lock) port_gpu_monitor_destroy(storage->pipeline_cache_lock);
     if (storage->source_layouts) port_gpu_monitor_destroy(storage->source_layouts);
     free(storage);
 }
@@ -2077,7 +2154,15 @@ extern "C" VkResult vulkan_backend_wait_idle(s_vulkan_backend *backend)
 
 extern "C" VkResult vulkan_backend_get_pipeline_cache(s_vulkan_backend *backend, void *data, size_t *size)
 {
-    return backend->vk.vkGetPipelineCacheData(backend->device, backend->pipeline_cache, size, data);
+    const size_t in_size = size ? *size : 0;
+    pipeline_cache_lock(backend);
+    const VkResult result = backend->vk.vkGetPipelineCacheData(backend->device, backend->pipeline_cache, size, data);
+    pipeline_cache_unlock(backend);
+    if (result != VK_SUCCESS) {
+        vulkan_log(backend, "vulkan: vkGetPipelineCacheData(data=%s, in=%zu, out=%zu) -> %s",
+                   data ? "buf" : "null", in_size, size ? *size : 0, vulkan_result_string(result));
+    }
+    return result;
 }
 
 extern "C" uint32_t vulkan_backend_pipelines_created(const s_vulkan_backend *backend)
@@ -2349,8 +2434,9 @@ extern "C" s_vulkan_buffer *vulkan_buffer_create(s_vulkan_backend *backend, uint
                                                  uint32_t memory_usage)
 {
     s_vulkan_functions &vk = backend->vk;
+    const bool pure_staging = memory_usage == k_vulkan_memory_upload && usage == VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     usage |= memory_usage == k_vulkan_memory_gpu ? (uint32_t)VK_BUFFER_USAGE_TRANSFER_DST_BIT : 0u;
-    if (backend->device_address)
+    if (backend->device_address && !pure_staging)
         usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
     if (s_vulkan_buffer *pooled = buffer_pool_take(backend, size, usage, memory_usage))
         return pooled;
@@ -2377,8 +2463,8 @@ extern "C" s_vulkan_buffer *vulkan_buffer_create(s_vulkan_backend *backend, uint
     switch (memory_usage) {
     case k_vulkan_memory_upload:
         required = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        if (usage == VK_BUFFER_USAGE_TRANSFER_SRC_BIT) {
-            // Pure DMA staging ring: stay out of DEVICE_LOCAL so 256 MiB BAR0 is never exhausted on laptops.
+        if (pure_staging) {
+            // Pure DMA staging ring / upload buffer: stay out of DEVICE_LOCAL so BAR0 and VRAM stay free.
             preferred = required;
             avoid = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
         } else if (backend->rebar_upload != 0) {
@@ -2401,9 +2487,9 @@ extern "C" s_vulkan_buffer *vulkan_buffer_create(s_vulkan_backend *backend, uint
     }
     uint32_t flags = 0;
 #ifdef HALO3_64BIT
-    buffer->memory = allocate_memory(backend, requirements, required, preferred, &flags, true, 0, avoid);
+    buffer->memory = allocate_memory(backend, requirements, required, preferred, &flags, !pure_staging, 0, avoid);
 #else
-    buffer->memory = allocate_memory(backend, requirements, required, preferred, &flags, true, avoid);
+    buffer->memory = allocate_memory(backend, requirements, required, preferred, &flags, !pure_staging, avoid);
 #endif
     if (buffer->memory == VK_NULL_HANDLE) {
         vulkan_buffer_destroy(backend, buffer);
@@ -4039,7 +4125,9 @@ static s_vulkan_pipeline *create_graphics_pipeline(s_vulkan_backend *backend, co
             return nullptr;
         }
     } else {
+        pipeline_cache_lock(backend);
         result = backend->vk.vkCreateGraphicsPipelines(backend->device, backend->pipeline_cache, 1, &create, 0, &handle);
+        pipeline_cache_unlock(backend);
         if (result == VK_SUCCESS)
             __atomic_fetch_add(&backend->pipelines_created, 1u, __ATOMIC_RELAXED);
     }
@@ -4212,8 +4300,10 @@ static VkPipeline create_library(s_vulkan_backend *backend, VkGraphicsPipelineCr
     create->flags |= VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | VK_PIPELINE_CREATE_RETAIN_LINK_TIME_OPTIMIZATION_INFO_BIT_EXT;
     create->basePipelineIndex = -1;
     VkPipeline handle = VK_NULL_HANDLE;
+    pipeline_cache_lock(backend);
     const VkResult result =
         backend->vk.vkCreateGraphicsPipelines(backend->device, backend->pipeline_cache, 1, create, 0, &handle);
+    pipeline_cache_unlock(backend);
     if (result != VK_SUCCESS) {
         vulkan_log(backend, "vulkan: pipeline library (%s) failed: %s", what, vulkan_result_string(result));
         return VK_NULL_HANDLE;
@@ -4396,8 +4486,10 @@ static VkPipeline link_libraries(s_vulkan_backend *backend, const VkPipeline *li
     create.layout = layout;
     create.basePipelineIndex = -1;
     VkPipeline handle = VK_NULL_HANDLE;
+    pipeline_cache_lock(backend);
     const VkResult result =
         backend->vk.vkCreateGraphicsPipelines(backend->device, backend->pipeline_cache, 1, &create, 0, &handle);
+    pipeline_cache_unlock(backend);
     if (result != VK_SUCCESS) {
         vulkan_log(backend, "vulkan: linking a pipeline from libraries%s failed: %s", optimize ? " (optimized)" : "",
                    vulkan_result_string(result));
@@ -4629,8 +4721,10 @@ extern "C" VkPipeline vulkan_compute_pipeline_create_handle(s_vulkan_backend *ba
     create.layout = layout;
     create.basePipelineIndex = -1;
     VkPipeline handle = VK_NULL_HANDLE;
+    pipeline_cache_lock(backend);
     VkResult result =
         backend->vk.vkCreateComputePipelines(backend->device, backend->pipeline_cache, 1, &create, 0, &handle);
+    pipeline_cache_unlock(backend);
     if (result != VK_SUCCESS) {
         vulkan_log(backend, "vulkan: vkCreateComputePipelines (%s) failed: %s", create.stage.pName,
                    vulkan_result_string(result));

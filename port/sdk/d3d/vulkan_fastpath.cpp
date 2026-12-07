@@ -1303,3 +1303,51 @@ bool gpu_fp_smaa(s_gpu_fastpath *fp, s_gpu_image *source, s_gpu_image *edges, s_
                            reinterpret_cast<s_vulkan_image *>(destination),
                            reinterpret_cast<s_vulkan_buffer *>(parameters), parameters_offset, width, height) != 0;
 }
+
+uint64_t gpu_fp_device_local_bytes(const s_gpu_fastpath *fp)
+{
+    return fp ? vk_of(fp)->device_local_bytes : 0ull;
+}
+
+uint32_t gpu_fp_vram_pressure(s_gpu_fastpath *fp)
+{
+    if (!fp)
+        return 0u;
+    const s_vulkan_backend *vk = vk_of(fp);
+    if (!vk->memory_budget || !vk->vk.vkGetPhysicalDeviceMemoryProperties2)
+        return 0u;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT budget = {};
+    budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+    VkPhysicalDeviceMemoryProperties2 props = {};
+    props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+    props.pNext = &budget;
+    vk->vk.vkGetPhysicalDeviceMemoryProperties2(vk->physical_device, &props);
+    uint64_t total_usage = 0, total_budget = 0;
+    uint64_t fallback_usage = 0, fallback_budget = 0;
+    const uint32_t heaps = props.memoryProperties.memoryHeapCount;
+    for (uint32_t h = 0; h < heaps && h < VK_MAX_MEMORY_HEAPS; ++h) {
+        const VkMemoryHeap &heap = props.memoryProperties.memoryHeaps[h];
+        if (!(heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT))
+            continue;
+        fallback_usage += budget.heapUsage[h];
+        fallback_budget += budget.heapBudget[h];
+        // Ignore small (e.g., 256 MiB) BAR0 sub-heaps when a primary VRAM heap exists.
+        if (heap.size >= (512ull << 20)) {
+            total_usage += budget.heapUsage[h];
+            total_budget += budget.heapBudget[h];
+        }
+    }
+    if (total_budget == 0) {
+        total_usage = fallback_usage;
+        total_budget = fallback_budget;
+    }
+    if (vk->vram_budget_mb != 0) {
+        const uint64_t cap = (uint64_t)vk->vram_budget_mb << 20;
+        if (total_budget == 0 || cap < total_budget)
+            total_budget = cap;
+    }
+    if (total_budget == 0)
+        return 0u;
+    const uint64_t pct = (total_usage * 100ull) / total_budget;
+    return pct > 1000u ? 1000u : (uint32_t)pct;
+}

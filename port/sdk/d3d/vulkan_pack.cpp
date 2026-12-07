@@ -9,12 +9,75 @@
 #include "vulkan_clip_distance.h"
 #include "particle_rows_spirv.h"
 
+// PowerVR DXT rejects fragment shaders that mix OpKill with OpDemoteToHelperInvocation when
+// the injected end-of-shader alpha-test helper is specialized on. Replace the helper's
+// `OpDemoteToHelperInvocation; OpBranch %merge` with `OpKill` and drop the extension/capability.
+static uint32_t *unify_mixed_kill_demote(const uint32_t *code, size_t size, size_t *out_size)
+{
+    enum {
+        OpExtension = 10, OpCapability = 17, OpBranch = 249, OpKill = 252,
+        CapDemote = 5379, OpDemote = 5380
+    };
+    const size_t words = size / sizeof(*code);
+    if (words < 5) return nullptr;
+    bool has_kill = false, has_demote = false, all_rewritable = true;
+    for (size_t i = 5; i < words;) {
+        const uint32_t n = code[i] >> 16, op = code[i] & 65535;
+        if (!n || n > words - i) return nullptr;
+        if (op == OpKill) has_kill = true;
+        else if (op == OpDemote) {
+            has_demote = true;
+            if (n != 1 || i + 1 >= words || (code[i + 1] & 65535) != OpBranch)
+                all_rewritable = false;
+        }
+        i += n;
+    }
+    if (!has_kill || !has_demote || !all_rewritable)
+        return nullptr;
+    auto *out = static_cast<uint32_t *>(malloc(size));
+    if (!out) return nullptr;
+    memcpy(out, code, 5 * sizeof(uint32_t));
+    size_t dst = 5;
+    for (size_t i = 5; i < words;) {
+        const uint32_t n = code[i] >> 16, op = code[i] & 65535;
+        if (op == OpCapability && n == 2 && code[i + 1] == CapDemote) {
+            i += n;
+            continue;
+        }
+        if (op == OpExtension && n == 10 &&
+            memcmp(&code[i + 1], "SPV_EXT_demote_to_helper_invocation", 36) == 0) {
+            i += n;
+            continue;
+        }
+        if (op == OpDemote && n == 1) {
+            out[dst++] = (1u << 16) | OpKill;
+            i += 1u + (code[i + 1] >> 16); // skip OpDemote + OpBranch
+            continue;
+        }
+        memcpy(out + dst, code + i, n * sizeof(uint32_t));
+        dst += n;
+        i += n;
+    }
+    *out_size = dst * sizeof(uint32_t);
+    return out;
+}
+
 // DXC declares ImageGatherExtended for ordinary samples with a constant offset.
 // Those samples only require Shader. Preserve the declaration on capable devices.
 static VkShaderModule source_module(s_vulkan_backend *backend, const uint32_t *code, size_t size, uint32_t stage)
 {
-    if (backend->image_gather_extended && (backend->clip_distance || stage > k_shader_pack_stage_pixel))
+    const bool need_kill_fix = backend->no_mixed_demote_kill && stage == k_shader_pack_stage_pixel;
+    if (!need_kill_fix && backend->image_gather_extended && (backend->clip_distance || stage > k_shader_pack_stage_pixel))
         return vulkan_shader_module_create(backend, code, size);
+    uint32_t *unified = nullptr;
+    if (need_kill_fix) {
+        size_t unified_size = 0;
+        unified = unify_mixed_kill_demote(code, size, &unified_size);
+        if (unified) {
+            code = unified;
+            size = unified_size;
+        }
+    }
     uint32_t *filtered = nullptr;
     if (!backend->image_gather_extended) {
         enum { Capability = 17, ImageGather = 96, ImageDrefGather = 97, SparseGather = 314, SparseDrefGather = 315 };
@@ -23,17 +86,19 @@ static VkShaderModule source_module(s_vulkan_backend *backend, const uint32_t *c
         const size_t words = size / sizeof(*code);
         for (size_t i = 5; i < words;) {
             const uint32_t n = code[i] >> 16, op = code[i] & 65535;
-            if (!n || n > words - i) return VK_NULL_HANDLE;
+            if (!n || n > words - i) { free(unified); return VK_NULL_HANDLE; }
             if (op == Capability && n == 2 && code[i + 1] == 25) declaration = i;
             // A custom pack may actually gather with an extended offset. Refuse that module.
             if ((op == ImageGather || op == ImageDrefGather || op == SparseGather || op == SparseDrefGather) &&
-                n > 6 && (code[i + 6] & extended_offsets))
+                n > 6 && (code[i + 6] & extended_offsets)) {
+                free(unified);
                 return VK_NULL_HANDLE;
+            }
             i += n;
         }
         if (declaration) {
             filtered = static_cast<uint32_t *>(malloc(size - 8));
-            if (!filtered) return VK_NULL_HANDLE;
+            if (!filtered) { free(unified); return VK_NULL_HANDLE; }
             memcpy(filtered, code, declaration * 4);
             memcpy(filtered + declaration, code + declaration + 2, (words - declaration - 2) * 4);
             code = filtered;
@@ -45,6 +110,7 @@ static VkShaderModule source_module(s_vulkan_backend *backend, const uint32_t *c
         emulated = vulkan_clip::emulate(code, size, &size);
         if (!emulated) {
             free(filtered);
+            free(unified);
             vulkan_log(backend, "vulkan: could not translate user clip planes for this shader");
             return VK_NULL_HANDLE;
         }
@@ -53,6 +119,7 @@ static VkShaderModule source_module(s_vulkan_backend *backend, const uint32_t *c
     VkShaderModule module = vulkan_shader_module_create(backend, code, size);
     free(emulated);
     free(filtered);
+    free(unified);
     return module;
 }
 
