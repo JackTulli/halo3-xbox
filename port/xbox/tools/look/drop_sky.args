@@ -1,0 +1,4 @@
+# No sky model in Valhalla: the console draws its gradient instead (HALO3_XBOX_SKY=gradient, the default).
+--drop=levels\multi\riverworld\sky\*
+--drop=levels\multi\snowbound\sky\bitmaps\stars
+--drop=levels\reference\lighting_reference\sky\bitmaps\clouds_altocumulus

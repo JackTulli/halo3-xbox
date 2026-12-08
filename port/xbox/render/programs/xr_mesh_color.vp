@@ -1,0 +1,37 @@
+!!VP1.1
+# XR_MESH_COLOR.VP
+#
+# The game's world and rigid meshes with a colour a vertex from another vertex
+# buffer (xr_mesh.c: an instance's baked light): xr_mesh.vp, the colour
+# (v[COL0]) times the constant one.
+#
+# (the constants are xr_mesh.vp's)
+#
+# (mpvis: h3_particle_alpha.py) The texture coordinates go to the second stage
+# too: a particle's alpha map is sampled where its base map is.
+# (mpvis: h3_particle_frames.py) times c[94] plus c[95] (xr_mesh.c: the first
+# texture's offset and an animated sheet's frame to the whole alpha map).
+SLT R1, v[OPOS], c[80].w;
+MAD R0, R1, c[82], v[OPOS];
+MUL R0, R0, c[83];
+ADD R0, R0, c[84];
+DP4 R2.x, R0, c[89];
+DP4 R2.y, R0, c[90];
+DP4 R2.z, R0, c[91];
+MOV R2.w, R0.w;
+DP4 R3.x, R2, c[76];
+DP4 R3.y, R2, c[77];
+DP4 R3.z, R2, c[78];
+DP4 R3.w, R2, c[79];
+MUL R3.xyz, R3, c[80];
+RCC R1.x, R3.w;
+MAD o[HPOS].xyz, R3, R1.x, c[81];
+MOV o[HPOS].w, R3.w;
+SLT R1, v[TEX0], c[80].w;
+MAD R0, R1, c[85], v[TEX0];
+MUL R0, R0, c[86];
+ADD o[TEX0], R0, c[87];
+MUL R2, R0, c[94];
+ADD o[TEX1], R2, c[95];
+MUL o[COL0], v[COL0], c[88];
+END

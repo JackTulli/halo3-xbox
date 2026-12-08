@@ -1,0 +1,6 @@
+# look128, Last Resort (zanzibar.map), before tier_a.args: the map's own sizes (the first match counts).
+# its own colour maps at 256 (disc 65 capped the map's own folder at 128; tier a gives other levels' 256)
+--raise=levels\multi\zanzibar\*=256
+# the glow (self-illumination) maps of the level textures at 128: their class keeps them at 32, a smear on a
+# lit strip seen up close
+--side=levels\*_illum=128

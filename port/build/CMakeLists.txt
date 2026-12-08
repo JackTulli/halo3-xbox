@@ -27,8 +27,15 @@ project(halo3_pc C CXX)
 #     (-fno-delete-null-pointer-checks), and a defined value in every local before its first store
 #     (-ftrivial-auto-var-init=zero): the Xbox code zeroes vectors as v ^ v of an unset v, which PowerPC computes as 0
 #     but an optimizer may fold to anything (GAME-CHANGES F89).
-add_compile_options(-msse2 -mfpmath=sse -fno-strict-aliasing -fwrapv -fno-delete-null-pointer-checks
-                    -ftrivial-auto-var-init=zero)
+if(HALO3_PORT_TARGET STREQUAL "xbox")
+  # The original Xbox's CPU is a Pentium III: SSE1 only. Floats still go to SSE registers (rounded per operation);
+  # doubles go to x87, so double arithmetic keeps extended intermediates (the game has few doubles; see port/xbox).
+  add_compile_options(-march=pentium3 -mfpmath=sse -fno-strict-aliasing -fwrapv -fno-delete-null-pointer-checks
+                      -ftrivial-auto-var-init=zero)
+else()
+  add_compile_options(-msse2 -mfpmath=sse -fno-strict-aliasing -fwrapv -fno-delete-null-pointer-checks
+                      -ftrivial-auto-var-init=zero)
+endif()
 
 get_filename_component(HALO3_REPO "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 set(HALO3_PORT "${HALO3_REPO}/port")
@@ -209,6 +216,12 @@ endif()
 # implemented by port/sdk/runtime/zlib_shim.cpp.
 file(GLOB halo3_gpu_sources CONFIGURE_DEPENDS "${HALO3_PORT}/shaders/*.cpp" "${HALO3_PORT}/sdk/d3d/vulkan_*.cpp"
      "${HALO3_PORT}/sdk/d3d/gpu_*.cpp" "${HALO3_PORT}/sdk/d3d/xenos_*.cpp" "${HALO3_PORT}/sdk/d3d/d3d12_*.cpp")
+if(HALO3_PORT_TARGET STREQUAL "xbox")
+  # The original Xbox draws with its own renderer (port/xbox/render), not the PC's Xenos frontend; the rest of the
+  # Xbox build (platform layer, renderer, link) is port/xbox/build.
+  include("${HALO3_PORT}/xbox/build/xbox.cmake")
+  return()
+endif()
 add_library(halo3_gpu OBJECT ${halo3_gpu_sources})
 if(HALO3_PORT_ARCH STREQUAL "x86_64")
   target_compile_definitions(halo3_gpu PRIVATE HALO3_64BIT=1)

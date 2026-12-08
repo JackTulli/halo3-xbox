@@ -421,7 +421,17 @@ void walk_control_struct(s_resource_walk *w, const uint8_t *base, uint32_t struc
                             w->stats->paged_blocks++;
                             w->stats->paged_elements += (uint32_t)count;
                         }
+                    } else if (w->stats && w->stats->claim_conflicts++ == 0) {
+                        w->stats->first_conflict_resource = w->resource_index;
+                        w->stats->first_conflict_struct = op.arg | which << 31;
+                        w->stats->first_conflict_offset = offset;
+                        w->stats->first_conflict_count = (uint32_t)count;
                     }
+                } else if (target == k_target_absent && w->stats && w->stats->absent_buffers == 1) {
+                    w->stats->first_absent_resource = w->resource_index;
+                    w->stats->first_absent_struct = op.arg | which << 31;
+                    w->stats->first_absent_offset = offset;
+                    w->stats->first_absent_count = (uint32_t)count;
                 }
             } else if (count < 0) {
                 record_error(w->stats, w->resource_index, k_port_resource_swap_error_bounds, (uint32_t)count);
@@ -619,8 +629,18 @@ bool same_view(const s_port_resource_zone_view &a, const s_port_resource_zone_vi
 
 bool build_page_index(const s_port_resource_zone_view *view, s_page_index *index)
 {
+    // PAGE INDEX FIT: the entries are counted first and only they are allocated. Room for two a resource was a tenth
+    // used in a converted map (Epitaph: 830 entries for 4345 resources, 10 KB of the 104 KB asked), and a 64 MB Xbox
+    // with Live on had no 104 KB left at the level's load: no index, and every page was then taken for the GPU's.
     const uint32_t resource_count = load_u32(view->zone + 0x58);
-    s_page_entry *entries = (s_page_entry *)malloc((size_t)resource_count * 2u * sizeof(s_page_entry) + 1u);
+    uint32_t needed = 0;
+    for (uint32_t r = 0; r < resource_count; r++) {
+        const uint8_t *entry = zone_resource(view, r);
+        const uint8_t *segment = entry ? resource_segment(view, entry) : NULL;
+        if (!segment || (int8_t)entry[0x12] < 0 || (int32_t)load_u32(entry + 0x18) <= 0) continue;
+        needed += ((int16_t)load_u16(segment) >= 0 ? 1u : 0u) + ((int16_t)load_u16(segment + 2) >= 0 ? 1u : 0u);
+    }
+    s_page_entry *entries = (s_page_entry *)malloc((size_t)needed * sizeof(s_page_entry) + 1u);
     if (!entries) return false;
     uint32_t count = 0;
     for (uint32_t r = 0; r < resource_count; r++) {
@@ -933,6 +953,76 @@ extern "C" int PORT_MS_ABI port_resource_swap_page(const s_port_resource_zone_vi
     // what a later map's page table takes over need not be converted again (port_resource_page_is_host_order)
     if (from_be) port_resource_page_mark_host_order(page_data, page_size);
     return ok;
+}
+
+// The original Xbox's page cache split (port/xbox/SMALL_CONSOLE.md): whether only the processor reads a page. 1: every
+// resource with a part on the page is of a type the GPU never reads in place (model_animation_tag_resource,
+// structure_bsp_tag_resources); 0: one of another type has a part there (textures and geometry, which the GPU reads,
+// or a type not known here: memory is the safe side), and *out_resource is that resource; -1: no resource has a part
+// on the page (*out_resource: the page's first resource when the answer is 1). The types are told by their identifiers (zone->resource_types, 0x1c bytes each, the identifier first).
+extern "C" int port_resource_page_class(const s_port_resource_zone_view *view, uint32_t page_index, uint32_t *out_resource)
+{
+    static const uint32_t processor_types[][4] = {
+        { 0x09439be6u, 0x3bda48b1u, 0x9947ad2eu, 0xa1280611u }, // model_animation_tag_resource
+        { 0x72d3359du, 0x5bcf4e28u, 0xa26904a5u, 0xd923e60cu }, // structure_bsp_tag_resources
+    };
+    const s_page_index *index = page_index_for_view(view);
+    if (!index) return 0;
+    uint32_t lo = 0, hi = index->count;
+    while (lo < hi) {
+        const uint32_t mid = (lo + hi) >> 1;
+        if (index->entries[mid].page < page_index) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo == index->count || index->entries[lo].page != page_index) return -1;
+    // (the page's first resource, unless one of the GPU's is found below)
+    if (out_resource) *out_resource = index->entries[lo].resource;
+    const uint32_t type_count = load_u32(view->zone + 0x04);
+    for (uint32_t i = lo; i < index->count && index->entries[i].page == page_index; i++) {
+        const uint32_t resource = index->entries[i].resource;
+        const uint8_t *entry = zone_resource(view, resource);
+        const int32_t type_index = entry ? (int8_t)entry[0x12] : -1;
+        const uint8_t *type = type_index >= 0 && (uint32_t)type_index < type_count
+                                  ? view_at(view, load_u32(view->zone + 0x08) + (uint32_t)type_index * 0x1cu, 0x1c)
+                                  : NULL;
+        bool processor = false;
+        // (the identifier as four longs in host order, or as the disc's bytes if the tag swap left them)
+        for (size_t t = 0; type && !processor && t < sizeof(processor_types) / sizeof(processor_types[0]); t++) {
+            bool host = true, disc = true;
+            for (uint32_t k = 0; k < 4; k++) {
+                const uint32_t value = load_u32(type + k * 4u);
+                host = host && value == processor_types[t][k];
+                disc = disc && value == __builtin_bswap32(processor_types[t][k]);
+            }
+            processor = host || disc;
+        }
+        if (!processor) {
+            if (out_resource) *out_resource = resource;
+            return 0;
+        }
+    }
+    return 1;
+}
+
+// A resource's owner, for a line that names it: the tag's group (four characters as a long) and its index
+// (zone->resources[resource].owner_tag: group at +0, index at +0xc). 0: no such resource.
+extern "C" int port_resource_owner(const s_port_resource_zone_view *view, uint32_t resource, uint32_t *out_group,
+                                   uint32_t *out_tag_index)
+{
+    const uint8_t *entry = zone_resource(view, resource);
+    if (!entry) return 0;
+    *out_group = load_u32(entry);
+    *out_tag_index = load_u32(entry + 0x0c);
+    return 1;
+}
+
+// The converter's mark for the same (port/xbox/tools/h3x_resources.py page_flags: 0x80 in the page record's flags,
+// layout_table.pages, 0x58 bytes each, the flags at +2): 1 marked, 0 not, -1 no such page.
+extern "C" int port_resource_page_marked(const s_port_resource_zone_view *view, uint32_t page_index)
+{
+    if (!view->layout || page_index >= load_u32(view->layout + 0x18)) return -1;
+    const uint8_t *record = view_at(view, load_u32(view->layout + 0x1c) + page_index * 0x58u, 0x58);
+    return record ? (record[2] & 0x80) != 0 : -1;
 }
 
 extern "C" int PORT_MS_ABI port_resource_paged_data_is_host_order(void)

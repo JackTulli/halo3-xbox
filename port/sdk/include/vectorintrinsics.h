@@ -32,7 +32,15 @@ static inline void port_vmx_store16(void *address, __vector4 value)
 #define __lvx(base, offset) port_vmx_load16((const char *)(base) + (offset))
 #define __stvx(vSrc, base, offset) port_vmx_store16((char *)(base) + (offset), (vSrc));
 
-#ifdef HALO3_64BIT
+/*
+ * The helpers below, inline, replace the calls into port/sdk/vmx/vmx128.cpp. The 64-bit builds always had them. The
+ * original Xbox build takes them too (HALO3_VMX_INLINE, port/xbox/build/xbox.cmake): a call there passed each
+ * 16-byte operand on the stack and returned through a pointer, which in the main menu was a sixth of the main
+ * thread's time and a tenth of the render thread's (port/xbox/src/nx_profile.c). Its processor has the
+ * single-precision vector instructions only (SSE1), so the compiler makes the integer ones from scalar code, and
+ * the three helpers written with 64-bit or SSE2 means (lvlx, lvrx, vctsxs) have forms of their own for it.
+ */
+#if defined(HALO3_64BIT) || defined(HALO3_VMX_INLINE)
 
 typedef float port_v4sf __attribute__((vector_size(16), aligned(1)));
 typedef unsigned int port_v4su __attribute__((vector_size(16), aligned(1)));
@@ -132,6 +140,45 @@ static inline void port_vmx_stvewx(__vector4 vSrc, void *base, int offset)
     __asm__ volatile("" : : : "memory");
 }
 
+#ifndef HALO3_64BIT
+/* without a 128-bit integer: the 16-byte block the address is in, then zeros; the result is its bytes from the
+ * address on (lvlx), or zeros and then its bytes before the address (lvrx) */
+static inline __vector4 port_vmx_lvlx(const void *base, int offset)
+{
+    const unsigned char *p = (const unsigned char *)base + offset;
+    unsigned int sh = (unsigned int)((__SIZE_TYPE__)p & 15u);
+    __vector4 out;
+    if (sh == 0u) {
+        __builtin_memcpy(&out, p, 16);
+        return out;
+    }
+    const unsigned char *aligned = p - sh;
+    __asm__ volatile("" : "+r"(aligned) : : "memory");
+    unsigned char buffer[32];
+    __builtin_memcpy(buffer, aligned, 16);
+    __builtin_memset(buffer + 16, 0, 16);
+    __builtin_memcpy(&out, buffer + sh, 16);
+    return out;
+}
+
+static inline __vector4 port_vmx_lvrx(const void *base, int offset)
+{
+    const unsigned char *p = (const unsigned char *)base + offset;
+    unsigned int sh = (unsigned int)((__SIZE_TYPE__)p & 15u);
+    __vector4 out;
+    unsigned char buffer[32];
+    __builtin_memset(buffer, 0, 16);
+    if (sh == 0u) {
+        __builtin_memcpy(&out, buffer, 16);
+        return out;
+    }
+    const unsigned char *aligned = p - sh;
+    __asm__ volatile("" : "+r"(aligned) : : "memory");
+    __builtin_memcpy(buffer + 16, aligned, 16);
+    __builtin_memcpy(&out, buffer + sh, 16);
+    return out;
+}
+#else
 static inline __vector4 port_vmx_lvlx(const void *base, int offset)
 {
     const unsigned char *p = (const unsigned char *)base + offset;
@@ -164,6 +211,7 @@ static inline __vector4 port_vmx_lvrx(const void *base, int offset)
     __builtin_memcpy(&out, &v, 16);
     return out;
 }
+#endif /* HALO3_64BIT */
 
 /* Floating-point arithmetic. */
 static inline __vector4 port_vmx_vaddfp(__vector4 VRA, __vector4 VRB)
@@ -470,6 +518,31 @@ static inline __vector4 port_vmx_vcfsx(__vector4 VRB, unsigned short scale)
     return port_vmx_from_v4sf(__builtin_convertvector(port_vmx_to_v4si(VRB), port_v4sf) * fvec);
 }
 
+#ifndef HALO3_64BIT
+/* a lane at a time: the scale is a power of two, so the product is exact in single precision, and the conversion
+ * of one float to an integer is an SSE1 instruction (the four at once is SSE2's) */
+static inline __vector4 port_vmx_vctsxs(__vector4 VRB, unsigned int scale)
+{
+    unsigned int fbits = (127u + (scale & 31u)) << 23;
+    float factor;
+    __builtin_memcpy(&factor, &fbits, 4);
+    __vector4 out;
+    for (int i = 0; i < 4; i++) {
+        float scaled = VRB.v[i] * factor;
+        int res;
+        if (scaled != scaled)
+            res = 0;
+        else if (scaled >= 2147483648.0f)
+            res = 2147483647;
+        else if (scaled <= -2147483648.0f)
+            res = (int)0x80000000u;
+        else
+            res = (int)scaled;
+        out.u[i] = (unsigned int)res;
+    }
+    return out;
+}
+#else
 static inline __vector4 port_vmx_vctsxs(__vector4 VRB, unsigned int scale)
 {
     typedef float port_v4sf_a16 __attribute__((vector_size(16)));
@@ -488,6 +561,26 @@ static inline __vector4 port_vmx_vctsxs(__vector4 VRB, unsigned int scale)
     res = ((res & ~ge_max) | (int_max & ge_max)) & not_nan;
     return port_vmx_from_v4su(res);
 }
+#endif /* HALO3_64BIT */
+
+#ifdef HALO3_VMX_INLINE
+/* The registers Havok's code keeps for itself (/QVMXReserve): a thread's bank of 128, from the one call. */
+#ifdef __cplusplus
+extern "C" void *port_vmx_reg_bank(void);
+#else
+void *port_vmx_reg_bank(void);
+#endif
+
+static inline __vector4 port_vmx_get_reg(int reg)
+{
+    return ((const __vector4 *)port_vmx_reg_bank())[reg & 127];
+}
+
+static inline void port_vmx_set_reg(int reg, __vector4 value)
+{
+    ((__vector4 *)port_vmx_reg_bank())[reg & 127] = value;
+}
+#endif
 
 #ifndef PORT_VMX128_IMPL
 
@@ -537,12 +630,17 @@ static inline __vector4 port_vmx_vctsxs(__vector4 VRB, unsigned int scale)
 #define __lvlx(base, offset) port_vmx_lvlx((base), (offset))
 #define __lvrx(base, offset) port_vmx_lvrx((base), (offset))
 
+#ifdef HALO3_VMX_INLINE
+#define __VMXGetReg(reg) port_vmx_get_reg((reg))
+#define __VMXSetReg(reg, value) port_vmx_set_reg((reg), (value))
+#endif
+
 #undef __loadunalignedvector
 #undef __storeunalignedvector
 #define __loadunalignedvector(ptr) port_vmx_load16((ptr))
 #define __storeunalignedvector(v, ptr) port_vmx_store16((ptr), (v))
 
 #endif /* !PORT_VMX128_IMPL */
-#endif /* HALO3_64BIT */
+#endif /* HALO3_64BIT || HALO3_VMX_INLINE */
 
 #endif

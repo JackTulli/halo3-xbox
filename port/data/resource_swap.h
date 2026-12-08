@@ -80,6 +80,11 @@ struct s_port_resource_swap_stats {
     uint32_t first_error_resource;
     uint32_t first_error_kind;       /* e_port_resource_swap_error */
     uint32_t first_error_value;
+    /* (swap_trace.py) paged blocks whose data another block had claimed (left as they are), and references into a
+       part not supplied: the first of each (resource, element struct, offset in its part, count) */
+    uint32_t claim_conflicts;
+    uint32_t first_conflict_resource, first_conflict_struct, first_conflict_offset, first_conflict_count;
+    uint32_t first_absent_resource, first_absent_struct, first_absent_offset, first_absent_count;
 };
 
 enum e_port_resource_swap_error {

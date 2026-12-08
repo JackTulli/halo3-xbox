@@ -101,6 +101,22 @@ static inline unsigned int compute_cr6(const __vector4 &mask)
     return all_true ? 0x80u : (all_false ? 0x20u : 0u);
 }
 
+#if defined(PORT_XBOX)
+// The original Xbox: plain single-precision arithmetic. The two functions below reproduce the Xbox 360's vector
+// unit bit for bit (denormals flushed on every operand and result; multiply-add fused, through doubles), which the
+// other builds want so that a simulation matches the Xbox 360's. The console has no one to match but itself, its
+// processor has no double-precision vector unit (doubles go through the x87), and in the main menu these two were
+// more than a third of the main thread's time and a tenth of the render thread's (port/xbox/src/nx_profile.c).
+static inline float vmx_flush(float x)
+{
+    return x;
+}
+
+static inline float vmx_fma(float a, float b, float c)
+{
+    return a * b + c;
+}
+#else
 // VMX128 runs in non-Java mode (VSCR[NJ] = 1): denormal inputs and results are flushed to zero, keeping the sign.
 // The Xenon scalar FPU does not flush, so only the vector intrinsics apply this (Xenia: ppc_emit_altivec.cc, NJ).
 static inline float vmx_flush(float x)
@@ -129,6 +145,7 @@ static inline float vmx_fma(float a, float b, float c)
     }
     return (float)s;
 }
+#endif
 
 // vmaxfp / vminfp: a NaN operand gives that NaN made quiet; +0 orders above -0 (AltiVec PEM; Xenia vmaxfp).
 static inline float vmx_max(float a, float b)

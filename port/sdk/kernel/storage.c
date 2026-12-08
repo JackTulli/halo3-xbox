@@ -440,7 +440,11 @@ port_dword PORT_MS_ABI XMountUtilityDrive(port_dword flags, port_dword bytes_per
     char base[PORT_STORAGE_PATH];
     char c0[PORT_STORAGE_PATH];
     char c1[PORT_STORAGE_PATH];
-    if (!port_resolve_data_root(base) || !port_join_subpath(c0, base, "cache0") || !port_join_subpath(c1, base, "cache1"))
+    // (HALO3_UTILITY: the utility drive somewhere else than the data folder; the original Xbox puts it on a cache
+    // partition, where the copied maps have room)
+    const char *utility = getenv("HALO3_UTILITY");
+    int based = utility != 0 && utility[0] != 0 ? port_copy_trimmed_root(base, utility) : port_resolve_data_root(base);
+    if (!based || !port_join_subpath(c0, base, "cache0") || !port_join_subpath(c1, base, "cache1"))
         return PORT_ERROR_PATH_NOT_FOUND;
 
     int dual = (flags & 0x10ul) != 0;
@@ -480,11 +484,33 @@ port_dword PORT_MS_ABI XMountUtilityDriveEx(port_dword flags, port_dword bytes_p
     return XMountUtilityDrive(flags, bytes_per_cluster, file_cache_size);
 }
 
+#if defined(PORT_XBOX)
+// (h3_campaign.py) the original Xbox (port/xbox/src/xbox_storage.c): the volume that holds a folder, flushed
+unsigned long port_xbox_flush_volume(const char *folder);
+#endif
+
 port_dword PORT_MS_ABI XFlushUtilityDrive(void)
 {
     port_storage_lock();
     int mounted = port_utility_mounted;
+#if defined(PORT_XBOX)
+    // (h3_campaign.py) the console's file cache keeps what was written until a flush, and a console is switched off
+    // at its button without closing anything: the game asks for this flush after a map copy's header, so what it
+    // wrote reaches the disk now (it did nothing here before)
+    char flush0[PORT_STORAGE_PATH];
+    char flush1[PORT_STORAGE_PATH];
+    int flush_dual = port_utility_dual;
+    __builtin_memcpy(flush0, port_cache0_root, sizeof(flush0));
+    __builtin_memcpy(flush1, port_cache1_root, sizeof(flush1));
+#endif
     port_storage_unlock();
+#if defined(PORT_XBOX)
+    if (mounted) {
+        port_xbox_flush_volume(flush0);
+        if (flush_dual && flush1[0] != flush0[0])
+            port_xbox_flush_volume(flush1);
+    }
+#endif
     return mounted ? PORT_ERROR_SUCCESS : PORT_ERROR_MEDIA_OFFLINE;
 }
 

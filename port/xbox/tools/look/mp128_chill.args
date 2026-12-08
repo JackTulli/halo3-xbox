@@ -1,0 +1,21 @@
+# look128, Narrows (chill.map), before tier_a.args: the map's own sizes (the first match counts).
+# its own colour maps at 512 (disc 65 capped the map's own folder at 128; tier a gives other levels' 256)
+--raise=levels\multi\chill\*=512
+# vehicles, weapons (third person, on the ground) and the game-type objects at 256 (64)
+--raise=objects\vehicles\*=256
+--raise=objects\weapons\*=256
+--raise=objects\multi\*=256
+# the terrain's colour maps and grain layers, and the baked albedos, at 512 (256)
+--terrain-side=512
+--terrain-layer-side=512
+--terrain-layer-budget=3
+--albedo-texels=262144
+# the other levels' colour maps its surfaces use, at 512 as its own (tier a: 256)
+--raise=levels\multi\*=512
+--raise=levels\solo\*=512
+# the glow (self-illumination) maps of the level textures at 128: their class keeps them at 32, a smear on a
+# lit strip seen up close
+--side=levels\*_illum=128
+# crates, barrels, shield generators and the map's own objects (man cannons, doors, lifts) at 128 (64)
+--raise=objects\gear\*=128
+--raise=objects\levels\*=128

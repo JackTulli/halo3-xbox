@@ -1,0 +1,1037 @@
+# A console of 64 MB
+
+What the main menu costs in memory, what was cut to make it load on a stock console, and how it was
+measured. All figures are from the hidden rig (xemu, BIOS Complex 4627, `RIG_MEM=64`), 2026-11-30.
+A level (Valhalla) does not fit yet; the last section says by how much.
+
+## Which consoles this is about
+
+`reserve_pool()` (port/xbox/src/nx_kernel.c) finds the pool one of three ways. Only the last is
+"a console of 64 MB" here: the kernel reports 64 MB and the probe above it finds no memory, so the
+pool is one contiguous block of the kernel's own free memory. That path sets `pool_small`, and
+`xbox_memory_small()` is what every cut below asks. A 128 MB console, and the emulator set to
+128 MB (whose kernel also reports 64), take the other paths and nothing below changes for them,
+except the two items marked "all consoles". `HALO3_XBOX_SMALL=0` on the disc (halo3-xbox.txt)
+runs a 64 MB console with the sizes of a larger one.
+
+## Before: where 64 MB went (the main menu)
+
+| | KB |
+|---|---|
+| the console | 65,536 |
+| the kernel and what it holds before the title runs | 2,236 |
+| the program's image | 23,408 |
+| free at start-up | 39,892 |
+
+The image: code 7,252, constants 420, initialized data 1,082, zeroed data 14,615 (the largest
+pieces: Havok's pools 4,558, the network's session objects 1,403, System Link's sockets 1,302,
+frame interpolation 733).
+
+The game's pool, fixed blocks (the log's `pool:` lines, named with halo3.map):
+
+| stage | block | KB | who |
+|---|---|---|---|
+| 1 | game state | 16,320 | game_state_allocate_buffer: header 64, region 1 2,048, region 2 1,856, shared region 4,096 and its two mirrors 8,192 |
+| 1 | runtime state | 3,008 | shell_initialize |
+| 1 | the shell's physical stage | 1,728 | shell_initialize |
+| 1 | Xbox 360 command-buffer cache | 1,792 | c_rasterizer_xenon_memory::initialize |
+| 1 | sound cache | 1,024 | sound_cache_new |
+| 1 | Havok (shell) | 320 | shell_initialize |
+| 1 | network: views, heap | 64 + 1,536 | network_memory_initialize |
+| 1 | resource manager, loading screen | 64 + 64 + 64 | c_physical_memory_allocation::allocate, rasterizer_main_initialize_loading_resources |
+| 1 | the renderer's region | 512 | render_initialize |
+| 4 | "optional cache" (the map copy's buffer) | 1,344 | s_async_xoverlapped_memory::set_mode |
+| 4 | network, shared | 64 + 704 | network_memory_shared_initialize |
+| 4 | interface pool | 4,160 | user_interface_memory_initialize |
+| 4 | online files | 320 | c_online_file_manager |
+| 5 | the map's tags | 6,208 | scenario_tags_load |
+| 5 | language pack | 64 + 192 | c_language_pack::load_data |
+| | **fixed** | **39,552** | |
+| 6 | the map's resources (page cache) | 11,636 + up to 856 | the converted menu's 11.36 MB, and the manager's own tables |
+
+Outside the pool with the menu up: about 12 MB on a 64 MB console (13.5 with the 128 MB layout's
+2 MB texture cache): three frame buffers 3,600 and the push buffer 512, the depth buffer 1,200,
+the renderer's texture cache 512, the game's own Direct3D resources 2,046 (a 384x384 and a 512x512
+texture, vertex and index buffers), thread stacks 2,200, the heap 1,400, drives, network and log
+250.
+
+So the menu wanted 23.4 (image) + 51.2 (pool) + 12 (outside) = 86.6 MB of the 63.3 the kernel
+leaves: 23.3 MB too much. The first run at 64 MB stopped at stage 4 (the pool was 27,584 KB, its
+first stage alone 26,496).
+
+## After
+
+| | KB |
+|---|---|
+| the program's image, committed | 17,656 |
+| free at start-up | 45,640 |
+| the pool | 35,008 (45,640 less the margin, in 64 KB) |
+| fixed blocks | 25,728 |
+| the page cache's block | what is left: 9,280; the cut-down menu needs 8,104 and the tables |
+| left outside the pool | 10,632; about 1.1 MB of it free with the menu up |
+
+### What was cut, and what each gave
+
+The program's image (KB):
+
+- **System Link's socket inboxes: 1,272, all consoles.** `g_lan` held sixteen sockets' inboxes
+  (64 datagrams each). A socket's inbox is now allocated when the socket is first made
+  (port/sdk/online/lan.c, PORT_XBOX only). On the console no socket is made today (the host side
+  is stubs).
+- **Frame interpolation's records: 732, all consoles.** Allocated at the first frame that
+  interpolates or traces (port/xbox/override/extra/high_hz_interpolation.cpp). Interpolation is
+  off on the console, so nothing is allocated.
+- **Havok's runtime pool: 3,084, given back.** 450 pages of 8 KB inside the executable; the menu
+  takes 6, a Valhalla game 70. A 64 MB console keeps 64: the pool starts with its last 386
+  pages counted as taken (it takes small pages from the first up, large ones from the last down,
+  and stops at 450 in all), its "how full" answers are of the 64, and the 386 untouched pages are
+  returned to the kernel (below).
+- **Havok's overflow pool: 668, given back.** 800 KB of zeroed data, empty with the menu up and
+  in a Valhalla game; 128 KB are kept.
+
+"Given back": the kernel commits a title's image page by page and takes pages back the same way
+(XFreeSection does it for a section: NtFreeVirtualMemory, MEM_DECOMMIT). `xbox_release_pages`
+does that for the whole pages inside a range, in `reserve_pool()` before the pool is measured,
+so the pool gets them. The override that cuts a buffer names its untouched part
+(`xbox_havok_small_range`). A touch of such a page is an access violation at its address.
+
+The pool's fixed blocks, 39,552 -> 25,728 (KB saved):
+
+- **Game state: 5,568.** One mirror of the shared region instead of two (4,096); the region and
+  its mirror 3,375 KB each instead of 4,096 (1,280: 3,349 are in use, in the menu and in a
+  Valhalla game alike); region 1 1,856 instead of 2,048 (192: 1,760 in use)
+  (override/tu/blamlibxbox/game_state.cpp). With one mirror the render thread's hand-off is slow
+  (notes/ONE_MIRROR_NOTES.md), so on such a console **the main thread draws**: the game's own
+  single-threaded loop (main_loop -> c_rasterizer::dispose: the pass, the copy to the mirror, the
+  frame), asked for by bit 1 of g_single_thread_request_flags. `HALO3_XBOX_MAIN_THREAD_DRAWS=1`
+  tries it on any console, `=0` keeps the render thread. 36.5 ms a frame at the menu on the rig
+  on a quiet afternoon; against 128 MB under the same load, below ("The menu at 64 MB against
+  128 MB").
+- **Interface pool: 3,072.** 1 MB instead of 4. It had held 51 KB at the menu and 661 KB in the
+  Custom Games lobby. The 10 MB the shell asks of it at every main-menu map
+  (user_interface_initialize_for_new_map: `g_gui_custom_bitmap_storage_data.buffer`) is not asked
+  for on such a console (override/tu/interfacelibxbox/user_interface_memory.cpp): it is the Xbox
+  360 D3DX's scratch for decoding a picture file, lent to the shell allocator hook while
+  D3DXLoadSurfaceFromFileInMemory runs, and the port's decoder (port/sdk/d3d/d3dx_image.cpp) takes
+  its memory from the heap and never reads it. The storage keeps buffer 0 as after a refusal, so
+  nothing else changes: only the log's "THE UI'S MEMORY POOL IS FULL: bytes asked 00a00000" is
+  gone (a larger console's 4 MB pool still refuses it and says so).
+- **The shell's physical stage: 1,664.** 64 KB instead of 1,728: nothing had taken a byte of it,
+  in the menu or in a Valhalla game. What does not fit is refused and logged.
+- **Xbox 360 command-buffer cache: 1,728, and 704 of the runtime state.** The console's renderer
+  draws the game's meshes itself; the cache had taken no request, in the menu or in a game. 64 KB
+  and 4 KB are kept and both are marked full, so a draw that asked would be drawn uncached, the
+  game's own path for a full cache.
+- **Map copy buffer: 1,088.** 128 KB instead of 1 MB for the copy to the utility drive, and the
+  pool it comes from to fit.
+
+Outside the pool:
+
+- **Two frame buffers instead of three: 1,200**, and **nxdk's text screen as the depth buffer:
+  1,200** (port/xbox/src/nx_gpu.c; the 720p code's two modes, now also at 480 on such a console;
+  `HALO3_XBOX_TWO_BUFFERS=0`, `HALO3_XBOX_SHARED_DEPTH=0` undo them). The text screen shows only
+  before the game does and after a stop, when it is cleared first.
+- **The tag conversion's working tables: 1 to 2 MB at one moment.** They are kept in the part of
+  the pool nothing has taken yet while a map loads, not in the heap
+  (port/data/cache_swap.cpp port_cache_swap_set_scratch, set by the override of cache_files.cpp).
+  Before that the menu's tags failed to convert whenever the margin was under 10 MB.
+- The margin: `XBOX_POOL_FREE_MARGIN_SMALL`, 10.375 MB (the larger consoles' stays 12).
+
+The map (port/xbox/tools/h3x_resources.py, local/h3x/mainmenu.next.map): 11.36 -> 7.91 MB
+necessary: the two emblem sheets at 32 a side, no data for bump maps, and **no Elite**: the
+scenario's three Elite bipeds (mp_elite, dervish, elite_cheap) are not placed (`--unplace`) and
+their models, animations and textures get no data (`--drop`). A placed biped is animated from
+the map's first tick: with the data dropped and the bipeds still placed the menu stopped in
+`c_channel_base::internal_apply_weighted_node_orientations`.
+
+### The menu at 64 MB against 128 MB
+
+The same cut-down menu (local/h3x/mainmenu.next.map) at both sizes, one run after another on the rig
+(h3x-work/rig/menu_run.sh), 2026-11-30. Other agents' emulators shared the rig's four
+processors, so the times swing with them: compare runs of one row's pair, not rows with each other.
+"Steady" is from frame 600 on, after the menu's load (the renderer's line every 600 frames).
+
+| | 64 MB | 128 MB | 128 MB drawing as 64 MB does |
+|---|---|---|---|
+| 19:28-19:45, load average 5 to 7 (r64c, r128c): ms a frame, steady | 148.6, 146.1, 147.8 | 178.4, 164.3 | |
+| 18:00-18:40, load average 15 to 17 (r64b, r128a, r128m): ms a frame, steady | 411 | 345 | 405 |
+| frames that waited for their buffer, of 600 (load 5 to 7; 15 to 17) | 4 to 8; 173 | 0 to 3; 1 | 102 |
+| screen draws, of them without their texture, a 600-frame window | 11,400, 600 | 11,400, 600 | 11,400, 600 |
+| mesh parts not drawn for want of a texture, a window | 4,610 to 5,187 | 3,915 to 5,379 | 4,750 |
+| "THE UI'S MEMORY POOL IS FULL" | no | yes (the 10 MB scratch) | yes |
+
+So with the rig less loaded the 64 MB menu is the faster of the two (about 147 ms a frame against
+164 to 178), and under five emulators at once it was the slower (411 against 345, and 405 for the
+128 MB layout drawing as 64 MB does: `HALO3_XBOX_MAIN_THREAD_DRAWS=1`, `HALO3_XBOX_TWO_BUFFERS=1`,
+`HALO3_XBOX_SHARED_DEPTH=1`). With two buffers a frame waits for the previous one to leave the
+screen, which on a starved host (the GPU is a thread of the emulator) is often; with the host less
+busy it almost never happens. Pictures: r64b.png and r128m.png show the same moment of the menu's
+camera path (both draw on the main thread), r128a.png a later one; r64c.png and r128c.png the
+final program; e64b.1.png the menu at 64 MB on the way to Forge.
+
+The sampling profiler (p64, p128: `HALO3_XBOX_PROFILE=60`, the same menu, under the heavy load)
+says where the time goes. At both sizes the processor is never idle with the menu up (the kernel's
+idle loop under 1% of a report), so a frame is as long as the work in it. At 64 MB the main thread
+can run at 96 to 98% of the ticks and waits at 1 to 4%; 11% of its samples are the copy of the
+shared state into the one mirror (memcpy from xbox_mirror_copy), 5% the push buffer waiting for
+room (ensure_room), the rest the game's own work and the drawing. At 128 MB the main thread spends
+32 to 38% of its samples copying into the two mirrors (it publishes at every pass of its loop),
+while the render thread draws. That copy is why the smaller console can come out ahead. The halted
+render thread of a 64 MB console takes no time (3 ms in a minute).
+
+What is not drawn is the same at both sizes, and is the renderer's, not memory's: one screen draw
+a frame without its texture (bitmap "no texture (Xbox 360 format 18287fb2, 160x120)", a picture the
+game makes at run time in the heap, 8_8_8_8_AS_16_16_16_16), and the mesh parts whose material has
+no diffuse map (render_mesh.cpp texture_state 1: self-illuminated and effect materials, the
+"untextured: material ... reason 1" lines).
+
+### What to watch
+
+- The page cache's block is what the pool has left after the fixed blocks, and the cut-down menu
+  fits it with about 300 KB to spare. A console whose kernel leaves less free at start-up than the
+  rig's (10,472 pages) by more than that will show "THIS MAP DOES NOT FIT IN MEMORY YET".
+- About 1.1 MB stays free outside the pool with the menu up. Everything made at run time through
+  XPhysicalAlloc comes from there.
+- The three region sizes and the runtime state's are close to what is in use (98, 109 and 114 KB
+  to spare). The amounts in use were the same in the menu and in a Valhalla game.
+- Not tried on a real 64 MB console. What the rig cannot show: the kernel's free memory there,
+  and anything that depends on the processor's caches.
+
+## A level on 64 MB: not yet
+
+When a game starts, the pool's fourth stage is made again for the game (network shared 64 + 704,
+the interface pool 1,088; no map copy buffer, no online files): 1,856 KB, so the fifth stage has
+**16,320 KB** for the level's tags, the language pack (192 in a game) and the page cache's block
+with the resource manager's tables (e64a.log: "16320 KB left in the stage" before the tags; the
+pool is 35,008 KB). What the converted levels need (local/h3x, their reports):
+
+| map | tags | resources necessary | together | short by |
+|---|---|---|---|---|
+| Valhalla, riverworld.next.map (crossplay cuts only) | 18,112 | 31,440 | 49,552 | about 34 MB |
+| Epitaph, salvation.next.map (64 MB-only gameplay cuts) | 14,272 | 17,616 | 31,888 | 16.8 MB (tried) |
+| Epitaph at the converter's measured floor (below) | 14,272 | 14,040 | 28,312 | about 13 MB |
+
+(plus the resource manager's own tables and control data at the far end of the page cache's block:
+1,176 KB with the menu, 1,060 KB with Epitaph.) Valhalla stops at its tags: "THIS MAP DOES NOT FIT
+IN MEMORY YET. Its tags need 18 MB; the console has 15 MB left for them and the map's resources"
+(xbox_tags_do_not_fit; f64.game.png). Epitaph was tried (h3x-work/rig/e64.sh, e64a.log,
+e64a.3.png): its 14,272 KB of tags load, the language pack takes 192 KB, and the page cache's block
+is the last 1,856 KB, of which the tables take 1,060 and the cache gets 796 KB against the 17,616
+necessary: "THE PAGE CACHE COULD NOT BE SIZED", then "THIS MAP DOES NOT FIT IN MEMORY YET. Its
+resources need 18 MB at once" (xbox_page_cache_check). Short by 16.8 MB, measured. (Its message
+said "the console has 9 MB for them": the room it names was the largest block since start-up, the
+menu's; it is now the current map's, nx_kernel.c xbox_pool_log, and says 1 MB: e64b.4.png.)
+
+What it would take for Epitaph, every item for a console of 64 MB only, with what each would give
+(estimates where not measured):
+
+| item | gives | what it costs, what it needs |
+|---|---|---|
+| the game state's mirror (3,375 KB) made copy-on-write or dropped while the main thread draws | 3.3 MB | the renderer writes into its copy (nx_kernel.c xbox_mirror_copy's comment), so the mirror cannot simply be the primary: a write must go to a page of its own; page faults in the window, handled and resumed |
+| the converter's floor for Epitaph (local/smallmap: `--geometry-strip all`, no objective game types) | 3.5 MB | geometry_sampling.cpp must read stripped level vertices; no CTF, Oddball or Assault on that map |
+| the tag section rebuilt without what the console never reads (the Xbox 360 shaders' microcode next to the shader templates, 1.94 MB; the cache builder's padding, 1.53 MB) | up to 3.4 MB | a packer that moves every tag: those blocks carry raw addresses the swap tables do not describe (h3x_tagpack.py's head) |
+| the tags of what the converter drops (Forge palettes, the weapons only custom options name, the Elite, the Monitor) | 1 to 3 MB (not measured) | the same packer |
+| the sound cache (1 MB, stage 1) given back in a level with no sound | 1 MB | the cache is made once at start-up and kept for the menu's music |
+| the interface pool at 512 KB in a game (the lobby needs 661 KB) | 0.5 MB | the pool is made again with each map's configuration: a size by configuration |
+| the code: the link keeps whole objects; with function sections, the functions nothing references at the image's end and given back | 1 to 2 MB (not measured) | a change of the build for every console (code addresses move) |
+| the zeroed data still zero with the menu up (network session objects 690, preferences 344, profiles 250 KB) | about 1 MB | an override per buffer, as for Havok's pools |
+| the halted render thread's stack (400 KB) | 0.3 MB | the render thread draws until the main loop's first pass halts it |
+| the resource manager's tables (1,060 KB for Epitaph) | not studied | what they are sized by is not known yet |
+| 16-bit frame buffers | 0.6 to 1.2 MB | colour banding |
+
+That is about 15 to 18 MB: Epitaph would need very nearly all of it, and Valhalla (34 MB short)
+cannot get there this way. Also: Havok's runtime pool keeps 64 pages on such a console, and a
+Valhalla game took 70 (128 MB rig, g128b.log): a level would need the cut eased a little.
+
+## The hard disk as memory: a level at 64 MB, more room at 128 MB
+
+Epitaph loads and plays at 64 MB (the rig, 2026-11-30 and 2026-12-01: h3x-work/paging/mg3.15.png, mg3.11.png). What it took:
+
+- **the pager** (port/xbox/src/nx_pager.c): processor-only memory on the hard disk, in a swap file, with a few
+  megabytes of memory for the pages in use: a level's tags (Epitaph's 14,272 KB; a console of 64 MB only), and four
+  blocks moved out of the pool into an area of addresses below its window: the runtime state (2,304 KB), the network's
+  heap (1,536), the network's shared world (704, made again with each map) and a game's interface pool (1,088 on 64 MB,
+  4,160 on 128; the main menu's stays). Moving a block out moves every block after it down, so the page cache gets its
+  room. `HALO3_XBOX_PAGED_BLOCKS`: "auto" moves all four on a console of 64 MB and the runtime state and the interface
+  pool on a larger one (the network's two stay in memory there until a network game has been measured); "1" all four
+  on every console; "0" none;
+- **the unused blocks cut on every console** (`xbox_memory_trimmed`, `HALO3_XBOX_TRIM_UNUSED=0` for 64 MB only as
+  before): the Xbox 360's command-buffer cache with its part of the runtime state, and the shell's physical stage;
+- **the sound cache** at 64 KB instead of 1 MB on a console of 64 MB (xbox_sound_cache.cpp, `sound_cache_pages`): the
+  console has no sound output yet and the converted maps carry no sound data. When sound comes back, its pages come out
+  of the room Epitaph has to spare (below), 16 KB each.
+
+At 128 MB (the rig's layout: the emulator's upper memory), Valhalla in Forge with the scripted play, 2026-12-01
+(h3x-work/paging/v1.log, v0.log, v1.11.png):
+
+| the page cache's block (stage 6) at 128 MB, KB | before (`HALO3_XBOX_PAGED_BLOCKS=0 HALO3_XBOX_TRIM_UNUSED=0`, v0) | the blocks moved and the cuts (v1) |
+|---|---|---|
+| the main menu | 48,448 | 57,088 (+8,640) |
+| Valhalla | 38,272 | 46,912 (+8,640) |
+
+The +8,640 KB: the runtime state 2,304, the network's heap 1,536 and shared world 704 moved, and the cuts 4,096 (the
+command-buffer cache with its part of the runtime state, the shell's physical stage). A game's interface pool,
+4,160 KB at 128 MB, did not fit the block area then (8 MB: "stays in the pool: the block area is full"); the area is
+12 MB now, which makes Valhalla's block 51,072 KB with all four moved. The pager's memory there is 1 MB of the low
+64 MB of its own (`HALO3_XBOX_BLOCK_MEMORY_KB`, 1024): 366 faults in the main menu's 22 minutes (the runtime state's
+start), 17 around Valhalla's load, then 1 in 206 s of play; the frame times were those of the same run without it
+(195 to 480 ms on the loaded rig in both: TCG). Not tested: a network game. The network's heap and shared world are
+what a network game uses, and with 1 MB of memory for every moved block's pages they might be read often there; so at
+128 MB `HALO3_XBOX_PAGED_BLOCKS` "auto" now moves the runtime state and the interface pool only (Valhalla's block
+48,832 KB, +10,560), "1" all four (51,072, +12,800), "0" none. The tags are not paged at 128 MB (the census put that
+at about 12 MB more for about 0.1 reads a second, which the texture room may want later); `HALO3_XBOX_TAG_PAGING`
+does nothing there.
+
+| a game at 64 MB, KB | before | now |
+|---|---|---|
+| the pool's last stages (tags, language pack, page cache) | 16,320 | 22,912 of addresses, of which the pager's memory 3,072 |
+| Epitaph's tags | 14,272 in memory | on the disk, in the pager's memory |
+| the page cache's block | 1,856 | 19,584 |
+| Epitaph's page cache: necessary, held | 17,616, refused | 17,616, held (with the manager's tables, about 1,060, about 900 KB to spare) |
+
+Valhalla is still about 13 MB short (22,912 KB of room against its necessary resources' 31,440, the manager's tables,
+the language pack and the pager's memory), and its 18,112 KB of tags are more than the room for their load (below):
+it needs the converter.
+
+### What was measured first (the page census)
+
+`HALO3_XBOX_PAGE_CENSUS=<ms>` samples the page table entries' accessed and dirty bits of five ranges (the map's tags,
+the program's code in the kernel's page tables, the page cache's block less its last 8 MB, those 8 MB, and the pool
+below the block), clearing them each sample, and logs every ten seconds the pages touched in one sample, in the ten
+seconds, for the first time, ever, the pages written, how many pages a least-recently-used memory of 0.5 ... 12 MB
+would have read back (from each touch's reuse distance at the sample's grain: pages touched in the same sample count
+as more recent, so the reads are an upper bound), and for ranges of 8 MB and more each megabyte's pages touched. The
+play: Forge, the scripted controller walking, turning, firing, switching weapons, jumping, throwing, meleeing and
+picking up, again every minute (`HALO3_XBOX_INPUT_SCRIPT2`, `HALO3_XBOX_INPUT_REPEAT`: the rig's input script got a
+second setting and repeats for this; that change is the rig's only, apply_paging.py --rig-input). At 128 MB, where
+both levels load. The rig's guest clock ran at about 0.4 of the wall clock under load; the seconds here are the
+guest's. Logs in h3x-work/paging: cv1.log (Valhalla), ce2.log (Epitaph, ten minutes), ce3.log (Epitaph,
+each megabyte of the pool), ce1.log (the main menu at 250 ms samples); census_sum.py sums one.
+
+| a game at 128 MB | Valhalla | Epitaph | the main menu |
+|---|---|---|---|
+| tags, KB | 18,112 | 14,272 | 6,208 |
+| tags touched in a second / in ten seconds (average, most) | 1,855 / 2,482, 2,972 | 1,560 / 2,171, 2,620 | 823 / 961 (250 ms samples) |
+| tags touched ever after the load | | 4,556 in ten minutes | 1,588 |
+| tag pages written (distinct, ever) | | 524 | 180 |
+| reads a second at 2, 3, 4 MB of tag memory (upper bound) | 135, 3.4, 1.0 | 17, 0.7, 0.2 | 0 at 2 MB |
+| the program's code, 7,264 KB: in ten seconds, ever | 3,966, 4,764 | 3,944, 4,608 | 3,260, 4,332 |
+| the page cache's block: the processor's touches in ten seconds | 1,617 | 742 | 212 |
+
+The pool below the page cache, each megabyte, in an Epitaph game (ce3.log): the game state's header and first two
+regions about 350 KB a ten seconds (2.4 MB ever of 3.9); its shared region and mirrors all of them (at 128 MB the copy
+to the two mirrors is whole); the runtime state 0.5 to 0.7 MB a ten seconds (0.7 ever of 3 MB); the shell's stage,
+the command-buffer cache, the sound cache and the network's heap nothing; the network's shared world and the
+interface pool (4 MB there) almost nothing in a game. The manager's tables at the page cache's far end: about 160 KB
+a ten seconds, 750 ever.
+
+So the tags and those blocks are what the pager takes. The code (4 to 4.7 MB of 7.3 run) and the game state's regions
+could follow (below).
+
+### How it works
+
+- The window (nx_kernel.c reserve_pool): 24 MB more addresses than memory at the window's top (40 MB with the page
+  cache split, below), where every map's tags are prelinked, and a 12 MB block area below the window's start (page
+  directory entries of its own, outside the pool the game knows; 8 MB at first, which the 128 MB console's interface
+  pool did not fit). From the window's start each page is the pool's memory page at the same offset (the bottom); at the
+  top are the tags' pages; between them a hole that is never present. After each map's tags the override of
+  cache_files.cpp takes the hole out of the stage as one more block (the filler, "flags 4, stage 5" in the pool's log),
+  so the language pack and the page cache come from the bottom, memory.
+- The frames: the pool's last pages, counted from its end. The first `HALO3_XBOX_BLOCK_MEMORY_KB` (256) are the
+  blocks' always; the others hold a map's tags while they load (all of them, in one run for the read), and for good
+  when they are not paged (the main menu); once a map's tags are paged the frames are `HALO3_XBOX_TAG_MEMORY_KB` (3072)
+  in all, shared by the tags and the blocks.
+- A map's tags, in three steps: placed (every tag page in memory for the load: the tags must fit the pool's room past
+  its fixed blocks, else "THIS MAP DOES NOT FIT"); converted (read, in the processor's order, written whole to the swap
+  file, the frames down to the tag memory, the rest back to the bottom); in play.
+- The blocks: the override of physical_memory_map.cpp asks `xbox_pager_relocate` at each block; the pager takes the
+  network's heap and shared world by their callers (network_memory_initialize, network_memory_shared_initialize), the
+  runtime state and a game's interface pool when their owners announce them (shell_xenon.cpp, user_interface_memory.cpp:
+  `xbox_pager_announce`). A block's pages start absent and come in as zeros; one made again (a map's) gets the same
+  addresses, wiped. `HALO3_XBOX_PAGED_BLOCKS=0` keeps all four in the pool, `HALO3_XBOX_PAGED_RUNTIME=0` the runtime
+  state alone.
+- The swap file: `<utility drive>:\halo3x.swp` (Z: or Y:, beside the game's folder, which the game empties), 36 MB
+  (60 MB with the split), unbuffered: the block area's pages first, then the tags' (with the split, from 8 MB below
+  the extra addresses: the page cache's part of the hole). Epitaph's 14 MB of tags went there in 1 to 3 s on the rig.
+  It holds nothing across a start: which of its pages are good is a table in memory, empty at each start (and the
+  tags' and the page cache's part emptied at each map), so a page is read from it only after this run wrote it there;
+  before that it comes in as zeros (a block) or is written first (a map's tags). A console switched off in the middle
+  leaves a file whose contents are never read again; the next start opens it as it is (OPEN_ALWAYS) or makes it anew.
+  Nothing in it needs a flush.
+- The fault: the IDT's page fault gate is ours, in front of the kernel's (installed with the first block, at the
+  shell's start; the kernel's put back by a shutdown notification). A fault from the block area to the window's end
+  goes to the C side, which takes a page of the blocks or the tags on the faulting thread with interrupts on, as the NT
+  kernel reads a page: up to `HALO3_XBOX_TAG_READ_KB` (32) of absent pages from the faulting one on in one read, each
+  into a frame, the faulting one's entry made, the instruction run again. A frame comes free, or from a clock over the
+  frames by their accessed bits; a page whose dirty bit is set is written back first. Every other fault goes to the
+  kernel unchanged, as does one where the thread cannot wait (interrupts off, an IRQL above APC level) and any touch of
+  the hole (with a line saying so, then the crash report).
+- Why the IDT and not the exception handlers: an access violation goes down the thread's chain of handler frames
+  innermost first, and the game's own filters and the kernel's frames inside its calls see it before the console
+  layer's (nx_crash.c); the gate sees every fault first, in any code, and costs no dispatch.
+- Alignment: nothing here moves data within a page. A moved block's new base is on 64 KB (its size is rounded up to
+  64 KB and the block area starts on a page directory entry), the page cache's pages sit at the buffer's start plus a
+  multiple of its page size (4 KB and up, split or not), the tags keep their prelinked addresses, and the window's
+  extra addresses move the pool by whole megabytes. So every block and page keeps the low four bits it had (an SSE
+  access that relied on 16-byte alignment sees the same alignment). A general protection fault from such an access
+  inside the pager's range is the kernel's, not the pager's (the gate passes on every fault whose page is present).
+- `xbox_pool_physical_address` answers 0 for a page that is not present, which the renderer refuses
+  (xr_physical_run), instead of the GPU being given physical 0.
+- `HALO3_XBOX_TAG_PAGING`: "auto" (the default) pages every map's tags but the main menu's; "all" the main menu's
+  too; "0" none of this, with the pool exactly as before.
+- A line every ten seconds with faults in them (from a thread of its own, never from a fault): "pager: N faults in
+  the last T s, B of them blocks' (R ms reading, the longest L us; A pages more read ahead), W written back; ...".
+- cr0's write protection bit is set on the console's kernel (the gate's line prints cr0): a read-only page stops this
+  program's own writes, which a copy-on-write game state mirror would need.
+
+### What it did at 64 MB
+
+The rig at 64 MB, 2026-11-30, the host loaded (load average 3 to 15: other agents' emulators); logs and pictures in
+h3x-work/paging:
+
+- The main menu with its tags paged too (`HALO3_XBOX_TAG_PAGING=all`, 2 MB of frames; tm1.log, tm1.9.png): its load
+  took 447 faults in 10 s (2 ms a read on average, the longest 43 ms), then one in two minutes; 158 to 218 ms a
+  frame, as the same menu without paging under a similar load. Its page cache's block grew from 9,280 to 13,440 KB.
+- The main menu as it is by default (tags in memory, the blocks moved out; e4.log): its block is 14,464 KB (9,280
+  before), the blocks' pages took 475 faults in 22 minutes of the menu, almost all of them the runtime state's start.
+- Epitaph (e4.log; the pictures of that run are gone, mg3.log and mg3.15.png are the same build a day later): loaded and played for 25 minutes of the scripted play (470 presses) with no
+  fault of the program's. Its tags went to the swap file in 2.9 s; the stage's last block was 19,584 KB and held the
+  17,616 KB the page cache needs. The level's load after the tags: about 1,900 faults in two minutes (57 s of reading
+  on the rig: its emulated disk took 30 ms a read under the load). In play: 3.6 faults a second (5% of them the
+  blocks'), 11% of the time reading, about 1,000 pages written back in 22 minutes, the longest stall 1.4 s;
+  800 ms a frame against about 500 at 128 MB on the same host an hour earlier (both slow: TCG and the load).
+- Not tried on a real console. Its disk answers a random read in about 10 to 15 ms (the rig's took 30 to 45 under
+  load), so a level's load would gain 20 to 30 s and play would read about 4 to 5% of the time.
+- Room left with Epitaph: about 900 KB in the page cache's block (19,584 less 17,616 and the manager's tables). It
+  is kept for the sound coming back (music streamed, a few sounds: about 256 to 512 KB) and is not given to the
+  pager's frames.
+
+### The page cache split by its readers (built 2026-12-01; first runs below)
+
+The page cache holds two kinds of pages. The converter (h3x_resources.py) already puts one resource type on a page,
+so every page is one or the other:
+
+| class | resource types | Valhalla | Epitaph | the main menu |
+|---|---|---|---|---|
+| the GPU's (read in place: vertex and index buffers, textures) | render_geometry_api_resource_definition (mode, sbsp, sLdT, pmdf), bitmap_texture_interop_resource, bitmap_texture_interleaved_interop_resource | 19,598 KB | 9,601 | 6,219 |
+| the processor's only | model_animation_tag_resource (jmad), structure_bsp_tag_resources (collision, Havok's data) | 11,593 | 7,892 | 1,764 |
+
+(the required pages of the converted maps, KB; h3x-work/paging/class_sums.py). A processor-only page can
+live where a tag lives: on the disk, in the pager's frames. Then the pool's memory is for the GPU's pages alone, and
+Valhalla's 31 MB of page cache need 19.6 MB of memory instead.
+
+- **One virtual buffer.** The page cache keeps its one buffer (its lruv cache numbers pages from the buffer's start;
+  every address in the game is the buffer plus a page number). The buffer grows past the pool's memory into the hole
+  below the tags: the filler goes, so the stage's last block (the manager's, "flags a, stage 6") runs from the
+  bottom's free memory to the tags: [memory][the pager's][memory]. `PAGER_EXTRA` is 40 MB with the split (Valhalla's
+  hole is then 25 MB; the swap file 60 MB). The block's top stays memory (`HALO3_XBOX_SPLIT_TABLES_KB`, 1024: the
+  bottom's last pages mapped there instead): the manager keeps its tables at the block's far end, and among them is its
+  128 KB "decompression buffer", which the disk reads compressed pages into straight (the files are opened unbuffered)
+  and which cannot take a page fault. The summary line after each load says how much of that memory the tables touched
+  and whether any of them reached the pager's part.
+- **Backing given per block at placement, by class.** `allocate_page_storage` asks the page's class (below):
+  - a GPU page is placed only in the memory part: a copy of `lruv_cache_find_hole` limited to a range of pages
+    (`lruv_block_new_in`, the hole search and its evictions confined to [0, memory pages)). The pool at 64 MB is one
+    run of physical memory, so any span of the memory part is one run: the "run allocator" is the lruv's own hole
+    search, and its waste is the lruv's holes. If no room is found after the evictions the page is not placed (the
+    game asks again later, as it does when the cache is full) and a line says so: never a silent fallback into the
+    addresses-only part;
+  - a processor page goes to the addresses-only part first (the pager: zeros at first, then the swap file), else
+    anywhere: memory is fine for it;
+  - a second guard: `xbox_pool_physical_address` answers 0 for every address of the addresses-only part, present or
+    not (a frame is lent, not given), with a line the first time for each page, so a GPU resource on a processor page
+    is refused loudly by the renderer (xr_physical_run) instead of drawn from a frame the clock takes back.
+- **Classes are written down, and checked.** The converter marks each processor page in its page record (flags bit
+  0x80; bit 0 is the hashes'; that no other bit of the byte is read by the runtime's element set is still to be
+  confirmed, else the mark goes into a table of its own after the header), refuses to write a page mixing classes
+  and orders the processor pages last in the file (a bulk read into a window then fills the window's memory part with
+  the GPU's pages first). At a map's load the console works each page's class out again from the resources on it
+  (`port_resource_zone_view`, which the byte swap already walks: page -> segments -> resources -> type), and refuses
+  the map, naming the page and the resource, when a marked page holds a GPU type. An unmarked map (an older
+  conversion) has every page in the GPU's class and loads as today.
+- **Moves.** The game moves blocks only down (`tag_resource_page_table_compact_pages`) and calls `prepare_for_move`
+  first; a GPU page stays in the memory part (down is still memory), a processor page may move from the hole into
+  memory (the pager's pages are read by the memmove, faulting in). A GPU page moved is what happens today already;
+  where the game compacts with its resource lock taken for writing (`revoke_active_access_cache`,
+  tag_resource_cache_new_handle_space_demand) no draw being built points at the old place. Not known: whether a
+  frame already sent (the renderer runs at most one frame ahead: xr_core.c) can still read the old place while the
+  game moves a page; that is so today without the split, which adds no move of a GPU page that does not happen today.
+  A wait for the renderer's last fence before such a move would close it; it needs the renderer's fence readable from
+  the game's thread (xr_fence_passed reads it; xr_fence_wait pushes to the ring and is the render thread's only).
+- **The switch.** `HALO3_XBOX_PAGE_CACHE_SPLIT`: "auto" (the default) splits on a console of 64 MB; "0" never
+  (the page cache in memory, as today); "1" forces it. At 128 MB the addresses-only part is backed by the kernel's
+  upper single pages (NtAllocateVirtualMemory, scattered: the processor does not need runs), which leaves the pool's
+  runs to the GPU's pages: the room for larger textures. That step comes after 64 MB.
+- **Never quiet.** The game goes on without a page it could not place (it reported "the required pages are
+  loaded" with one of 73 KB missing, and drew on), so every page of the GPU's the split refuses is counted, and the
+  first 16 get a line naming the page, its size, the resource and its tag (the name read from the map file's table of
+  tag names). The memory report (BACK and both sticks) and the "does not fit" report say "N pages for the graphics
+  chip did not fit: the largest X KB, the largest free run of memory then Y KB". One refused while a map's required
+  pages load stops the game on the "does not fit" report: the map does not fit.
+- **No compaction with room to spare.** The game compacts its page cache (tag_resource_page_table_compact_pages:
+  every block moved down over the holes, after `prepare_for_move`, which releases the resources' page references).
+  With the split's buffer, larger than its pages, it had holes to close, moved animation pages from the pager's part
+  down into memory, and the animation code read a page's old place afterwards, by then another page's: crashes in
+  c_channel_base::internal_apply_weighted_node_orientations (from c_animation_manager::get_node_orientations), Epitaph
+  30 s into a game (s1b.log: the data pointer bcf0f010, in the pager's part, the page moved just before) and
+  Valhalla two minutes in (s3.log). Which code keeps the old address across the move is not found yet: something
+  above the resource's published address (the animation manager's channels hold the graph between ticks). So no
+  compaction moves anything while the cache's buffer is larger than its pages need (always with the split; at 128 MB
+  whenever the cache is sized above "necessary"). Without the split, a map's cache is sized to exactly what it needs
+  (Epitaph and Valhalla, 64 and 128 MB: "the page cache holds" equals "bytes necessary"), its load leaves no holes and
+  nothing moves; pages leave it only when the game drops them (a new zone set), and only then does it compact, as
+  before. A campaign's zone switches do exactly that: the hazard is the same there, with or without this work.
+- **Largest first.** When a load runs with the split on, the pages it reads are given their places before any read,
+  largest first, while the memory is empty: a part needs one run (Valhalla's faux lightmap is one of 3,801 KB).
+- **After each load a line** (`page cache split: memory ...`): the memory part, the GPU's and the processor's pages
+  in it, its free pages and largest free run, the pager's part and the processor's pages there, any GPU page in the
+  pager's part (always 0), the refusals, the pager's memory, the cache's buffer, the tables' memory and how much of
+  it the manager touched (776 KB for Epitaph, 712 for Valhalla: hence 1,024 kept, not 1,536).
+
+What Valhalla at 64 MB needs (first runs, 2026-12-01, h3x-work/paging/s1.log, s2.log): the memory part is
+18,048 KB with 1,536 KB of tables' memory (about 18,560 KB with 1,024), and Valhalla as the team converts it has
+19,598 KB of GPU pages: the page refused was the faux lightmap, 3,801 KB, with 2,096 KB free. The animations and
+collision (11,684 KB) all went to the pager's part. So a console of 64 MB gets a Valhalla converted for it, with these
+left out (KB of required pages):
+
+| left out on a 64 MB Valhalla (h3x-work/paging/convert64.sh) | KB (the GPU's) | what the 64 MB player loses |
+|---|---|---|
+| the vehicles in Valhalla's palette that its scenario never places (h3place.py: Scorpion, Hornet, Ghost, Chopper; the Wraith is placed twice and stays) | 2,089 (855, 499, 312, 423) | Forge cannot place them |
+| the weapons only Forge places there: the needler (in its palette, never placed), the sentinel beam and the beam rifle (not in its palette at all) | 510 (208, 168, 134) | Forge cannot place them; a custom game that hands them out (random starting weapons) is not for a 64 MB console |
+| the Wraith's anti-air turret (objects\vehicles\wraith\turrets\anti_air): only the Wraith's variant 1 carries it, and both Wraiths Valhalla places, and Forge's, are variant 0 (mortar and anti-infantry; vehicle_variants.py, model_variants.py) | 248 | nothing a game on Valhalla shows |
+| next, when its pictures show it changes nothing: the vertex streams and light words the console's renderer never reads (the campaign agent's `--geometry-strip all --geometry-light-words 0,1`, with its geometry_sampling.cpp and render_mesh.cpp changes; measured on its Valhalla: geometry 12.65 -> 11.17 MB) | about 1,500 | nothing, if the picture is unchanged |
+
+Such a map is not for cross-play games that use those objects (a 64 MB console cannot show them); the default game
+types are unchanged. Not taken (2026-12-01): the snow layer of the terrain (the texture agent's), the start menu's
+sheets at half size (the UI agent's HUD work needs them).
+
+### Not done
+
+- A map whose tags are larger than the pool's room past its fixed blocks (Valhalla's 18,112 KB) is refused at its
+  tags: their load needs every page in memory once. Reading them in pieces straight to the swap file and converting
+  them through the pager would load them, at the cost of the conversion's faults.
+- The program's code is not paged. Only the game's own objects could be (the link puts them first, up to zutil.cpp):
+  the console layer's and nxdk's code runs at raised IRQL (USB, network and sound DPCs), where a fault cannot wait.
+  Its frames could only stand in for the pager's: the code's pages are not next to the pool.
+- The game state's first two regions (3.7 MB, about 350 KB of them touched a ten seconds) could be moved out too, but
+  saved games are read into and written from them by the disk drivers, which do not take a page fault.
+
+## The hard disk as memory: a level at 64 MB, more room at 128 MB
+
+Epitaph loads and plays at 64 MB (the rig, 2026-11-30: h3x-work/paging/e4.7.png). What it took:
+
+- **the pager** (port/xbox/src/nx_pager.c): processor-only memory on the hard disk, in a swap file, with a few
+  megabytes of memory for the pages in use: a level's tags (Epitaph's 14,272 KB; a console of 64 MB only), and four
+  blocks moved out of the pool into an area of addresses below its window: the runtime state (2,304 KB), the network's
+  heap (1,536), the network's shared world (704, made again with each map) and a game's interface pool (1,088 on 64 MB,
+  4,160 on 128; the main menu's stays). Moving a block out moves every block after it down, so the page cache gets its
+  room. The blocks are moved on every console (`HALO3_XBOX_PAGED_BLOCKS`, "auto"; "0" keeps them in the pool);
+- **the unused blocks cut on every console** (`xbox_memory_trimmed`, `HALO3_XBOX_TRIM_UNUSED=0` for 64 MB only as
+  before): the Xbox 360's command-buffer cache with its part of the runtime state, and the shell's physical stage;
+- **the sound cache** at 64 KB instead of 1 MB on a console of 64 MB (xbox_sound_cache.cpp, `sound_cache_pages`): the
+  console has no sound output yet and the converted maps carry no sound data. When sound comes back, its pages come out
+  of the room Epitaph has to spare (below), 16 KB each.
+
+LARGE_CONSOLE
+
+| a game at 64 MB, KB | before | now |
+|---|---|---|
+| the pool's last stages (tags, language pack, page cache) | 16,320 | 22,912 of addresses, of which the pager's memory 3,072 |
+| Epitaph's tags | 14,272 in memory | on the disk, in the pager's memory |
+| the page cache's block | 1,856 | 19,584 |
+| Epitaph's page cache: necessary, held | 17,616, refused | 17,616, held (with the manager's tables, about 1,060, about 900 KB to spare) |
+
+Valhalla is still about 13 MB short (22,912 KB of room against its necessary resources' 31,440, the manager's tables,
+the language pack and the pager's memory), and its 18,112 KB of tags are more than the room for their load (below):
+it needs the converter.
+
+### What was measured first (the page census)
+
+`HALO3_XBOX_PAGE_CENSUS=<ms>` samples the page table entries' accessed and dirty bits of five ranges (the map's tags,
+the program's code in the kernel's page tables, the page cache's block less its last 8 MB, those 8 MB, and the pool
+below the block), clearing them each sample, and logs every ten seconds the pages touched in one sample, in the ten
+seconds, for the first time, ever, the pages written, how many pages a least-recently-used memory of 0.5 ... 12 MB
+would have read back (from each touch's reuse distance at the sample's grain: pages touched in the same sample count
+as more recent, so the reads are an upper bound), and for ranges of 8 MB and more each megabyte's pages touched. The
+play: Forge, the scripted controller walking, turning, firing, switching weapons, jumping, throwing, meleeing and
+picking up, again every minute (`HALO3_XBOX_INPUT_SCRIPT2`, `HALO3_XBOX_INPUT_REPEAT`: the rig's input script got a
+second setting and repeats for this; that change is the rig's only, apply_paging.py --rig-input). At 128 MB, where
+both levels load. The rig's guest clock ran at about 0.4 of the wall clock under load; the seconds here are the
+guest's. Logs in h3x-work/paging: cv1.log (Valhalla), ce2.log (Epitaph, ten minutes), ce3.log (Epitaph,
+each megabyte of the pool), ce1.log (the main menu at 250 ms samples); census_sum.py sums one.
+
+| a game at 128 MB | Valhalla | Epitaph | the main menu |
+|---|---|---|---|
+| tags, KB | 18,112 | 14,272 | 6,208 |
+| tags touched in a second / in ten seconds (average, most) | 1,855 / 2,482, 2,972 | 1,560 / 2,171, 2,620 | 823 / 961 (250 ms samples) |
+| tags touched ever after the load | | 4,556 in ten minutes | 1,588 |
+| tag pages written (distinct, ever) | | 524 | 180 |
+| reads a second at 2, 3, 4 MB of tag memory (upper bound) | 135, 3.4, 1.0 | 17, 0.7, 0.2 | 0 at 2 MB |
+| the program's code, 7,264 KB: in ten seconds, ever | 3,966, 4,764 | 3,944, 4,608 | 3,260, 4,332 |
+| the page cache's block: the processor's touches in ten seconds | 1,617 | 742 | 212 |
+
+The pool below the page cache, each megabyte, in an Epitaph game (ce3.log): the game state's header and first two
+regions about 350 KB a ten seconds (2.4 MB ever of 3.9); its shared region and mirrors all of them (at 128 MB the copy
+to the two mirrors is whole); the runtime state 0.5 to 0.7 MB a ten seconds (0.7 ever of 3 MB); the shell's stage,
+the command-buffer cache, the sound cache and the network's heap nothing; the network's shared world and the
+interface pool (4 MB there) almost nothing in a game. The manager's tables at the page cache's far end: about 160 KB
+a ten seconds, 750 ever.
+
+So the tags and those blocks are what the pager takes. The code (4 to 4.7 MB of 7.3 run) and the game state's regions
+could follow (below).
+
+### How it works
+
+- The window (nx_kernel.c reserve_pool): 24 MB more addresses than memory at the window's top, where every map's tags
+  are prelinked, and an 8 MB block area below the window's start (a page directory entry of its own, outside the pool
+  the game knows). From the window's start each page is the pool's memory page at the same offset (the bottom); at the
+  top are the tags' pages; between them a hole that is never present. After each map's tags the override of
+  cache_files.cpp takes the hole out of the stage as one more block (the filler, "flags 4, stage 5" in the pool's log),
+  so the language pack and the page cache come from the bottom, memory.
+- The frames: the pool's last pages, counted from its end. The first `HALO3_XBOX_BLOCK_MEMORY_KB` (256) are the
+  blocks' always; the others hold a map's tags while they load (all of them, in one run for the read), and for good
+  when they are not paged (the main menu); once a map's tags are paged the frames are `HALO3_XBOX_TAG_MEMORY_KB` (3072)
+  in all, shared by the tags and the blocks.
+- A map's tags, in three steps: placed (every tag page in memory for the load: the tags must fit the pool's room past
+  its fixed blocks, else "THIS MAP DOES NOT FIT"); converted (read, in the processor's order, written whole to the swap
+  file, the frames down to the tag memory, the rest back to the bottom); in play.
+- The blocks: the override of physical_memory_map.cpp asks `xbox_pager_relocate` at each block; the pager takes the
+  network's heap and shared world by their callers (network_memory_initialize, network_memory_shared_initialize), the
+  runtime state and a game's interface pool when their owners announce them (shell_xenon.cpp, user_interface_memory.cpp:
+  `xbox_pager_announce`). A block's pages start absent and come in as zeros; one made again (a map's) gets the same
+  addresses, wiped. `HALO3_XBOX_PAGED_BLOCKS=0` keeps all four in the pool, `HALO3_XBOX_PAGED_RUNTIME=0` the runtime
+  state alone.
+- The swap file: `<utility drive>:\halo3x.swp` (Z: or Y:, beside the game's folder, which the game empties), 32 MB,
+  unbuffered: the block area's pages first, then the tags'. Epitaph's 14 MB of tags went there in 1 to 3 s on the rig.
+- The fault: the IDT's page fault gate is ours, in front of the kernel's (installed with the first block, at the
+  shell's start; the kernel's put back by a shutdown notification). A fault from the block area to the window's end
+  goes to the C side, which takes a page of the blocks or the tags on the faulting thread with interrupts on, as the NT
+  kernel reads a page: up to `HALO3_XBOX_TAG_READ_KB` (32) of absent pages from the faulting one on in one read, each
+  into a frame, the faulting one's entry made, the instruction run again. A frame comes free, or from a clock over the
+  frames by their accessed bits; a page whose dirty bit is set is written back first. Every other fault goes to the
+  kernel unchanged, as does one where the thread cannot wait (interrupts off, an IRQL above APC level) and any touch of
+  the hole (with a line saying so, then the crash report).
+- Why the IDT and not the exception handlers: an access violation goes down the thread's chain of handler frames
+  innermost first, and the game's own filters and the kernel's frames inside its calls see it before the console
+  layer's (nx_crash.c); the gate sees every fault first, in any code, and costs no dispatch.
+- `xbox_pool_physical_address` answers 0 for a page that is not present, which the renderer refuses
+  (xr_physical_run), instead of the GPU being given physical 0.
+- `HALO3_XBOX_TAG_PAGING`: "auto" (the default) pages every map's tags but the main menu's; "all" the main menu's
+  too; "0" none of this, with the pool exactly as before.
+- A line every ten seconds with faults in them (from a thread of its own, never from a fault): "pager: N faults in
+  the last T s, B of them blocks' (R ms reading, the longest L us; A pages more read ahead), W written back; ...".
+- cr0's write protection bit is set on the console's kernel (the gate's line prints cr0): a read-only page stops this
+  program's own writes, which a copy-on-write game state mirror would need.
+
+### What it did at 64 MB
+
+The rig at 64 MB, 2026-11-30, the host loaded (load average 3 to 15: other agents' emulators); logs and pictures in
+h3x-work/paging:
+
+- The main menu with its tags paged too (`HALO3_XBOX_TAG_PAGING=all`, 2 MB of frames; tm1.log, tm1.9.png): its load
+  took 447 faults in 10 s (2 ms a read on average, the longest 43 ms), then one in two minutes; 158 to 218 ms a
+  frame, as the same menu without paging under a similar load. Its page cache's block grew from 9,280 to 13,440 KB.
+- The main menu as it is by default (tags in memory, the blocks moved out; e4.log): its block is 14,464 KB (9,280
+  before), the blocks' pages took 475 faults in 22 minutes of the menu, almost all of them the runtime state's start.
+- Epitaph (e4.log, e4.7.png, e4.25.png): loaded and played for 25 minutes of the scripted play (470 presses) with no
+  fault of the program's. Its tags went to the swap file in 2.9 s; the stage's last block was 19,584 KB and held the
+  17,616 KB the page cache needs. The level's load after the tags: about 1,900 faults in two minutes (57 s of reading
+  on the rig: its emulated disk took 30 ms a read under the load). In play: 3.6 faults a second (5% of them the
+  blocks'), 11% of the time reading, about 1,000 pages written back in 22 minutes, the longest stall 1.4 s;
+  800 ms a frame against about 500 at 128 MB on the same host an hour earlier (both slow: TCG and the load).
+- Not tried on a real console. Its disk answers a random read in about 10 to 15 ms (the rig's took 30 to 45 under
+  load), so a level's load would gain 20 to 30 s and play would read about 4 to 5% of the time.
+- Room left with Epitaph: about 900 KB in the page cache's block (19,584 less 17,616 and the manager's tables). It
+  is kept for the sound coming back (music streamed, a few sounds: about 256 to 512 KB) and is not given to the
+  pager's frames.
+
+### Next: the page cache split by its readers (the design; not built yet)
+
+The page cache holds two kinds of pages. The converter (h3x_resources.py) already puts one resource type on a page,
+so every page is one or the other:
+
+| class | resource types | Valhalla | Epitaph | the main menu |
+|---|---|---|---|---|
+| the GPU's (read in place: vertex and index buffers, textures) | render_geometry_api_resource_definition (mode, sbsp, sLdT, pmdf), bitmap_texture_interop_resource, bitmap_texture_interleaved_interop_resource | 19,598 KB | 9,601 | 6,219 |
+| the processor's only | model_animation_tag_resource (jmad), structure_bsp_tag_resources (collision, Havok's data) | 11,593 | 7,892 | 1,764 |
+
+(the required pages of the converted maps, KB; h3x-work/paging/class_sums.py). A processor-only page can
+live where a tag lives: on the disk, in the pager's frames. Then the pool's memory is for the GPU's pages alone, and
+Valhalla's 31 MB of page cache need 19.6 MB of memory instead.
+
+- **One virtual buffer.** The page cache keeps its one buffer (its lruv cache numbers pages from the buffer's start;
+  every address in the game is the buffer plus a page number). The buffer grows past the pool's memory into the hole
+  below the tags: the filler goes, so the stage's last block (the manager's, "flags a, stage 6") runs from the
+  bottom's free memory to the tags. Its first part is memory, the rest addresses only. `PAGER_EXTRA` grows to 40 MB
+  (Valhalla's hole would be 22 MB; the swap file 48 MB). The manager's tables, at the block's far end, land in the
+  hole too: the processor's alone, so the pager takes them.
+- **Backing given per block at placement, by class.** `allocate_page_storage` asks the page's class (below):
+  - a GPU page is placed only in the memory part: a copy of `lruv_cache_find_hole` limited to a range of pages
+    (`lruv_block_new_in`, the hole search and its evictions confined to [0, memory pages)). The pool at 64 MB is one
+    run of physical memory, so any span of the memory part is one run: the "run allocator" is the lruv's own hole
+    search, and its waste is the lruv's holes. If no room is found after the evictions the page is not placed (the
+    game asks again later, as it does when the cache is full) and a line says so: never a silent fallback into the
+    addresses-only part;
+  - a processor page goes to the addresses-only part first (the pager: zeros at first, then the swap file), else
+    anywhere: memory is fine for it;
+  - a second guard: `xbox_pool_physical_address` answers 0 for every address of the addresses-only part, present or
+    not (a frame is lent, not given), with a line the first time for each page, so a GPU resource on a processor page
+    is refused loudly by the renderer (xr_physical_run) instead of drawn from a frame the clock takes back.
+- **Classes are written down, and checked.** The converter marks each processor page in its page record (flags bit
+  0x80; bit 0 is the hashes'; that no other bit of the byte is read by the runtime's element set is still to be
+  confirmed, else the mark goes into a table of its own after the header), refuses to write a page mixing classes
+  and orders the processor pages last in the file (a bulk read into a window then fills the window's memory part with
+  the GPU's pages first). At a map's load the console works each page's class out again from the resources on it
+  (`port_resource_zone_view`, which the byte swap already walks: page -> segments -> resources -> type), and refuses
+  the map, naming the page and the resource, when a marked page holds a GPU type. An unmarked map (an older
+  conversion) has every page in the GPU's class and loads as today.
+- **Moves.** The game moves blocks only down (`tag_resource_page_table_compact_pages`) and calls `prepare_for_move`
+  first; a GPU page stays in the memory part (down is still memory), a processor page may move from the hole into
+  memory (the pager's pages are read by the memmove, faulting in). A GPU page moved is what happens today already;
+  where the game compacts with its resource lock taken for writing (`revoke_active_access_cache`,
+  tag_resource_cache_new_handle_space_demand) no draw being built points at the old place. Not known yet: whether a
+  push buffer already sent can still read the old place. The split adds a check: a move of a GPU page while the
+  GPU's last fence is unfinished waits for it and logs a line (and the processor's cache is written back, `wbinvd`,
+  before the next draw, as after any load into the cache).
+- **The switch.** `HALO3_XBOX_PAGE_CACHE_SPLIT`: "auto" (the default) splits on a console of 64 MB; "0" never
+  (the page cache in memory, as today); "1" forces it. At 128 MB the addresses-only part is backed by the kernel's
+  upper single pages (NtAllocateVirtualMemory, scattered: the processor does not need runs), which leaves the pool's
+  runs to the GPU's pages: the room for larger textures. That step comes after 64 MB.
+- **"Does not fit" shows both pools:** the GPU's necessary pages against the memory part, the processor's against
+  the rest, the pager's memory, the largest free span of the memory part and its holes (the lruv's waste) after
+  each map: menu -> Valhalla -> menu -> Epitaph is the run that checks it.
+
+What Valhalla at 64 MB would still need: its GPU pages (19,598 KB) against the memory part (about 19,584 KB with the
+tags paged, less the 900 KB kept for sound, less the pager's frames growing for the animations and collision: their
+working set is not measured yet). So about 2 to 3 MB of the GPU's pages have to go for a console of 64 MB, from a
+Valhalla converted for it. The cheapest, in what the converter can leave out (KB of required pages, all classes):
+
+| left out on a 64 MB Valhalla | KB | what the 64 MB player loses |
+|---|---|---|
+| the vehicles no default game type places: Wraith 993, Scorpion 864, Hornet 502, Chopper 426, Ghost 317 | 3,102 | Forge cannot place them, and a custom game type that adds them shows nothing there |
+| (if more is needed) textures of the level and the vehicles one level smaller | about 1,000 to 2,000 | sharpness close up |
+
+Such a map is not for cross-play games that place those vehicles (a 64 MB console cannot show them); the default
+game types are unchanged.
+
+### Not done
+
+- A map whose tags are larger than the pool's room past its fixed blocks (Valhalla's 18,112 KB) is refused at its
+  tags: their load needs every page in memory once. Reading them in pieces straight to the swap file and converting
+  them through the pager would load them, at the cost of the conversion's faults.
+- The program's code is not paged. Only the game's own objects could be (the link puts them first, up to zutil.cpp):
+  the console layer's and nxdk's code runs at raised IRQL (USB, network and sound DPCs), where a fault cannot wait.
+  Its frames could only stand in for the pager's: the code's pages are not next to the pool.
+- The game state's first two regions (3.7 MB, about 350 KB of them touched a ten seconds) could be moved out too, but
+  saved games are read into and written from them by the disk drivers, which do not take a page fault.
+
+## The hard disk as memory: a level at 64 MB, more room at 128 MB
+
+Epitaph loads and plays at 64 MB (the rig, 2026-11-30 and 2026-12-01: h3x-work/paging/mg3.15.png, mg3.11.png). What it took:
+
+- **the pager** (port/xbox/src/nx_pager.c): processor-only memory on the hard disk, in a swap file, with a few
+  megabytes of memory for the pages in use: a level's tags (Epitaph's 14,272 KB; a console of 64 MB only), and four
+  blocks moved out of the pool into an area of addresses below its window: the runtime state (2,304 KB), the network's
+  heap (1,536), the network's shared world (704, made again with each map) and a game's interface pool (1,088 on 64 MB,
+  4,160 on 128; the main menu's stays). Moving a block out moves every block after it down, so the page cache gets its
+  room. `HALO3_XBOX_PAGED_BLOCKS`: "auto" moves all four on a console of 64 MB and the runtime state and the interface
+  pool on a larger one (the network's two stay in memory there until a network game has been measured); "1" all four
+  on every console; "0" none;
+- **the unused blocks cut on every console** (`xbox_memory_trimmed`, `HALO3_XBOX_TRIM_UNUSED=0` for 64 MB only as
+  before): the Xbox 360's command-buffer cache with its part of the runtime state, and the shell's physical stage;
+- **the sound cache** at 64 KB instead of 1 MB on a console of 64 MB (xbox_sound_cache.cpp, `sound_cache_pages`): the
+  console has no sound output yet and the converted maps carry no sound data. When sound comes back, its pages come out
+  of the room Epitaph has to spare (below), 16 KB each.
+
+At 128 MB (the rig's layout: the emulator's upper memory), Valhalla in Forge with the scripted play, 2026-12-01
+(h3x-work/paging/v1.log, v0.log, v1.11.png):
+
+| the page cache's block (stage 6) at 128 MB, KB | before (`HALO3_XBOX_PAGED_BLOCKS=0 HALO3_XBOX_TRIM_UNUSED=0`, v0) | the blocks moved and the cuts (v1) |
+|---|---|---|
+| the main menu | 48,448 | 57,088 (+8,640) |
+| Valhalla | 38,272 | 46,912 (+8,640) |
+
+The +8,640 KB: the runtime state 2,304, the network's heap 1,536 and shared world 704 moved, and the cuts 4,096 (the
+command-buffer cache with its part of the runtime state, the shell's physical stage). A game's interface pool,
+4,160 KB at 128 MB, did not fit the block area then (8 MB: "stays in the pool: the block area is full"); the area is
+12 MB now, which makes Valhalla's block 51,072 KB with all four moved. The pager's memory there is 1 MB of the low
+64 MB of its own (`HALO3_XBOX_BLOCK_MEMORY_KB`, 1024): 366 faults in the main menu's 22 minutes (the runtime state's
+start), 17 around Valhalla's load, then 1 in 206 s of play; the frame times were those of the same run without it
+(195 to 480 ms on the loaded rig in both: TCG). Not tested: a network game. The network's heap and shared world are
+what a network game uses, and with 1 MB of memory for every moved block's pages they might be read often there; so at
+128 MB `HALO3_XBOX_PAGED_BLOCKS` "auto" now moves the runtime state and the interface pool only (Valhalla's block
+48,832 KB, +10,560), "1" all four (51,072, +12,800), "0" none. The tags are not paged at 128 MB (the census put that
+at about 12 MB more for about 0.1 reads a second, which the texture room may want later); `HALO3_XBOX_TAG_PAGING`
+does nothing there.
+
+| a game at 64 MB, KB | before | now |
+|---|---|---|
+| the pool's last stages (tags, language pack, page cache) | 16,320 | 22,912 of addresses, of which the pager's memory 3,072 |
+| Epitaph's tags | 14,272 in memory | on the disk, in the pager's memory |
+| the page cache's block | 1,856 | 19,584 |
+| Epitaph's page cache: necessary, held | 17,616, refused | 17,616, held (with the manager's tables, about 1,060, about 900 KB to spare) |
+
+Valhalla is still about 13 MB short (22,912 KB of room against its necessary resources' 31,440, the manager's tables,
+the language pack and the pager's memory), and its 18,112 KB of tags are more than the room for their load (below):
+it needs the converter.
+
+### What was measured first (the page census)
+
+`HALO3_XBOX_PAGE_CENSUS=<ms>` samples the page table entries' accessed and dirty bits of five ranges (the map's tags,
+the program's code in the kernel's page tables, the page cache's block less its last 8 MB, those 8 MB, and the pool
+below the block), clearing them each sample, and logs every ten seconds the pages touched in one sample, in the ten
+seconds, for the first time, ever, the pages written, how many pages a least-recently-used memory of 0.5 ... 12 MB
+would have read back (from each touch's reuse distance at the sample's grain: pages touched in the same sample count
+as more recent, so the reads are an upper bound), and for ranges of 8 MB and more each megabyte's pages touched. The
+play: Forge, the scripted controller walking, turning, firing, switching weapons, jumping, throwing, meleeing and
+picking up, again every minute (`HALO3_XBOX_INPUT_SCRIPT2`, `HALO3_XBOX_INPUT_REPEAT`: the rig's input script got a
+second setting and repeats for this; that change is the rig's only, apply_paging.py --rig-input). At 128 MB, where
+both levels load. The rig's guest clock ran at about 0.4 of the wall clock under load; the seconds here are the
+guest's. Logs in h3x-work/paging: cv1.log (Valhalla), ce2.log (Epitaph, ten minutes), ce3.log (Epitaph,
+each megabyte of the pool), ce1.log (the main menu at 250 ms samples); census_sum.py sums one.
+
+| a game at 128 MB | Valhalla | Epitaph | the main menu |
+|---|---|---|---|
+| tags, KB | 18,112 | 14,272 | 6,208 |
+| tags touched in a second / in ten seconds (average, most) | 1,855 / 2,482, 2,972 | 1,560 / 2,171, 2,620 | 823 / 961 (250 ms samples) |
+| tags touched ever after the load | | 4,556 in ten minutes | 1,588 |
+| tag pages written (distinct, ever) | | 524 | 180 |
+| reads a second at 2, 3, 4 MB of tag memory (upper bound) | 135, 3.4, 1.0 | 17, 0.7, 0.2 | 0 at 2 MB |
+| the program's code, 7,264 KB: in ten seconds, ever | 3,966, 4,764 | 3,944, 4,608 | 3,260, 4,332 |
+| the page cache's block: the processor's touches in ten seconds | 1,617 | 742 | 212 |
+
+The pool below the page cache, each megabyte, in an Epitaph game (ce3.log): the game state's header and first two
+regions about 350 KB a ten seconds (2.4 MB ever of 3.9); its shared region and mirrors all of them (at 128 MB the copy
+to the two mirrors is whole); the runtime state 0.5 to 0.7 MB a ten seconds (0.7 ever of 3 MB); the shell's stage,
+the command-buffer cache, the sound cache and the network's heap nothing; the network's shared world and the
+interface pool (4 MB there) almost nothing in a game. The manager's tables at the page cache's far end: about 160 KB
+a ten seconds, 750 ever.
+
+So the tags and those blocks are what the pager takes. The code (4 to 4.7 MB of 7.3 run) and the game state's regions
+could follow (below).
+
+### How it works
+
+- The window (nx_kernel.c reserve_pool): 24 MB more addresses than memory at the window's top (40 MB with the page
+  cache split, below), where every map's tags are prelinked, and a 12 MB block area below the window's start (page
+  directory entries of its own, outside the pool the game knows; 8 MB at first, which the 128 MB console's interface
+  pool did not fit). From the window's start each page is the pool's memory page at the same offset (the bottom); at the
+  top are the tags' pages; between them a hole that is never present. After each map's tags the override of
+  cache_files.cpp takes the hole out of the stage as one more block (the filler, "flags 4, stage 5" in the pool's log),
+  so the language pack and the page cache come from the bottom, memory.
+- The frames: the pool's last pages, counted from its end. The first `HALO3_XBOX_BLOCK_MEMORY_KB` (256) are the
+  blocks' always; the others hold a map's tags while they load (all of them, in one run for the read), and for good
+  when they are not paged (the main menu); once a map's tags are paged the frames are `HALO3_XBOX_TAG_MEMORY_KB` (3072)
+  in all, shared by the tags and the blocks.
+- A map's tags, in three steps: placed (every tag page in memory for the load: the tags must fit the pool's room past
+  its fixed blocks, else "THIS MAP DOES NOT FIT"); converted (read, in the processor's order, written whole to the swap
+  file, the frames down to the tag memory, the rest back to the bottom); in play.
+- The blocks: the override of physical_memory_map.cpp asks `xbox_pager_relocate` at each block; the pager takes the
+  network's heap and shared world by their callers (network_memory_initialize, network_memory_shared_initialize), the
+  runtime state and a game's interface pool when their owners announce them (shell_xenon.cpp, user_interface_memory.cpp:
+  `xbox_pager_announce`). A block's pages start absent and come in as zeros; one made again (a map's) gets the same
+  addresses, wiped. `HALO3_XBOX_PAGED_BLOCKS=0` keeps all four in the pool, `HALO3_XBOX_PAGED_RUNTIME=0` the runtime
+  state alone.
+- The swap file: `<utility drive>:\halo3x.swp` (Z: or Y:, beside the game's folder, which the game empties), 36 MB
+  (60 MB with the split), unbuffered: the block area's pages first, then the tags' (with the split, from 8 MB below
+  the extra addresses: the page cache's part of the hole). Epitaph's 14 MB of tags went there in 1 to 3 s on the rig.
+  It holds nothing across a start: which of its pages are good is a table in memory, empty at each start (and the
+  tags' and the page cache's part emptied at each map), so a page is read from it only after this run wrote it there;
+  before that it comes in as zeros (a block) or is written first (a map's tags). A console switched off in the middle
+  leaves a file whose contents are never read again; the next start opens it as it is (OPEN_ALWAYS) or makes it anew.
+  Nothing in it needs a flush.
+- The fault: the IDT's page fault gate is ours, in front of the kernel's (installed with the first block, at the
+  shell's start; the kernel's put back by a shutdown notification). A fault from the block area to the window's end
+  goes to the C side, which takes a page of the blocks or the tags on the faulting thread with interrupts on, as the NT
+  kernel reads a page: up to `HALO3_XBOX_TAG_READ_KB` (32) of absent pages from the faulting one on in one read, each
+  into a frame, the faulting one's entry made, the instruction run again. A frame comes free, or from a clock over the
+  frames by their accessed bits; a page whose dirty bit is set is written back first. Every other fault goes to the
+  kernel unchanged, as does one where the thread cannot wait (interrupts off, an IRQL above APC level) and any touch of
+  the hole (with a line saying so, then the crash report).
+- Why the IDT and not the exception handlers: an access violation goes down the thread's chain of handler frames
+  innermost first, and the game's own filters and the kernel's frames inside its calls see it before the console
+  layer's (nx_crash.c); the gate sees every fault first, in any code, and costs no dispatch.
+- Alignment: nothing here moves data within a page. A moved block's new base is on 64 KB (its size is rounded up to
+  64 KB and the block area starts on a page directory entry), the page cache's pages sit at the buffer's start plus a
+  multiple of its page size (4 KB and up, split or not), the tags keep their prelinked addresses, and the window's
+  extra addresses move the pool by whole megabytes. So every block and page keeps the low four bits it had (an SSE
+  access that relied on 16-byte alignment sees the same alignment). A general protection fault from such an access
+  inside the pager's range is the kernel's, not the pager's (the gate passes on every fault whose page is present).
+- `xbox_pool_physical_address` answers 0 for a page that is not present, which the renderer refuses
+  (xr_physical_run), instead of the GPU being given physical 0.
+- `HALO3_XBOX_TAG_PAGING`: "auto" (the default) pages every map's tags but the main menu's; "all" the main menu's
+  too; "0" none of this, with the pool exactly as before.
+- A line every ten seconds with faults in them (from a thread of its own, never from a fault): "pager: N faults in
+  the last T s, B of them blocks' (R ms reading, the longest L us; A pages more read ahead), W written back; ...".
+- cr0's write protection bit is set on the console's kernel (the gate's line prints cr0): a read-only page stops this
+  program's own writes, which a copy-on-write game state mirror would need.
+
+### What it did at 64 MB
+
+The rig at 64 MB, 2026-11-30, the host loaded (load average 3 to 15: other agents' emulators); logs and pictures in
+h3x-work/paging:
+
+- The main menu with its tags paged too (`HALO3_XBOX_TAG_PAGING=all`, 2 MB of frames; tm1.log, tm1.9.png): its load
+  took 447 faults in 10 s (2 ms a read on average, the longest 43 ms), then one in two minutes; 158 to 218 ms a
+  frame, as the same menu without paging under a similar load. Its page cache's block grew from 9,280 to 13,440 KB.
+- The main menu as it is by default (tags in memory, the blocks moved out; e4.log): its block is 14,464 KB (9,280
+  before), the blocks' pages took 475 faults in 22 minutes of the menu, almost all of them the runtime state's start.
+- Epitaph (e4.log; the pictures of that run are gone, mg3.log and mg3.15.png are the same build a day later): loaded and played for 25 minutes of the scripted play (470 presses) with no
+  fault of the program's. Its tags went to the swap file in 2.9 s; the stage's last block was 19,584 KB and held the
+  17,616 KB the page cache needs. The level's load after the tags: about 1,900 faults in two minutes (57 s of reading
+  on the rig: its emulated disk took 30 ms a read under the load). In play: 3.6 faults a second (5% of them the
+  blocks'), 11% of the time reading, about 1,000 pages written back in 22 minutes, the longest stall 1.4 s;
+  800 ms a frame against about 500 at 128 MB on the same host an hour earlier (both slow: TCG and the load).
+- Not tried on a real console. Its disk answers a random read in about 10 to 15 ms (the rig's took 30 to 45 under
+  load), so a level's load would gain 20 to 30 s and play would read about 4 to 5% of the time.
+- Room left with Epitaph: about 900 KB in the page cache's block (19,584 less 17,616 and the manager's tables). It
+  is kept for the sound coming back (music streamed, a few sounds: about 256 to 512 KB) and is not given to the
+  pager's frames.
+
+### The page cache split by its readers (built 2026-12-01; first runs below)
+
+The page cache holds two kinds of pages. The converter (h3x_resources.py) already puts one resource type on a page,
+so every page is one or the other:
+
+| class | resource types | Valhalla | Epitaph | the main menu |
+|---|---|---|---|---|
+| the GPU's (read in place: vertex and index buffers, textures) | render_geometry_api_resource_definition (mode, sbsp, sLdT, pmdf), bitmap_texture_interop_resource, bitmap_texture_interleaved_interop_resource | 19,598 KB | 9,601 | 6,219 |
+| the processor's only | model_animation_tag_resource (jmad), structure_bsp_tag_resources (collision, Havok's data) | 11,593 | 7,892 | 1,764 |
+
+(the required pages of the converted maps, KB; h3x-work/paging/class_sums.py). A processor-only page can
+live where a tag lives: on the disk, in the pager's frames. Then the pool's memory is for the GPU's pages alone, and
+Valhalla's 31 MB of page cache need 19.6 MB of memory instead.
+
+- **One virtual buffer.** The page cache keeps its one buffer (its lruv cache numbers pages from the buffer's start;
+  every address in the game is the buffer plus a page number). The buffer grows past the pool's memory into the hole
+  below the tags: the filler goes, so the stage's last block (the manager's, "flags a, stage 6") runs from the
+  bottom's free memory to the tags: [memory][the pager's][memory]. `PAGER_EXTRA` is 40 MB with the split (Valhalla's
+  hole is then 25 MB; the swap file 60 MB). The block's top stays memory (`HALO3_XBOX_SPLIT_TABLES_KB`, 1024: the
+  bottom's last pages mapped there instead): the manager keeps its tables at the block's far end, and among them is its
+  128 KB "decompression buffer", which the disk reads compressed pages into straight (the files are opened unbuffered)
+  and which cannot take a page fault. The summary line after each load says how much of that memory the tables touched
+  and whether any of them reached the pager's part.
+- **Backing given per block at placement, by class.** `allocate_page_storage` asks the page's class (below):
+  - a GPU page is placed only in the memory part: a copy of `lruv_cache_find_hole` limited to a range of pages
+    (`lruv_block_new_in`, the hole search and its evictions confined to [0, memory pages)). The pool at 64 MB is one
+    run of physical memory, so any span of the memory part is one run: the "run allocator" is the lruv's own hole
+    search, and its waste is the lruv's holes. If no room is found after the evictions the page is not placed (the
+    game asks again later, as it does when the cache is full) and a line says so: never a silent fallback into the
+    addresses-only part;
+  - a processor page goes to the addresses-only part first (the pager: zeros at first, then the swap file), else
+    anywhere: memory is fine for it;
+  - a second guard: `xbox_pool_physical_address` answers 0 for every address of the addresses-only part, present or
+    not (a frame is lent, not given), with a line the first time for each page, so a GPU resource on a processor page
+    is refused loudly by the renderer (xr_physical_run) instead of drawn from a frame the clock takes back.
+- **Classes are written down, and checked.** The converter marks each processor page in its page record (flags bit
+  0x80; bit 0 is the hashes'; that no other bit of the byte is read by the runtime's element set is still to be
+  confirmed, else the mark goes into a table of its own after the header), refuses to write a page mixing classes
+  and orders the processor pages last in the file (a bulk read into a window then fills the window's memory part with
+  the GPU's pages first). At a map's load the console works each page's class out again from the resources on it
+  (`port_resource_zone_view`, which the byte swap already walks: page -> segments -> resources -> type), and refuses
+  the map, naming the page and the resource, when a marked page holds a GPU type. An unmarked map (an older
+  conversion) has every page in the GPU's class and loads as today.
+- **Moves.** The game moves blocks only down (`tag_resource_page_table_compact_pages`) and calls `prepare_for_move`
+  first; a GPU page stays in the memory part (down is still memory), a processor page may move from the hole into
+  memory (the pager's pages are read by the memmove, faulting in). A GPU page moved is what happens today already;
+  where the game compacts with its resource lock taken for writing (`revoke_active_access_cache`,
+  tag_resource_cache_new_handle_space_demand) no draw being built points at the old place. Not known: whether a
+  frame already sent (the renderer runs at most one frame ahead: xr_core.c) can still read the old place while the
+  game moves a page; that is so today without the split, which adds no move of a GPU page that does not happen today.
+  A wait for the renderer's last fence before such a move would close it; it needs the renderer's fence readable from
+  the game's thread (xr_fence_passed reads it; xr_fence_wait pushes to the ring and is the render thread's only).
+- **The switch.** `HALO3_XBOX_PAGE_CACHE_SPLIT`: "auto" (the default) splits on a console of 64 MB; "0" never
+  (the page cache in memory, as today); "1" forces it. At 128 MB the addresses-only part is backed by the kernel's
+  upper single pages (NtAllocateVirtualMemory, scattered: the processor does not need runs), which leaves the pool's
+  runs to the GPU's pages: the room for larger textures. That step comes after 64 MB.
+- **Never quiet.** The game goes on without a page it could not place (it reported "the required pages are
+  loaded" with one of 73 KB missing, and drew on), so every page of the GPU's the split refuses is counted, and the
+  first 16 get a line naming the page, its size, the resource and its tag (the name read from the map file's table of
+  tag names). The memory report (BACK and both sticks) and the "does not fit" report say "N pages for the graphics
+  chip did not fit: the largest X KB, the largest free run of memory then Y KB". One refused while a map's required
+  pages load stops the game on the "does not fit" report: the map does not fit.
+- **No compaction with room to spare.** The game compacts its page cache (tag_resource_page_table_compact_pages:
+  every block moved down over the holes, after `prepare_for_move`, which releases the resources' page references).
+  With the split's buffer, larger than its pages, it had holes to close, moved animation pages from the pager's part
+  down into memory, and the animation code read a page's old place afterwards, by then another page's: crashes in
+  c_channel_base::internal_apply_weighted_node_orientations (from c_animation_manager::get_node_orientations), Epitaph
+  30 s into a game (s1b.log: the data pointer bcf0f010, in the pager's part, the page moved just before) and
+  Valhalla two minutes in (s3.log). Which code keeps the old address across the move is not found yet: something
+  above the resource's published address (the animation manager's channels hold the graph between ticks). So no
+  compaction moves anything while the cache's buffer is larger than its pages need (always with the split; at 128 MB
+  whenever the cache is sized above "necessary"). Without the split, a map's cache is sized to exactly what it needs
+  (Epitaph and Valhalla, 64 and 128 MB: "the page cache holds" equals "bytes necessary"), its load leaves no holes and
+  nothing moves; pages leave it only when the game drops them (a new zone set), and only then does it compact, as
+  before. A campaign's zone switches do exactly that: the hazard is the same there, with or without this work.
+- **Largest first.** When a load runs with the split on, the pages it reads are given their places before any read,
+  largest first, while the memory is empty: a part needs one run (Valhalla's faux lightmap is one of 3,801 KB).
+- **After each load a line** (`page cache split: memory ...`): the memory part, the GPU's and the processor's pages
+  in it, its free pages and largest free run, the pager's part and the processor's pages there, any GPU page in the
+  pager's part (always 0), the refusals, the pager's memory, the cache's buffer, the tables' memory and how much of
+  it the manager touched (776 KB for Epitaph, 712 for Valhalla: hence 1,024 kept, not 1,536).
+
+What Valhalla at 64 MB needs (first runs, 2026-12-01, h3x-work/paging/s1.log, s2.log): the memory part is
+18,048 KB with 1,536 KB of tables' memory (about 18,560 KB with 1,024), and Valhalla as the team converts it has
+19,598 KB of GPU pages: the page refused was the faux lightmap, 3,801 KB, with 2,096 KB free. The animations and
+collision (11,684 KB) all went to the pager's part. So a console of 64 MB gets a Valhalla converted for it, with these
+left out (KB of required pages):
+
+| left out on a 64 MB Valhalla (h3x-work/paging/convert64.sh) | KB (the GPU's) | what the 64 MB player loses |
+|---|---|---|
+| the vehicles in Valhalla's palette that its scenario never places (h3place.py: Scorpion, Hornet, Ghost, Chopper; the Wraith is placed twice and stays) | 2,089 (855, 499, 312, 423) | Forge cannot place them |
+| the weapons only Forge places there: the needler (in its palette, never placed), the sentinel beam and the beam rifle (not in its palette at all) | 510 (208, 168, 134) | Forge cannot place them; a custom game that hands them out (random starting weapons) is not for a 64 MB console |
+| the Wraith's anti-air turret (objects\vehicles\wraith\turrets\anti_air): only the Wraith's variant 1 carries it, and both Wraiths Valhalla places, and Forge's, are variant 0 (mortar and anti-infantry; vehicle_variants.py, model_variants.py) | 248 | nothing a game on Valhalla shows |
+| next, when its pictures show it changes nothing: the vertex streams and light words the console's renderer never reads (the campaign agent's `--geometry-strip all --geometry-light-words 0,1`, with its geometry_sampling.cpp and render_mesh.cpp changes; measured on its Valhalla: geometry 12.65 -> 11.17 MB) | about 1,500 | nothing, if the picture is unchanged |
+
+Such a map is not for cross-play games that use those objects (a 64 MB console cannot show them); the default game
+types are unchanged. Not taken (2026-12-01): the snow layer of the terrain (the texture agent's), the start menu's
+sheets at half size (the UI agent's HUD work needs them).
+
+### Not done
+
+- A map whose tags are larger than the pool's room past its fixed blocks (Valhalla's 18,112 KB) is refused at its
+  tags: their load needs every page in memory once. Reading them in pieces straight to the swap file and converting
+  them through the pager would load them, at the cost of the conversion's faults.
+- The program's code is not paged. Only the game's own objects could be (the link puts them first, up to zutil.cpp):
+  the console layer's and nxdk's code runs at raised IRQL (USB, network and sound DPCs), where a fault cannot wait.
+  Its frames could only stand in for the pager's: the code's pages are not next to the pool.
+- The game state's first two regions (3.7 MB, about 350 KB of them touched a ten seconds) could be moved out too, but
+  saved games are read into and written from them by the disk drivers, which do not take a page fault.
+
+## Measuring
+
+- `HALO3_XBOX_MEMORY_REPORT=1`: with the watchdog's `memory now` lines (the first four, then every
+  tenth), what the game's own pools hold: the game state's regions, the runtime state, the shell's
+  stage, the interface pool's least free, Havok's pools, the command-buffer cache
+  (`tags: memory: ...`, both numbers hexadecimal). The lines read the game's globals from the
+  watchdog's thread: off unless asked for.
+- `HALO3_XBOX_ZERO_PAGES=1` (with the above): at the third report, the executable's zeroed data
+  that is still zero, in runs of 64 KB and more. h3x-work/rig/zero_runs.py names them
+  from halo3.map. With the menu up 5,172 KB were still zero; the runs not taken, and why: the
+  network's session objects (690 KB), preferences (344), the profiles of controllers not signed in
+  (250), the content package install's buffers (392: reachable code), the command-buffer cache's
+  tables (280: read as well as written).
+- `HALO3_XBOX_POOL_MARGIN_MB=N` sets the margin in whole megabytes for one disc.
+- The rig at 64 MB: `RIG_MEM=64 bin/rig_disc.sh ...` (bin/rig.sh writes it into its own xemu.toml).
+- h3x-work/rig/menu_run.sh `<name> <MB> <menu map> <seconds>` runs the program already
+  built with a menu map from local/h3x until that long after the game's first frame (the renderer's
+  frame lines come every 600 frames: under load give it 480 s for a steady one), keeps the log and a
+  picture. e64.sh packs a disc whose only multiplayer map is salvation.next.map and starts Forge on
+  it (the coordinator's input script). profile_share.py turns the sampling profiler's reports
+  (`HALO3_XBOX_PROFILE=60`) into each thread's share of the processor.
+- `HALO3_XBOX_PAGE_CENSUS=1000`: the page census ("The hard disk as memory" above);
+  h3x-work/paging/census_sum.py `<log> [--from s]` sums its lines. The paging's runs used
+  h3x-work/paging/run.sh `<name> <MB> <valhalla|epitaph|menu> <seconds> [disc arguments]`, which runs
+  xemu and a log receiver of its own in a network namespace of their own, on a display inside it (Xvfb :89): the
+  console logs by UDP to port 9999, which every rig's receiver binds, and a run's lines can land in another rig's
+  log otherwise.
+- Under load, compare runs made one after another, not with figures from another hour: the
+  start-up's "renderer test: 180 frames ... in N ms" says how fast the host was (4 s on a quiet
+  afternoon, 35 s with five emulators running).
+
+## Not done
+
+- The Xbox 360 command-buffer cache (2.5 MB) and the shell's physical stage (1.7 MB) are unused on
+  every console; they are cut only where memory is short.
+- A third of the image is code (7.3 MB). The link keeps whole objects (no function sections).
+- The 4 KB a texture's part is rounded to costs the menu about 1.2 MB over its 619 textures.

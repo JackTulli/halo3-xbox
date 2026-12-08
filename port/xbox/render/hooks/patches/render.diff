@@ -1,0 +1,30 @@
+--- base/graphicslibxbox/render.cpp	2026-12-01 12:52:02.241754735 -0700
++++ tu/graphicslibxbox/render.cpp	2026-12-01 12:52:02.228157173 -0700
+@@ -79,6 +79,12 @@
+ // @address 0x8c446f g_rasterizer_alpha_to_mask_enabled
+ extern "C" { bool g_rasterizer_alpha_to_mask_enabled; }
+ 
++// port/xbox/render (the original Xbox's renderer; port/xbox/render/xr_game.h). This file is upstream's unit
++// (tu/graphicslibxbox/render.cpp) with one change, under PORT_XBOX_RENDER: render_setup_window also hands the view and
++// projection it has just combined to that renderer.
++#define PORT_XBOX_RENDER 1
++extern "C" void xr_game_set_view_projection(const float *matrix);
++
+ // @address 0x16fd28 rasterizer_set_alpha_test_enabled
+ void rasterizer_set_alpha_test_enabled(unsigned char enable, int)
+ {
+@@ -446,6 +452,14 @@
+     real_vector4d position, left, up, forward;
+     float matrix[4][4];
+     combine_projection_and_view_matrix(&projection->world_to_view, projection->projection_matrix, &matrix[0][0]);
++#ifdef PORT_XBOX_RENDER
++    // The NV2A renderer's meshes take the view and projection from here, not from the shadow device's vertex shader
++    // constants 0 to 3: the call below sets four constants at once, and the console's device drops a set of several
++    // constants (D3DDevice_SetVertexShaderConstantFN does nothing without a renderer behind the device), so the
++    // shadow holds zeros there. Every view goes through this function (the player's, the first person's, a light's
++    // and back), so what the renderer holds follows the game exactly as those registers did.
++    xr_game_set_view_projection(&matrix[0][0]);
++#endif
+     c_rasterizer::get_device()->SetVertexShaderConstantF(0, ((const real_vector4d *)matrix)->n, 4);
+     render_set_vector4(&position, camera->position.x, camera->position.y, camera->position.z, 0.0f);
+     render_set_vector4(&forward, camera->forward.i, camera->forward.j, camera->forward.k, 0.0f);

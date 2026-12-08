@@ -21,6 +21,31 @@ using namespace port_cache_swap;
 
 static const uint32_t k_swap_max_depth = 64;
 
+/* A caller's scratch memory for one conversion's working tables (the visited bits, the owners' table, each
+resource's bits and fix-ups: 1 to 2 MB for a map's tags). The original Xbox lends the unused part of the game's pool
+while a map loads (port_cache_swap_set_scratch, from port/xbox/override/tu/blamlibxbox/cache_files.cpp): on a console
+of 64 MB that much is free nowhere else at that moment, and the conversion failed for it. Nothing is given back
+piece by piece: the caller takes the scratch away when the conversion is done. Without a scratch, or when it is used
+up, the tables come from the heap as before. */
+static uint8_t *g_scratch_base;
+static size_t g_scratch_size, g_scratch_used;
+
+static void *scratch_calloc(size_t count, size_t size) {
+    const size_t bytes = (count * size + 15u) & ~(size_t)15u;
+    if (g_scratch_base && bytes <= g_scratch_size - g_scratch_used) {
+        void *memory = g_scratch_base + g_scratch_used;
+        g_scratch_used += bytes;
+        memset(memory, 0, bytes);
+        return memory;
+    }
+    return calloc(count, size);
+}
+
+static void scratch_free(void *memory) {
+    if (g_scratch_base && (uint8_t *)memory >= g_scratch_base && (uint8_t *)memory < g_scratch_base + g_scratch_size) return;
+    free(memory);
+}
+
 static inline uint16_t bswap16(uint16_t v) {
     return (uint16_t)((v >> 8) | (v << 8));
 }
@@ -363,6 +388,7 @@ static inline int test_and_mark_visited(uint8_t *bitmap, uint32_t byte_off) {
 }
 
 static inline void mark_range(uint8_t *bitmap, uint32_t start, uint32_t len) {
+    if (!bitmap) return; /* (h3_v9.py) the original Xbox makes no claimed bits */
     if (!bitmap || len == 0) return;
     uint32_t end = start + len;
     uint32_t first_byte = start >> 3;
@@ -380,6 +406,7 @@ static inline void mark_range(uint8_t *bitmap, uint32_t start, uint32_t len) {
 }
 
 static inline int range_any_set(const uint8_t *bitmap, uint32_t start, uint32_t len) {
+    if (!bitmap) return 0; /* (h3_v9.py) the original Xbox makes no claimed bits */
     if (!bitmap || len == 0) return 0;
     uint32_t end = start + len;
     uint32_t first_byte = start >> 3;
@@ -628,7 +655,7 @@ static const s_private_copy *private_copy_find(const void *tag_buffer, uint32_t 
 static s_block_owner *owner_slot(s_swap_ctx *ctx, uint32_t off, int insert) {
     if (insert && (ctx->owner_count + 1u) * 2u > ctx->owner_capacity) {
         const uint32_t capacity = ctx->owner_capacity ? ctx->owner_capacity * 2u : 4096u;
-        s_block_owner *table = (s_block_owner *)calloc(capacity, sizeof(*table));
+        s_block_owner *table = (s_block_owner *)scratch_calloc(capacity, sizeof(*table));
         if (!table) return 0;
         for (uint32_t i = 0; i < ctx->owner_capacity; ++i) {
             if (ctx->owners[i].struct_tag == 0) continue;
@@ -636,7 +663,7 @@ static s_block_owner *owner_slot(s_swap_ctx *ctx, uint32_t off, int insert) {
             while (table[h].struct_tag != 0) h = (h + 1u) & (capacity - 1u);
             table[h] = ctx->owners[i];
         }
-        free(ctx->owners);
+        scratch_free(ctx->owners);
         ctx->owners = table;
         ctx->owner_capacity = capacity;
     }
@@ -659,6 +686,8 @@ static void swap_struct_array(s_swap_ctx *ctx, uint8_t *base, uint32_t struct_id
 static void privatize_shared_block(
     s_swap_ctx *ctx, uint8_t *header, uint32_t off, uint32_t struct_idx, uint32_t count, uint32_t byte_len)
 {
+    /* (h3_v9.py) no snapshot (the original Xbox): the block stays shared, converted once by its first owner */
+    if (!ctx->be_snapshot) return;
     const s_block_owner *owner = owner_slot(ctx, off, 0);
     if (owner && owner->struct_tag != 0 && byte_len <= owner->byte_len &&
         layouts_equivalent(owner->struct_tag - 1u, struct_idx, 0)) {
@@ -1204,7 +1233,7 @@ static void swap_zone_fixup_information(s_swap_ctx *ctx, uint8_t *zone_def) {
                 record_bounds_error(ctx, fix_va);
                 continue;
             }
-            pairs = (s_resource_fixup_pair *)malloc((size_t)(uint32_t)fix_count * sizeof(s_resource_fixup_pair));
+            pairs = (s_resource_fixup_pair *)scratch_calloc((size_t)(uint32_t)fix_count, sizeof(s_resource_fixup_pair));
             if (!pairs) {
                 record_bounds_error(ctx, fix_va);
                 continue;
@@ -1217,9 +1246,9 @@ static void swap_zone_fixup_information(s_swap_ctx *ctx, uint8_t *zone_def) {
             pair_count = (uint32_t)fix_count;
         }
 
-        uint8_t *res_bmap = (uint8_t *)calloc((((size_t)(uint32_t)d_size) + 7u) >> 3, 1u);
+        uint8_t *res_bmap = (uint8_t *)scratch_calloc((((size_t)(uint32_t)d_size) + 7u) >> 3, 1u);
         if (!res_bmap) {
-            free(pairs);
+            scratch_free(pairs);
             record_bounds_error(ctx, (uint32_t)d_size);
             continue;
         }
@@ -1246,16 +1275,16 @@ static void swap_zone_fixup_information(s_swap_ctx *ctx, uint8_t *zone_def) {
         free(ctx->res_touched);
         ctx->res_touched       = NULL;
 #endif
-        free(res_bmap);
-        free(pairs);
+        scratch_free(res_bmap);
+        scratch_free(pairs);
     }
 }
 
 static void release_ctx(s_swap_ctx *ctx) {
-    free(ctx->visited);
+    scratch_free(ctx->visited);
     free(ctx->be_snapshot);
     free(ctx->claimed);
-    free(ctx->owners);
+    scratch_free(ctx->owners);
 #if defined(PORT_CACHE_SWAP_TRACE)
     free(ctx->touched);
     free(ctx->covered);
@@ -1342,6 +1371,21 @@ extern "C" void PORT_MS_ABI port_cache_swap_header(void *header_0x3000) {
     swap32_n(h + 0x2ffc, 1);  /* footer_signature */
 }
 
+/* the scratch memory of the conversions that follow (above); NULL takes it away */
+extern "C" void PORT_MS_ABI port_cache_swap_set_scratch(void *memory, unsigned int size)
+{
+    g_scratch_base = (uint8_t *)memory;
+    g_scratch_size = memory ? size : 0;
+    g_scratch_used = 0;
+}
+
+/* (h3_v9.py) why the last conversion of the tags failed, for the console's log: the line of the check that failed
+ * (0: none) and what the header gave it */
+extern "C" {
+volatile unsigned int port_cache_swap_failure;
+volatile unsigned int port_cache_swap_last_header_va, port_cache_swap_last_size, port_cache_swap_last_base;
+}
+
 extern "C" int PORT_MS_ABI port_cache_swap_tags(
     const void *swapped_header_0x3000,
     void *tag_buffer,
@@ -1351,32 +1395,42 @@ extern "C" int PORT_MS_ABI port_cache_swap_tags(
     if (out_stats) {
         memset(out_stats, 0, sizeof(*out_stats));
     }
-    if (!swapped_header_0x3000 || !tag_buffer) return 0;
+    if (!swapped_header_0x3000 || !tag_buffer) { port_cache_swap_failure = __LINE__; return 0; }
     port_resource_invalidate_page_index(tag_buffer);
 
     const uint8_t *hdr = (const uint8_t *)swapped_header_0x3000;
     uint32_t tags_header_va  = load_u32(hdr + 0x010);
     uint32_t total_tags_size = load_u32(hdr + 0x018);
     uint32_t tag_memory_base = load_u32(hdr + 0x2e8);
+    port_cache_swap_failure = 0;
+    port_cache_swap_last_header_va = tags_header_va;
+    port_cache_swap_last_size = total_tags_size;
+    port_cache_swap_last_base = tag_memory_base;
 
     if (total_tags_size == 0) return 1;
     /* the copies the last conversion of this buffer made belong to the tags it held */
     if (from_big_endian) release_private_copies(tag_buffer);
 
     size_t visited_bytes = ((size_t)total_tags_size + 7u) >> 3;
-    uint8_t *visited = (uint8_t *)calloc(visited_bytes ? visited_bytes : 1u, 1u);
-    if (!visited) return 0;
+    uint8_t *visited = (uint8_t *)scratch_calloc(visited_bytes ? visited_bytes : 1u, 1u);
+    if (!visited) { port_cache_swap_failure = __LINE__; return 0; }
 
     uint8_t *claimed = NULL;
     uint8_t *be_snapshot = NULL;
+#if defined(PORT_XBOX)
+    /* (h3_v9.py) the original Xbox: no claimed bits and no big-endian snapshot (an eighth of the tag section and
+     * all of it again, which a console does not have while a map loads): shared blocks are converted in place */
+    if (0) {
+#else
     if (from_big_endian) {
+#endif
         claimed = (uint8_t *)calloc(visited_bytes ? visited_bytes : 1u, 1u);
         be_snapshot = (uint8_t *)malloc(total_tags_size);
         if (!claimed || !be_snapshot) {
             free(visited);
             free(claimed);
             free(be_snapshot);
-            return 0;
+            { port_cache_swap_failure = __LINE__; return 0; }
         }
         memcpy(be_snapshot, tag_buffer, total_tags_size);
     }
@@ -1400,7 +1454,7 @@ extern "C" int PORT_MS_ABI port_cache_swap_tags(
     uint32_t th_off = 0;
     if (!va_range_valid(&ctx, tags_header_va, 0x28u, &th_off)) {
         release_ctx(&ctx);
-        return 0;
+        { port_cache_swap_failure = __LINE__; return 0; }
     }
     uint8_t *th = ctx.tag_base + th_off;
     test_and_mark_visited(visited, th_off);
@@ -1424,7 +1478,7 @@ extern "C" int PORT_MS_ABI port_cache_swap_tags(
     if (tags_sig != 0x74616773u /* 'tags' */ || group_count < 0 || instance_count < 0) {
         if (!ctx.from_be) swap32_n(th, 10);
         release_ctx(&ctx);
-        return 0;
+        { port_cache_swap_failure = __LINE__; return 0; }
     }
 
     if (out_stats) {
@@ -1439,7 +1493,7 @@ extern "C" int PORT_MS_ABI port_cache_swap_tags(
         (fixup_count > 0 && !va_range_valid(&ctx, fixups_va, (uint64_t)(uint32_t)fixup_count * 8u, &fixups_off)))
     {
         release_ctx(&ctx);
-        return 0;
+        { port_cache_swap_failure = __LINE__; return 0; }
     }
 
     uint8_t *groups_ptr    = ctx.tag_base + groups_off;
@@ -1549,7 +1603,7 @@ extern "C" int PORT_MS_ABI port_cache_swap_tags(
     /* back in the cache file's order the blocks point at the shared data again: the copies are unused */
     if (!from_big_endian) release_private_copies(tag_buffer);
     if (out_stats && (out_stats->bounds_errors > 0 || out_stats->unknown_group_instances > 0)) {
-        return 0;
+        { port_cache_swap_failure = __LINE__; return 0; }
     }
     if (from_big_endian) port_resource_register_page_index(swapped_header_0x3000, tag_buffer);
     return 1;

@@ -1,0 +1,44 @@
+!!VP1.1
+# XR_MESH_LIT.VP
+#
+# The game's world and rigid meshes under a lightmap (xr_mesh.c): xr_mesh.vp,
+# and a second texture's coordinates from another vertex buffer (v[TEX1]: two
+# unsigned 16-bit numbers, 0 to 65535 across the texture), repaired of their
+# sign and scaled as the packed numbers are.
+#
+# The vertex's own texture coordinate goes out a second time as it is, before
+# the material's transform (o[TEX2]): a terrain's colour map lies once over
+# the mesh while its detail map (the first texture) repeats.
+#
+# And a third time (o[TEX3], h3_terrain.py): a terrain's layer weights (the
+# renderer's copy of its blend map) lie once over the mesh too.
+#
+# c[93]  x: 65536, y: 1 / 65535, z: 0, w: 1
+# (the others are xr_mesh.vp's)
+SLT R1, v[OPOS], c[80].w;
+MAD R0, R1, c[82], v[OPOS];
+MUL R0, R0, c[83];
+ADD R0, R0, c[84];
+DP4 R2.x, R0, c[89];
+DP4 R2.y, R0, c[90];
+DP4 R2.z, R0, c[91];
+MOV R2.w, R0.w;
+DP4 R3.x, R2, c[76];
+DP4 R3.y, R2, c[77];
+DP4 R3.z, R2, c[78];
+DP4 R3.w, R2, c[79];
+MUL R3.xyz, R3, c[80];
+RCC R1.x, R3.w;
+MAD o[HPOS].xyz, R3, R1.x, c[81];
+MOV o[HPOS].w, R3.w;
+SLT R1, v[TEX0], c[80].w;
+MAD R0, R1, c[85], v[TEX0];
+MOV o[TEX2], R0;
+MOV o[TEX3], R0;
+MUL R0, R0, c[86];
+ADD o[TEX0], R0, c[87];
+SLT R1, v[TEX1], c[80].w;
+MAD R0, R1, c[93].x, v[TEX1];
+MUL o[TEX1], R0, c[93].yyzw;
+MOV o[COL0], c[88];
+END

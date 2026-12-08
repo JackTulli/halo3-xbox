@@ -130,6 +130,8 @@ static __forceinline bool gui_screen_campaign_select_level_insertion_unlocked(
     return unlocked;
 }
 
+extern "C" bool port_campaign_unlock_all(void); // port (night camp 01): before update_insertions
+
 // @address 0x4c3998 ?update_insertions@c_gui_campaign_insertion_datasource@@QAAFJJ@Z
 short c_gui_campaign_insertion_datasource::update_insertions(long campaign_id, long map_id)
 {
@@ -159,7 +161,7 @@ short c_gui_campaign_insertion_datasource::update_insertions(long campaign_id, l
                     for (long insertion_index = 0; insertion_index < m_count; insertion_index++)
                     {
                         if ((m_flags & (1 << insertion_index)) == 0 &&
-                            (gui_screen_campaign_select_level_insertion_unlocked(profile, level_index, (short)insertion_index) || insertion_index == 0))
+                            (port_campaign_unlock_all() || gui_screen_campaign_select_level_insertion_unlocked(profile, level_index, (short)insertion_index) || insertion_index == 0))
                         {
                             unlocked_count++;
                             m_flags |= 1 << insertion_index;
@@ -422,7 +424,7 @@ bool c_gui_screen_campaign_select_level::handle_list_item_chosen(
         }
         const c_gui_level_selected_item *selected =
             (const c_gui_level_selected_item *)levels->get_gui_selected_item(list_item->get_element_handle());
-        if (selected->m_map_id != -1) {
+        if (selected->m_map_id != -1 && !selected->m_locked) { // port (night camp 01): a locked entry does nothing
             long campaign_id = selected->m_sort_key;
             short count = insertions->update_insertions(campaign_id, selected->m_map_id);
             if (count > 0) {
@@ -460,6 +462,21 @@ bool c_gui_screen_campaign_select_level::handle_list_item_chosen(
     return handled;
 }
 
+
+extern "C" bool port_campaign_unlock_all(void); // port (night camp 01): tu/blamlibxbox/levels.cpp
+
+// port (night camp 01): the campaign index of the focused level entry, -1 for none. The list holds only the disc's
+// levels, so an entry's position is not its campaign index.
+static short port_campaign_focused_level_index(c_gui_data *data, c_gui_list_widget *levels)
+{
+    if (data == 0 || levels == 0)
+        return -1;
+    const c_gui_level_selected_item *entry = (const c_gui_level_selected_item *)data->get_gui_selected_item(
+        levels->get_focused_element_handle());
+    if (entry == 0 || entry->m_map_id == -1)
+        return -1;
+    return levels_get_campaign_map_index(entry->m_sort_key, entry->m_map_id);
+}
 
 static __forceinline void campaign_select_set_text(c_gui_widget *widget, const wchar_t *text)
 {
@@ -529,19 +546,18 @@ void c_gui_screen_campaign_select_level::update(unsigned long milliseconds)
         {
             bool enabled = false;
             unsigned long handle = (unsigned long)item->get_element_handle();
-            if (handle <= 31)
+            // port (night camp 01): each entry says whether it is locked (initialize_levels); its position is not a
+            // campaign index (retail tested the profile bit of the position)
+            if (data != 0 && handle <= 31)
             {
-                short index = (short)handle;
-                bool bit = false;
-                if (index >= 0 && index < 32)
-                    bit = ((1 << (index & 31)) & profile->campaign.campaign_map_unlocked[index >> 5]) != 0;
-                enabled = bit || (long)handle == 0;
+                const c_gui_level_selected_item *entry = (const c_gui_level_selected_item *)data->get_gui_selected_item((long)handle);
+                enabled = entry != 0 && !entry->m_locked;
             }
             item->set_enabled(enabled);
         }
         if (insertions != 0)
         {
-            short level = (short)(levels)->get_focused_element_handle();
+            short level = port_campaign_focused_level_index(data, levels); // port (night camp 01)
             if (level >= 0 && level < 32)
             {
                 for (c_gui_widget *item = gui_widget_find_child_by_name((c_gui_widget *)insertions, 5); item != 0;
@@ -553,7 +569,7 @@ void c_gui_screen_campaign_select_level::update(unsigned long milliseconds)
                         long signed_handle = (long)handle;
                         short insertion = (short)signed_handle;
                         bool enabled;
-                        enabled = ((const c_player_profile_interface *)profile)->get_map_completed_at_difficulty_level(level, insertion) || signed_handle == 0;
+                        enabled = port_campaign_unlock_all() || ((const c_player_profile_interface *)profile)->get_map_completed_at_difficulty_level(level, insertion) || signed_handle == 0;
                         item->set_enabled(enabled);
                     }
                 }
@@ -572,7 +588,7 @@ void c_gui_screen_campaign_select_level::update(unsigned long milliseconds)
                 c_gui_widget *icon = screen->get_child_widget(_gui_bitmap_widget, icon_names[row * 4 + difficulty]);
                 if (icon != 0)
                 {
-                    long level = (levels)->get_focused_element_handle();
+                    long level = port_campaign_focused_level_index(data, levels); // port (night camp 01)
                     bool visible = false;
                     if ((level == -1 || (level >= 0 && (unsigned long)level < 32)) && (unsigned long)difficulty <= 3)
                     {

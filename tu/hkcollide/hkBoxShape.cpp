@@ -87,6 +87,11 @@ void phys_box_shape::get_first_vertex(phys_vec4 &value) const
     value = m_half_extents;
 }
 
+// Other units call this: with the vector helpers inline it is small enough to be inlined at every call here,
+// and the compiler then emits no copy for them (as the guards on light_volumes.cpp's and hkCapsuleShape.cpp's).
+#if defined(HALO3_64BIT) || defined(HALO3_VMX_INLINE)
+__attribute__((used))
+#endif
 inline void phys_aabb_util::compute_bounds(const phys_transform &local_to_world, const phys_vec4 &box_half_extents, float extra_radius, phys_aabb &aabb_out)
 {
     phys_vec4 half_x; half_x.set_broadcast3_clobber_w(box_half_extents, 0);

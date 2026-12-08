@@ -17,6 +17,9 @@ extern void *PORT_MS_ABI CreateFileA(const char *name, u32 access, u32 share, vo
 extern u32 PORT_MS_ABI GetFileSize(void *handle, u32 *high);
 extern int PORT_MS_ABI ReadFile(void *handle, void *buf, u32 bytes, u32 *done, void *overlapped);
 extern int PORT_MS_ABI CloseHandle(void *handle);
+#if defined(PORT_XBOX)
+extern u32 PORT_MS_ABI SetFilePointer(void *handle, long distance, long *distance_high, u32 method);
+#endif
 extern void *PORT_MS_ABI GetProcessHeap(void);
 extern void *PORT_MS_ABI RtlAllocateHeap(void *heap, u32 flags, u32 bytes);
 extern int PORT_MS_ABI RtlFreeHeap(void *heap, u32 flags, void *mem);
@@ -185,9 +188,32 @@ static void port_xex_load_once(void)
         return;
     }
     u32 xex_size = GetFileSize(file, 0);
+#if defined(PORT_XBOX)
+    // The original Xbox: the file's header and its image's first block here, and further down only the part of the
+    // image the resource sections are in (0.7 MB of the retail file's 8.5 MB). The whole file in memory at once is
+    // more than the console has to spare while a map loads, and most of it is the Xbox 360's code.
+    u8 first_words[0x18];
+    u32 bytes_read = 0, readable = 0;
+    u8 *xex = 0;
+    if (xex_size != 0xfffffffful && xex_size > 0x200 && ReadFile(file, first_words, sizeof(first_words), &bytes_read, 0)
+        && bytes_read == sizeof(first_words)) {
+        readable = rd_be32(first_words + 8) + 16;
+        if (readable > 0x200 && readable <= 0x100000ul && readable <= xex_size)
+            xex = (u8 *)RtlAllocateHeap(GetProcessHeap(), 0, readable);
+    }
+    if (xex == 0 || SetFilePointer(file, 0, 0, 0) != 0 || !ReadFile(file, xex, readable, &bytes_read, 0)
+        || bytes_read != readable) {
+        if (xex) RtlFreeHeap(GetProcessHeap(), 0, xex);
+        CloseHandle(file);
+        __atomic_clear(&port_xex_busy, __ATOMIC_RELEASE);
+        return;
+    }
+    // (the file stays open until the resource sections are read)
+#else
     u8 *xex = xex_size != 0xfffffffful && xex_size > 0x200
         ? (u8 *)RtlAllocateHeap(GetProcessHeap(), 0, xex_size) : 0;
     u32 bytes_read = 0;
+    const u32 readable = xex_size;
     if (xex == 0 || !ReadFile(file, xex, xex_size, &bytes_read, 0) || bytes_read != xex_size) {
         if (xex) RtlFreeHeap(GetProcessHeap(), 0, xex);
         CloseHandle(file);
@@ -195,23 +221,24 @@ static void port_xex_load_once(void)
         return;
     }
     CloseHandle(file);
+#endif
 
     if (xex[0] == 'X' && xex[1] == 'E' && xex[2] == 'X' && xex[3] == '2') {
         u32 pe_offset = rd_be32(xex + 8);
         u32 security = rd_be32(xex + 0x10);
         u32 header_count = rd_be32(xex + 0x14);
         u32 res_offset = 0, fmt_offset = 0;
-        for (u32 i = 0; i < header_count && 0x18 + 8 * (i + 1) <= xex_size; i++) {
+        for (u32 i = 0; i < header_count && 0x18 + 8 * (i + 1) <= readable; i++) {
             u32 key = rd_be32(xex + 0x18 + 8 * i);
             u32 val = rd_be32(xex + 0x1c + 8 * i);
             if (key == 0x000002fful) res_offset = val;
             if (key == 0x000003fful) fmt_offset = val;
         }
-        if (res_offset != 0 && res_offset + 4 <= xex_size) {
+        if (res_offset != 0 && res_offset + 4 <= readable) {
             u32 info_size = rd_be32(xex + res_offset);
             u32 n = info_size >= 4 ? (info_size - 4) / 16 : 0;
             if (n > 32) n = 32;
-            for (u32 i = 0; i < n && res_offset + 4 + 16 * (i + 1) <= xex_size; i++) {
+            for (u32 i = 0; i < n && res_offset + 4 + 16 * (i + 1) <= readable; i++) {
                 const u8 *entry = xex + res_offset + 4 + 16 * i;
                 __builtin_memcpy(port_xex_resources[i].name, entry, 8);
                 port_xex_resources[i].name[8] = 0;
@@ -221,7 +248,8 @@ static void port_xex_load_once(void)
                 port_xex_resource_count++;
             }
         }
-        if (fmt_offset != 0 && fmt_offset + 8 <= xex_size && pe_offset + 16 <= xex_size && security + 0x160 <= xex_size) {
+        if (fmt_offset != 0 && fmt_offset + 8 <= readable && pe_offset + 16 <= readable && security + 0x160 <= readable
+            && fmt_offset + rd_be32(xex + fmt_offset) <= readable) {
             u32 fmt_size = rd_be32(xex + fmt_offset);
             u16 encryption = rd_be16(xex + fmt_offset + 4);
             u16 compression = rd_be16(xex + fmt_offset + 6);
@@ -251,6 +279,49 @@ static void port_xex_load_once(void)
                 }
 
                 if (header_ok) {
+#if defined(PORT_XBOX)
+                    // the part of the image the resource sections are in: the blocks they span, and the block
+                    // before each run (the cipher chains a block to the one before it)
+                    u32 window_begin = 0xfffffffful, window_end = 0;
+                    u8 *window = 0;
+                    for (u32 r = 0; r < port_xex_resource_count; r++) {
+                        if (port_xex_resources[r].va < PORT_XEX_BASE || port_xex_resources[r].size == 0)
+                            continue;
+                        u32 res_off = port_xex_resources[r].va - PORT_XEX_BASE;
+                        u32 res_end = res_off + port_xex_resources[r].size;
+                        if (res_end > total_img)
+                            continue;
+                        u32 src_pos = 0, dst_pos = 0;
+                        for (u32 i = 0; i < blocks && dst_pos < res_end; i++) {
+                            u32 d = rd_be32(xex + fmt_offset + 8 + 8 * i);
+                            u32 z = rd_be32(xex + fmt_offset + 12 + 8 * i);
+                            u32 ov_start = dst_pos > res_off ? dst_pos : res_off;
+                            u32 ov_end = (dst_pos + d) < res_end ? (dst_pos + d) : res_end;
+                            if (ov_start < ov_end && src_pos + d <= raw_len) {
+                                u32 first_block = (src_pos + (ov_start - dst_pos)) & ~15u;
+                                u32 last_block = (src_pos + (ov_end - dst_pos) + 15u) & ~15u;
+                                if (first_block >= 16u) first_block -= 16u;
+                                if (last_block > raw_len) last_block = raw_len;
+                                if (first_block < window_begin) window_begin = first_block;
+                                if (last_block > window_end) window_end = last_block;
+                            }
+                            src_pos += d;
+                            dst_pos += d + z;
+                        }
+                    }
+                    if (window_begin < window_end && window_end - window_begin <= 0x400000ul) {
+                        window = (u8 *)RtlAllocateHeap(GetProcessHeap(), 0, window_end - window_begin);
+                        if (window && (SetFilePointer(file, (long)(pe_offset + window_begin), 0, 0) != pe_offset + window_begin
+                            || !ReadFile(file, window, window_end - window_begin, &bytes_read, 0)
+                            || bytes_read != window_end - window_begin)) {
+                            RtlFreeHeap(GetProcessHeap(), 0, window);
+                            window = 0;
+                        }
+                    }
+                    // (the loop below reads the image by its offsets, all of them within the window)
+                    raw = window ? window - window_begin : 0;
+                    if (window)
+#endif
                     for (u32 r = 0; r < port_xex_resource_count; r++) {
                         if (port_xex_resources[r].va < PORT_XEX_BASE || port_xex_resources[r].size == 0)
                             continue;
@@ -296,11 +367,17 @@ static void port_xex_load_once(void)
                         }
                         port_xex_resources[r].data = buf;
                     }
+#if defined(PORT_XBOX)
+                    if (window) RtlFreeHeap(GetProcessHeap(), 0, window);
+#endif
                 }
             }
         }
     }
 
+#if defined(PORT_XBOX)
+    CloseHandle(file);
+#endif
     RtlFreeHeap(GetProcessHeap(), 0, xex);
     __atomic_clear(&port_xex_busy, __ATOMIC_RELEASE);
 }
@@ -351,26 +428,54 @@ typedef struct port_sha1_state {
 
 _Static_assert(sizeof(port_sha1_state) == 88, "XHASH_STATE / XECRYPT_SHA_STATE is 88 bytes");
 
-static u32 rotl32(u32 v, int n) { return (v << n) | (v >> (32 - n)); }
+// (BUILD 77) SHA-1's 80 rounds written out five at a time over a 16-word schedule, as the usual fast versions are: the
+// same digest (a test against the loop it replaces and hashlib: the build's scratchpad, sha1_test.c), a few times less
+// of the processor. The loop branched every round over an 80-word schedule; the game's checkpoints hashed 8 MB with it.
+#define PORT_SHA1_ROTL(v, n) (((v) << (n)) | ((v) >> (32 - (n))))
+#define PORT_SHA1_W(i) (w[(i) & 15] = PORT_SHA1_ROTL(w[((i) + 13) & 15] ^ w[((i) + 8) & 15] ^ w[((i) + 2) & 15] ^ \
+    w[(i) & 15], 1))
+#define PORT_SHA1_R0(a, b, c, d, e, i) e += PORT_SHA1_ROTL(a, 5) + (d ^ (b & (c ^ d))) + 0x5a827999u + w[i]; \
+    b = PORT_SHA1_ROTL(b, 30);
+#define PORT_SHA1_R1(a, b, c, d, e, i) e += PORT_SHA1_ROTL(a, 5) + (d ^ (b & (c ^ d))) + 0x5a827999u + PORT_SHA1_W(i); \
+    b = PORT_SHA1_ROTL(b, 30);
+#define PORT_SHA1_R2(a, b, c, d, e, i) e += PORT_SHA1_ROTL(a, 5) + (b ^ c ^ d) + 0x6ed9eba1u + PORT_SHA1_W(i); \
+    b = PORT_SHA1_ROTL(b, 30);
+#define PORT_SHA1_R3(a, b, c, d, e, i) e += PORT_SHA1_ROTL(a, 5) + ((b & c) | (d & (b | c))) + 0x8f1bbcdcu + \
+    PORT_SHA1_W(i); b = PORT_SHA1_ROTL(b, 30);
+#define PORT_SHA1_R4(a, b, c, d, e, i) e += PORT_SHA1_ROTL(a, 5) + (b ^ c ^ d) + 0xca62c1d6u + PORT_SHA1_W(i); \
+    b = PORT_SHA1_ROTL(b, 30);
+#define PORT_SHA1_FIVE(R, i) R(a, b, c, d, e, (i)) R(e, a, b, c, d, (i) + 1) R(d, e, a, b, c, (i) + 2) \
+    R(c, d, e, a, b, (i) + 3) R(b, c, d, e, a, (i) + 4)
 
 static void sha1_block(u32 state[5], const u8 block[64])
 {
-    u32 w[80];
-    for (int i = 0; i < 16; i++)
-        w[i] = rd_be32(block + i * 4);
-    for (int i = 16; i < 80; i++)
-        w[i] = rotl32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
-
-    u32 a = state[0], b = state[1], c = state[2], d = state[3], e = state[4];
-    for (int i = 0; i < 80; i++) {
-        u32 f, k;
-        if (i < 20)      { f = (b & c) | ((~b) & d); k = 0x5a827999u; }
-        else if (i < 40) { f = b ^ c ^ d;            k = 0x6ed9eba1u; }
-        else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8f1bbcdcu; }
-        else             { f = b ^ c ^ d;            k = 0xca62c1d6u; }
-        u32 t = rotl32(a, 5) + f + e + k + w[i];
-        e = d; d = c; c = rotl32(b, 30); b = a; a = t;
+    u32 w[16];
+    for (int i = 0; i < 16; i++) {
+        u32 word;
+        __builtin_memcpy(&word, block + i * 4, 4);
+        w[i] = __builtin_bswap32(word);
     }
+    u32 a = state[0], b = state[1], c = state[2], d = state[3], e = state[4];
+    PORT_SHA1_FIVE(PORT_SHA1_R0, 0)
+    PORT_SHA1_FIVE(PORT_SHA1_R0, 5)
+    PORT_SHA1_FIVE(PORT_SHA1_R0, 10)
+    PORT_SHA1_R0(a, b, c, d, e, 15)
+    PORT_SHA1_R1(e, a, b, c, d, 16)
+    PORT_SHA1_R1(d, e, a, b, c, 17)
+    PORT_SHA1_R1(c, d, e, a, b, 18)
+    PORT_SHA1_R1(b, c, d, e, a, 19)
+    PORT_SHA1_FIVE(PORT_SHA1_R2, 20)
+    PORT_SHA1_FIVE(PORT_SHA1_R2, 25)
+    PORT_SHA1_FIVE(PORT_SHA1_R2, 30)
+    PORT_SHA1_FIVE(PORT_SHA1_R2, 35)
+    PORT_SHA1_FIVE(PORT_SHA1_R3, 40)
+    PORT_SHA1_FIVE(PORT_SHA1_R3, 45)
+    PORT_SHA1_FIVE(PORT_SHA1_R3, 50)
+    PORT_SHA1_FIVE(PORT_SHA1_R3, 55)
+    PORT_SHA1_FIVE(PORT_SHA1_R4, 60)
+    PORT_SHA1_FIVE(PORT_SHA1_R4, 65)
+    PORT_SHA1_FIVE(PORT_SHA1_R4, 70)
+    PORT_SHA1_FIVE(PORT_SHA1_R4, 75)
     state[0] += a; state[1] += b; state[2] += c; state[3] += d; state[4] += e;
 }
 

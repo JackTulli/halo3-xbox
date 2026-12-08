@@ -1,0 +1,311 @@
+--- base/graphicslibxbox/particle_block.cpp	2026-12-02 11:19:06.059003257 -0700
++++ tu/graphicslibxbox/particle_block.cpp	2026-12-02 11:19:06.238663657 -0700
+@@ -1723,10 +1723,308 @@
+     storage->set_value(index, packed.i32);
+ }
+ 
++// PORT_XBOX_RENDER: the game's particles on the NV2A (port/xbox/render/xr_particles.c, PARTICLES.md). The Xbox 360
++// kept its particles on the GPU: particle_block_queue_gpu_particle below wrote a new particle's start into a vertex
++// buffer, and shaders moved and drew it from there (the memory export, which this console's renderer does not have: the
++// rest of this unit still runs against the shadow device and draws nothing). Each particle the game queues is handed to
++// the renderer here instead, which keeps, moves and draws it on the processor. With its emitter's first particle goes
++// the emitter's "look": the texture, blend mode, sprite rectangle and frames of its particle definition ('prt3'), the
++// numbers of its physics, and the tags' own functions for a particle's scale, alpha, colour, frame and aspect over its
++// life, sampled here at nine ages through the game's own evaluator (c_editable_property).
++#define PORT_XBOX_RENDER 1
++#ifdef PORT_XBOX_RENDER
++#include "effects/particle_states.h"
++#include "effects/particle_movement_internals.h"
++#include "physics/physics_constants_globals.h"
++#include "render_methods/render_method_definitions.h"
++#include "bitmaps/bitmap_group_definitions.h"
++#include "bitmaps/bitmap_data.h"
++#include "bitmaps/bitmap_group.h"
++#include "rasterizer/rasterizer_textures_cache.h"
++
++// (port/xbox/render/xr_game.h's, which this unit has no include path to: they must match field for field)
++#define XR_GAME_PARTICLE_SAMPLES 9
++#define XR_GAME_PARTICLE_FRAMES 16
++struct xr_game_particle_look
++{
++    const void *texture_header;
++    long particle_tag;
++    long bitmap_tag;
++    long blend_mode;
++    long billboard;
++    float sprite[4];
++    float frames[XR_GAME_PARTICLE_FRAMES][4];
++    long frame_count;
++    float gravity, drag, spin_drag;
++    float scale[XR_GAME_PARTICLE_SAMPLES];
++    float alpha[XR_GAME_PARTICLE_SAMPLES];
++    float color[3][XR_GAME_PARTICLE_SAMPLES];
++    float frame[XR_GAME_PARTICLE_SAMPLES];
++    float aspect[XR_GAME_PARTICLE_SAMPLES];
++};
++struct xr_game_particle
++{
++    unsigned long key;
++    float position[3], velocity[3];
++    float age, inverse_lifespan;
++    float rotation, spin;
++    float size;
++    float frame;
++    float color[4];
++    long transient;
++};
++extern "C" long xr_game_particle_limit(void);
++extern "C" int xr_game_particle_in_view(const float *position, float size);
++extern "C" int xr_game_particle_from_camera(float *position, float *velocity);
++extern "C" int xr_game_particle_wants_look(unsigned long key);
++extern "C" void xr_game_particle_spawn(const struct xr_game_particle *particle, const struct xr_game_particle_look *look);
++
++// a property of the tags at a particle's state: a number, or (a colour property) the colour its function maps that
++// number to
++static float port_xbox_particle_value(const c_editable_property_base *property, const c_particle_state_list *states)
++{
++    float value = property->evaluate(states);
++    // (a function gone wrong must not put a particle anywhere odd)
++    return value == value && value > -1.0e6f && value < 1.0e6f ? value : 0.0f;
++}
++
++// Members the game's classes keep to themselves, reached by where they lie (the retail layouts, which the headers'
++// size checks hold to; naming them would need the classes opened up, and that changes their members' linkage names):
++//   - a property's function: after its four selector bytes (c_editable_property_base);
++//   - the emitter definition's per-particle properties: the eight after m_particle_self_acceleration, in the order
++//     velocity, rotation, angular velocity, size, scale, tint, alpha, alpha black point;
++//   - a movement controller's parameters: the block after its two 16-bit words.
++typedef char port_xbox_particle_property_size[(sizeof(c_editable_property_base) == 0x20) ? 1 : -1];
++enum
++{
++    k_port_xbox_particle_rotation = 1,
++    k_port_xbox_particle_size = 3,
++    k_port_xbox_particle_scale = 4,
++    k_port_xbox_particle_tint = 5,
++    k_port_xbox_particle_alpha = 6
++};
++
++static const c_function_definition *port_xbox_particle_function(const c_editable_property_base *property)
++{
++    return (const c_function_definition *)((const char *)property + 4);
++}
++
++static const c_editable_property_base *port_xbox_particle_property(const c_particle_emitter_definition *emitter_definition, long which)
++{
++    return (const c_editable_property_base *)((const char *)&emitter_definition->m_particle_self_acceleration +
++        sizeof(emitter_definition->m_particle_self_acceleration) + which * sizeof(c_editable_property_base));
++}
++
++static long port_xbox_particle_parameter_count(const c_particle_controller *controller)
++{
++    return ((const s_tag_block *)((const char *)controller + 4))->count;
++}
++
++static void port_xbox_particle_color(const c_editable_property_base *property, const c_particle_state_list *states, float *color)
++{
++    real_rgb_color mapped = { 1.0f, 1.0f, 1.0f };
++    port_xbox_particle_function(property)->map_to_color_range_legacy(port_xbox_particle_value(property, states), &mapped);
++    color[0] = mapped.red;
++    color[1] = mapped.green;
++    color[2] = mapped.blue;
++}
++
++static void port_xbox_particle_look(xr_game_particle_look *look, const c_particle_definition *definition, long definition_index,
++    const c_particle_emitter_definition *emitter_definition, const c_particle_system *system, const c_particle_location *location,
++    const c_particle *particle)
++{
++    memset(look, 0, sizeof(*look));
++    look->particle_tag = definition_index;
++    look->bitmap_tag = NONE;
++    look->blend_mode = 3;   // (alpha blended, until the material says)
++    // the material: its first texture (a particle's base map), with the bitmap of its group the material names
++    const s_render_method_postprocess_definition *postprocess = definition->m_render_method_postprocess.count > 0 ?
++        (const s_render_method_postprocess_definition *)definition->m_render_method_postprocess.address : 0;
++    if (postprocess)
++    {
++        look->blend_mode = postprocess->alpha_blend_mode;
++        // (h3_testers.py) the first texture whose bitmap is larger than 2x2: a material whose first texture is a
++        // default 1x1 bitmap (color_white) takes its shape from a later one, its alpha map, and drawing the white
++        // one gave see-through squares; the first texture only when there is no other
++        int chosen_tiny = 1;
++        if (postprocess->textures.count > 0)
++            look->bitmap_tag = ((const s_render_method_texture *)postprocess->textures.address)->bitmap.index;
++        for (long texture_number = 0; texture_number < postprocess->textures.count; texture_number++)
++        {
++            const s_render_method_texture *texture = (const s_render_method_texture *)postprocess->textures.address + texture_number;
++            if (texture->bitmap.index == NONE)
++                continue;
++            const bitmap_group *group = (const bitmap_group *)tag_get('bitm', texture->bitmap.index);
++            long bitmap_index = texture->index;
++            if (bitmap_index > group->bitmaps.count - 1)
++                bitmap_index = group->bitmaps.count - 1;
++            c_rasterizer_texture_ref texture_ref;
++            texture_ref.clear();
++            const bitmap_data *entry = 0;
++            if (bitmap_index < 0 ||
++                !::bitmap_group_get_xenon_hardware_format(texture->bitmap.index, bitmap_index, &texture_ref, &entry, (__int64 *)0) ||
++                !texture_ref.valid())
++                continue;
++            const int tiny = !entry || (long)entry->width * (long)entry->height <= 4;
++            if (!look->texture_header || (chosen_tiny && !tiny))
++            {
++                look->texture_header = texture_ref.get_d3d_texture();
++                look->bitmap_tag = texture->bitmap.index;
++                chosen_tiny = tiny;
++            }
++            if (!chosen_tiny)
++                break;
++        }
++    }
++    look->billboard = definition->count;
++    // the sprite's rectangle in units of the particle's size (a corner and the size: the tag's run-time table), and
++    // its frames in the texture (the first entry of their table is their count)
++    look->sprite[0] = look->sprite[1] = -1.0f;
++    look->sprite[2] = look->sprite[3] = 2.0f;
++    if (definition->m_gpu_sprite_count > 0 && definition->m_sprite_data)
++        memcpy(look->sprite, definition->m_sprite_data, sizeof(look->sprite));
++    if (definition->m_sprite_count > 1 && definition->m_frames_data)
++    {
++        const float *frames = (const float *)definition->m_frames_data;
++        long count = definition->m_sprite_count - 1;
++        if (count > XR_GAME_PARTICLE_FRAMES)
++            count = XR_GAME_PARTICLE_FRAMES;
++        if (frames[0] >= 1.0f && frames[0] < (float)count)
++            count = (long)frames[0];
++        memcpy(look->frames, frames + 4, count * 4 * sizeof(float));
++        look->frame_count = count;
++    }
++
++    c_particle_state_list states;
++    states.set_particle_system(system);
++    states.set_particle_location(location);
++    states.set_particle(particle);
++    // the physics: gravity's share, the drag and the spin's drag (the first controller of that kind's first three
++    // parameters, as c_particle_controller::update_particles_physics reads them)
++    const c_particle_controller *physics = emitter_definition->get_particle_movement()->get_controller_by_type(_particle_controller_type_physics);
++    if (physics && port_xbox_particle_parameter_count(physics) >= 3)
++    {
++        look->gravity = global_gravity_get() * port_xbox_particle_value(&physics->get_parameter_by_index(0).get_property(), &states);
++        look->drag = port_xbox_particle_value(&physics->get_parameter_by_index(1).get_property(), &states);
++        look->spin_drag = port_xbox_particle_value(&physics->get_parameter_by_index(2).get_property(), &states);
++    }
++    // over the particle's life: the same particle at nine ages
++    c_particle aged = *particle;
++    for (long sample = 0; sample < XR_GAME_PARTICLE_SAMPLES; sample++)
++    {
++        aged.m_age = (float)sample / (float)(XR_GAME_PARTICLE_SAMPLES - 1);
++        states.set_particle(&aged);
++        float tint[3], color[3];
++        port_xbox_particle_color(port_xbox_particle_property(emitter_definition, k_port_xbox_particle_tint), &states, tint);
++        port_xbox_particle_color(&definition->m_color, &states, color);
++        float intensity = port_xbox_particle_value(&definition->m_intensity, &states);
++        for (long channel = 0; channel < 3; channel++)
++            look->color[channel][sample] = tint[channel] * color[channel] * intensity;
++        look->scale[sample] = port_xbox_particle_value(port_xbox_particle_property(emitter_definition, k_port_xbox_particle_scale), &states);
++        look->alpha[sample] = port_xbox_particle_value(port_xbox_particle_property(emitter_definition, k_port_xbox_particle_alpha), &states) *
++            port_xbox_particle_value(&definition->m_alpha, &states);
++        look->frame[sample] = port_xbox_particle_value(&definition->m_frame_index, &states);
++        look->aspect[sample] = port_xbox_particle_value(&definition->m_aspect_ratio, &states);
++    }
++}
++
++static void port_xbox_particle_queue(const s_particle_emitter_gpu_block *reference, const c_particle *particle, bool temporary)
++{
++    if (xr_game_particle_limit() <= 0)
++        return;
++    c_particle_system *system = system_get(reference->source);
++    c_particle_system_definition *system_definition = get_system_definition(system);
++    long definition_index = system_definition->get_particle_definition_index();
++    if (definition_index == NONE || reference->unit_index < 0 || reference->unit_index >= system_definition->get_emitter_count())
++        return;
++    c_particle_emitter *emitter = emitter_get(reference->emitter_index);
++    const c_particle_location *location = get_location(emitter);
++
++    xr_game_particle spawn;
++    memset(&spawn, 0, sizeof(spawn));
++    spawn.position[0] = particle->m_position.x;
++    spawn.position[1] = particle->m_position.y;
++    spawn.position[2] = particle->m_position.z;
++    spawn.velocity[0] = particle->m_velocity.i;
++    spawn.velocity[1] = particle->m_velocity.j;
++    spawn.velocity[2] = particle->m_velocity.k;
++    // Where it is in the world. A system whose particles live in their emitter's space (the tags' coordinate system:
++    // the Xbox 360's shader moved them by the emitter's matrix every frame, c_particle_emitter_gpu::render) is put
++    // into the world once, here, with the emitter's matrix of this moment: its particles do not follow an emitter that
++    // moves on. A first person system's emitter is in the camera's space in turn.
++    if (system_definition->get_coordinate_system() != 0)
++    {
++        const real_matrix4x3 *matrix = &emitter->m_matrix;
++        const float x = spawn.position[0] * matrix->scale, y = spawn.position[1] * matrix->scale, z = spawn.position[2] * matrix->scale;
++        const float i = spawn.velocity[0] * matrix->scale, j = spawn.velocity[1] * matrix->scale, k = spawn.velocity[2] * matrix->scale;
++        spawn.position[0] = matrix->position.x + matrix->forward.i * x + matrix->left.i * y + matrix->up.i * z;
++        spawn.position[1] = matrix->position.y + matrix->forward.j * x + matrix->left.j * y + matrix->up.j * z;
++        spawn.position[2] = matrix->position.z + matrix->forward.k * x + matrix->left.k * y + matrix->up.k * z;
++        spawn.velocity[0] = matrix->forward.i * i + matrix->left.i * j + matrix->up.i * k;
++        spawn.velocity[1] = matrix->forward.j * i + matrix->left.j * j + matrix->up.j * k;
++        spawn.velocity[2] = matrix->forward.k * i + matrix->left.k * j + matrix->up.k * k;
++        if ((location->state & 1) && !xr_game_particle_from_camera(spawn.position, spawn.velocity))
++            return;
++    }
++    // (nothing more is worked out for a particle no view could see, whatever its size turns out to be: three world
++    // units is more than any sprite's)
++    if (!xr_game_particle_in_view(spawn.position, 3.0f))
++        return;
++    const c_particle_definition *definition = TAG_GET('prt3', c_particle_definition, definition_index);
++    // (particle models, the 3D debris, are not sprites)
++    if (!definition || definition->get_particle_is_particle_model())
++        return;
++    const c_particle_emitter_definition *emitter_definition = system_definition->get_emitter(reference->unit_index);
++    // (an emitter's particles share a look: the emitter's block, its definition and its particle's tag name it)
++    spawn.key = (unsigned long)(size_t)reference ^ ((unsigned long)reference->identifier << 20) ^ (unsigned long)(size_t)emitter_definition ^
++        ((unsigned long)definition_index << 8) ^ 0x50415254UL;
++    spawn.age = particle->m_age;
++    spawn.inverse_lifespan = particle->m_inverse_lifespan;
++    // (the tags turn in revolutions: the renderer in radians)
++    spawn.spin = particle->m_rotational_velocity * 6.2831853f;
++    spawn.color[0] = particle->m_color.rgb.red;
++    spawn.color[1] = particle->m_color.rgb.green;
++    spawn.color[2] = particle->m_color.rgb.blue;
++    // (the particle's own alpha is no opacity: c_particle_definition::initialize_particle starts it at nothing and adds
++    // the lightmap tint's alpha to it, for the Xbox 360's shader; the opacity is all in the tags' alpha functions)
++    spawn.color[3] = 1.0f;
++    // (a tint from the lightmap where the game has no light probe to give, as on this console so far, is black: the
++    // particle is drawn untinted instead)
++    if (spawn.color[0] + spawn.color[1] + spawn.color[2] < 0.01f)
++        spawn.color[0] = spawn.color[1] = spawn.color[2] = 1.0f;
++    spawn.transient = temporary;
++    // its own size and starting turn, and its own frame where the tags give each particle one for good (a random
++    // piece of a smoke plate): evaluated for this particle
++    c_particle_state_list states;
++    states.set_particle_system(system);
++    states.set_particle_location(location);
++    states.set_particle(particle);
++    spawn.size = port_xbox_particle_value(port_xbox_particle_property(emitter_definition, k_port_xbox_particle_size), &states);
++    spawn.rotation = port_xbox_particle_value(port_xbox_particle_property(emitter_definition, k_port_xbox_particle_rotation), &states) * 6.2831853f;
++    spawn.frame = definition->m_frame_index.is_constant_over_time() ? port_xbox_particle_value(&definition->m_frame_index, &states) : -1.0f;
++    if (!(spawn.size > 0.0f) || !(spawn.inverse_lifespan > 0.0f))
++        return;
++    if (xr_game_particle_wants_look(spawn.key))
++    {
++        static xr_game_particle_look look;   // (large, and this runs on one thread: the emitters' update)
++        port_xbox_particle_look(&look, definition, definition_index, emitter_definition, system, location, particle);
++        xr_game_particle_spawn(&spawn, &look);
++    }
++    else
++    {
++        xr_game_particle_spawn(&spawn, 0);
++    }
++}
++#endif // PORT_XBOX_RENDER
++
+ // @address 0x145588 particle_block_queue_gpu_particle
+ extern "C" unsigned long particle_block_queue_gpu_particle(
+     s_particle_emitter_gpu_block *reference, int type, const c_particle *particle, float elapsed_time, bool temporary)
+ {
++#ifdef PORT_XBOX_RENDER
++    // (before the Xbox 360's own budget and buffers have their say: the renderer has a limit of its own)
++    port_xbox_particle_queue(reference, particle, temporary);
++#endif
+     unsigned long allocation = (unsigned char)type;
+     unsigned long index = g_particle_block_queue_system.next->count;
+     if (index + 1 > g_effect_budget_limits->table->blocks[_particle_queued_gpu_budget].limits[allocation].maximum_count) {

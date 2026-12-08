@@ -1,0 +1,23 @@
+# The main menu on a 128 MB console. Its page cache has more than 25 MB to spare there (the menu needs 11.4 MB of a
+# block of 47 MB), so the models the menus show large (the lobby's Spartan or Elite fills the screen's height) get
+# their retail sizes, and the 3D scene behind the menus 256 a side. The same for every tier. Not for a 64 MB
+# console's menu.
+
+# the scene behind the menus, and every other colour map drawn on a 3D surface (not --texture-side: that would also
+# enlarge the textures the console cannot draw, the water's ripple array among them)
+--raise=*=256
+
+# Spartan: the body and default armour and the undersuit as the retail map has them (1024), the visor (512x256),
+# the helmet and shoulder sets (256, their retail size); the change-colour masks at half their colour map's side
+--side=objects\characters\masterchief\bitmaps\mp_masterchief=1024
+--side=objects\characters\masterchief\bitmaps\masterchief=1024
+--side=objects\characters\masterchief\bitmaps\visor_realtime=512
+--side=objects\characters\masterchief\bitmaps\mp_masterchief_cc=512
+--side=objects\characters\masterchief\bitmaps\mp_*_cc=256
+
+# Elite: armour (768 retail: 512 is the largest power of two in it), suit (512), head and the four armour sets (384
+# retail), masks
+--side=objects\characters\elite\bitmaps\mp_newelite_diffuse=512
+--side=objects\characters\elite\bitmaps\newelite_diffuse=512
+--side=objects\characters\elite\bitmaps\elite_cc=512
+--side=objects\characters\elite\bitmaps\mp_*_cc=256

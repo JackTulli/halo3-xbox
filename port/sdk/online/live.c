@@ -33,7 +33,13 @@ extern double strtod(const char *, char **);
 #define LIVE_RESP_BUF_SIZE (128 * 1024)
 #define LIVE_HTTP_IDLE_CAPACITY 4
 #define LIVE_HTTP_IDLE_REUSE_MS 10000u
+#ifdef PORT_XBOX
+// LIVE JOB RING: the original Xbox's ring is 8 slots, 32 KB: 64 took 256 KB of the kernel's memory at start-up, which
+// a 64 MB console's level load needs (the main menu to Epitaph was refused its page index and sound bank)
+#define LIVE_JOB_CAPACITY 8
+#else
 #define LIVE_JOB_CAPACITY 64 // ring slots (PORT_LIVE_POST_MAX bytes each); more calls wait in a list
+#endif
 #define LIVE_TITLE_SERVERS_REFRESH_MS 300000u
 #define LIVE_SIGNIN_RETRY_MS 2000u
 #define LIVE_SIGNIN_RETRY_MAX_MS 60000u
@@ -46,6 +52,61 @@ extern double strtod(const char *, char **);
 #define LIVE_RELAY_TICKET_CAPACITY 129
 #define LIVE_RELAY_RETRY_SECONDS 60u
 #define LIVE_TOKEN_CAPACITY sizeof(((port_live_account *)0)->token)
+
+#ifdef PORT_XBOX
+// The original Xbox: one 733 MHz processor, and a game that asks XUserGetSigninState many times a pass.
+// HALO3_XBOX_LIVE_WAIT=0 (the console's default): the game's threads never wait for a sign-in nor run one
+// (port_live_startup). HALO3_XBOX_LIVE_LEAN=1 (default): a kept connection is used again for 18 s, so the heartbeat
+// (every LIVE_HEARTBEAT_MS, 15 s) rides one connection instead of a new one, and with HTTPS a TLS handshake, each
+// time (the server's keep-alive is 20 s: see the HTTP client's note below); and the invites poll is not made (invite.c
+// and the Guide are not built on the console: port_invite_received does nothing there). 1 and 0 are upstream's ways.
+void xbox_stall_note(const char *what, unsigned long long started);
+// LIVE UI: why the server could not be reached, for the SlopBox Live screen's message (port/xbox/src/nx_liveui.c)
+void xbox_live_problem(const char *text, int strength);
+
+static int xbox_live_flag(const char *name, int fallback)
+{
+    const char *text = lan_host_getenv(name);
+    return text && text[0] ? text[0] != '0' : fallback;
+}
+
+static int xbox_live_waits(void)
+{
+    static int value = -1;
+    if (value < 0)
+        value = xbox_live_flag("HALO3_XBOX_LIVE_WAIT", 0);
+    return value;
+}
+
+static int xbox_live_lean(void)
+{
+    static int value = -1;
+    if (value < 0)
+        value = xbox_live_flag("HALO3_XBOX_LIVE_LEAN", 1);
+    return value;
+}
+#define LIVE_XBOX_IDLE_REUSE_MS 18000u
+#endif
+
+// How long a kept-alive connection is used again, in microseconds.
+static unsigned long long live_idle_reuse_us(void)
+{
+#ifdef PORT_XBOX
+    if (xbox_live_lean())
+        return LIVE_XBOX_IDLE_REUSE_MS * 1000ull;
+#endif
+    return LIVE_HTTP_IDLE_REUSE_MS * 1000ull;
+}
+
+// Whether the heartbeat thread polls for game invites.
+static int live_polls_invites(void)
+{
+#ifdef PORT_XBOX
+    if (xbox_live_lean())
+        return 0;
+#endif
+    return 1;
+}
 
 // ---- small string / formatting helpers (no libc malloc or printf) ----
 
@@ -809,7 +870,14 @@ static void live_configure(void)
             g_live.data_path[0] = 0;
     }
 
+#ifdef PORT_XBOX
+    // LIVE UI: the console signs nobody up under a profile's name (every console's first profile is "Player 1", which
+    // the server has long given away): a player chooses or creates an account on the console's SlopBox Live screen
+    // (port/xbox/src/nx_liveui.c, BACK + START), and that controller resumes it at the next start (below)
+    unsigned int live_players = 0;
+#else
     unsigned int live_players = 1;
+#endif
     const char *lp = lan_host_getenv("HALO3_LOCAL_LIVE_PLAYERS");
     if (lp != 0 && lp[0] >= '1' && lp[0] <= '4' && lp[1] == 0)
         live_players = (unsigned int)(lp[0] - '0');
@@ -827,6 +895,24 @@ static void live_configure(void)
         if (acct && *acct) {
             sb_init(&path, user->legacy_path, sizeof(user->legacy_path));
             sb_str(&path, acct);
+#ifdef PORT_XBOX
+        } else if (g_live.data_path_fits) {
+            // LIVE UI: the account this controller chose on the SlopBox Live screen: T:\sbl_user_<n>.txt names its file
+            char choice_file[LIVE_ACCOUNT_PATH_MAX], chosen[LIVE_ACCOUNT_PATH_MAX];
+            sbuf c;
+            account_path_begin(&c, choice_file);
+            sb_str(&c, "sbl_user_");
+            sb_u64(&c, u);
+            sb_str(&c, ".txt");
+            sb_init(&path, user->legacy_path, sizeof(user->legacy_path));
+            if (c.len < c.cap - 1 && live_host_read_file(choice_file, chosen, sizeof(chosen)) > 0) {
+                unsigned int n = 0;
+                while (chosen[n] && chosen[n] != '\r' && chosen[n] != '\n')
+                    n++;
+                chosen[n] = 0;
+                sb_str(&path, chosen);
+            }
+#endif
         } else if (u == 0) {
             account_path_begin(&path, user->legacy_path);
             sb_str(&path, "live_account.json");
@@ -988,7 +1074,7 @@ static live_connection idle_take(void)
         const live_idle_connection c = g_live.idle[--g_live.idle_count];
         live_host_unlock();
         int readable = 0, error = 0;
-        if (now - c.since_us < LIVE_HTTP_IDLE_REUSE_MS * 1000ull
+        if (now - c.since_us < live_idle_reuse_us()
             && (!c.conn.tls || !live_host_tls_pending(c.conn.tls))
             && live_host_tcp_poll(c.conn.fd, &readable, 0, &error) == LIVE_HOST_OK && !readable && !error)
             return c.conn;
@@ -1292,6 +1378,18 @@ static int live_http_request_auth(const char *method, const char *path, const ch
     if (resolve_server_ip() != 0) {
         if (started != 0)
             live_log2("http: cannot resolve ", g_live.server_host);
+#ifdef PORT_XBOX
+        {
+            // LIVE UI
+            char problem[200];
+            sbuf p;
+            sb_init(&p, problem, sizeof(problem));
+            sb_str(&p, "the name ");
+            sb_str(&p, g_live.server_host);
+            sb_str(&p, " could not be looked up (no network, or no DNS server)");
+            xbox_live_problem(problem, 1);
+        }
+#endif
         return -1;
     }
 
@@ -1323,7 +1421,12 @@ static int live_http_request_auth(const char *method, const char *path, const ch
     }
     sb_str(&h, "\r\n");
 
-    char *raw = (char *)lan_host_pages_alloc(LIVE_RESP_BUF_SIZE);
+    // AUDIT 72: the caller's size and 32 KB for the headers, not 128 KB of the kernel's memory for every request (the
+    // posts every few seconds want no body; a 64 MB console's kernel can have less than 128 KB free)
+    unsigned int raw_cap = LIVE_RESP_BUF_SIZE;
+    if (resp_body == 0 || resp_cap < LIVE_RESP_BUF_SIZE - 32u * 1024u)
+        raw_cap = ((resp_body != 0 ? resp_cap : 0) + 32u * 1024u + 4095u) & ~4095u;
+    char *raw = (char *)lan_host_pages_alloc(raw_cap);
     if (raw == 0)
         return -1;
     const int replayable = method[0] == 'G' || method[0] == 'D'; // GET, DELETE
@@ -1341,7 +1444,7 @@ static int live_http_request_auth(const char *method, const char *path, const ch
         }
         connected = 1;
         int sent_any = 0;
-        http_exchange(conn, method, head, h.len, body, body_len, raw, LIVE_RESP_BUF_SIZE, &r, &sent_any);
+        http_exchange(conn, method, head, h.len, body, body_len, raw, raw_cap, &r, &sent_any);
         if (r.status > 0 && r.reusable)
             idle_put(conn);
         else
@@ -1355,7 +1458,23 @@ static int live_http_request_auth(const char *method, const char *path, const ch
     }
     if (r.status > 0)
         response_body(raw, &r, resp_body, resp_cap);
-    lan_host_pages_free(raw, LIVE_RESP_BUF_SIZE);
+    lan_host_pages_free(raw, raw_cap);
+#ifdef PORT_XBOX
+    if (!connected || r.status <= 0) {
+        // LIVE UI (a secure connection's own failure, nx_tls.c, says more and is not replaced by this for a while)
+        char problem[200];
+        sbuf p;
+        sb_init(&p, problem, sizeof(problem));
+        if (!connected) {
+            sb_str(&p, "no connection to ");
+            sb_str(&p, g_live.server_host);
+        } else {
+            sb_str(&p, g_live.server_host);
+            sb_str(&p, " did not answer in time");
+        }
+        xbox_live_problem(problem, 1);
+    }
+#endif
 
     if (started != 0) {
         char line[320];
@@ -1936,7 +2055,7 @@ static void heartbeat_thread(void *arg)
                 register_player(u, 0);
             register_local_guests(0);
         }
-        if (u0 && since_poll >= poll_every && port_live_invites_supported()) {
+        if (u0 && since_poll >= poll_every && port_live_invites_supported() && live_polls_invites()) {
             since_poll = 0;
             const int result = poll_invites();
             poll_every = result != -1 ? LIVE_INVITE_POLL_MS
@@ -2162,10 +2281,48 @@ static PORT_MS_ABI void signin_job(const void *unused)
 
 // XOnlineStartup and XAM on demand sign in the configured startup profiles. Only transient account failures retry
 // automatically. A profile switch or explicit sign-out disables automatic sign-in for that controller.
+static int live_startup_now(void);
+
 PORT_MS_ABI int port_live_startup(void)
 {
     if (!port_live_enabled())
         return 0;
+#ifdef PORT_XBOX
+    // The original Xbox: a sign-in is a name lookup, a connection and a TLS handshake, and one that fails takes as
+    // long as each takes to give up. The title asks here from its main loop (XUserGetSigninState, many times a pass):
+    // run on that thread, or waited for by it, each try stopped the game, every 60 s with no route to the server.
+    // The Live worker signs in instead, the first time as upstream's retries already do; the caller is told "not yet"
+    // and the title sees the sign-in when it is there.
+    static volatile unsigned long posting_thread;
+    if (!xbox_live_waits() && !on_live_worker() && posting_thread != live_host_thread_id()) {
+        live_host_lock();
+        const live_user *first = &g_live.users[0];
+        const int started = g_live.started;
+        const int due = !started && !g_live.signin_running && !g_live.signin_queued && first->auto_signin &&
+            !first->connecting && (g_live.signin_failures == 0 || lan_host_microseconds() >= g_live.signin_retry_us);
+        if (due)
+            g_live.signin_queued = 1;
+        live_host_unlock();
+        if (due) {
+            // (with no worker thread the post runs the job here and now: then this thread signs in after all)
+            const u32 unused = 0;
+            posting_thread = live_host_thread_id();
+            port_live_post(signin_job, &unused, sizeof(unused));
+            posting_thread = 0;
+        }
+        return started ? 0 : -1;
+    }
+    const unsigned long long asked = lan_host_microseconds();
+    const int result = live_startup_now();
+    xbox_stall_note("a Live sign-in", asked);
+    return result;
+#else
+    return live_startup_now();
+#endif
+}
+
+static int live_startup_now(void)
+{
     live_host_lock();
     while (g_live.signin_running)
         live_host_wait(LIVE_HOST_FOREVER);
@@ -2211,9 +2368,25 @@ PORT_MS_ABI int port_live_startup(void)
         if (!start)
             continue;
         const char *name = user->startup_name[0] ? user->startup_name : profile.name;
+        const char *account_path = 0;
+#ifdef PORT_XBOX
+        char chosen_name[sizeof(((live_account *)0)->gamertag)];
+#endif
         if (legacy_only) {
             live_account saved;
-            if (!read_account(user->legacy_path, &saved) || !same_text_ci(saved.gamertag, name)) {
+#ifdef PORT_XBOX
+            // LIVE UI: the account the controller chose, by its file, whatever the profile is called
+            const int usable = read_account(user->legacy_path, &saved);
+            if (usable) {
+                __builtin_memcpy(chosen_name, saved.gamertag, sizeof(chosen_name));
+                chosen_name[sizeof(chosen_name) - 1] = 0;
+                name = chosen_name;
+                account_path = user->legacy_path;
+            }
+#else
+            const int usable = read_account(user->legacy_path, &saved) && same_text_ci(saved.gamertag, name);
+#endif
+            if (!usable) {
                 live_host_lock();
                 if (user->generation == generation[u])
                     __atomic_store_n(&user->connecting, 0, __ATOMIC_RELEASE);
@@ -2221,7 +2394,7 @@ PORT_MS_ABI int port_live_startup(void)
                 continue;
             }
         }
-        const int ok = authenticate_user(u, generation[u], profile.name, name, 0) == 0;
+        const int ok = authenticate_user(u, generation[u], profile.name, name, account_path) == 0; // (LIVE UI)
         any_ok |= ok;
         if (u == 0) {
             primary_ok = ok;
@@ -2355,6 +2528,125 @@ int port_live_connect_user_async(unsigned int user_index, const char *profile, c
     port_live_post(live_connect_job_run, &job, (unsigned int)sizeof(job));
     return 0;
 }
+
+#ifdef PORT_XBOX
+// ---- LIVE UI: the console's SlopBox Live screen (port/xbox/src/nx_liveui.c) ----
+// Upstream's PC port signs players in through its guide, which the console does not build. The screen keeps each
+// account in a file of its own (T:\sbl_acct_<n>.json, this file's format) and signs a player in with it here.
+
+#define LIVE_XBOX_PATH_MAX 160u
+
+typedef struct {
+    unsigned int user_index;
+    u32 generation;
+    char profile[PORT_PROFILE_GAMERTAG_MAX + 1];
+    char gamertag[32];
+    char path[LIVE_XBOX_PATH_MAX];
+    void (*done)(unsigned int user_index, unsigned int generation, void *context);
+    void *context;
+} live_xbox_connect_job;
+
+static PORT_MS_ABI void live_xbox_connect_job_run(const void *data)
+{
+    const live_xbox_connect_job *job = (const live_xbox_connect_job *)data;
+    const int ok = authenticate_user(job->user_index, job->generation, job->profile, job->gamertag, job->path) == 0;
+    // (always: the screen waits for its answer, current or not)
+    if (job->done != 0)
+        job->done(job->user_index, job->generation, job->context);
+    if (ok)
+        port_live_finish_signin(job->user_index);
+}
+
+// Signs user_index (signed in to profile on the console) in as gamertag with the account file at path: resumed when
+// the file holds that gamertag's account, else made on the server (a gamertag taken there fails). *generation: the
+// user's generation the caller saw, then the attempt's. done (on the Live worker) is called with the answer. 0 when
+// it started; -1 when the user is signing in or signed in already, or an argument does not fit.
+int port_live_xbox_connect(unsigned int user_index, const char *profile, const char *gamertag, const char *path,
+    unsigned int *generation, void (*done)(unsigned int user_index, unsigned int generation, void *context),
+    void *context)
+{
+    live_xbox_connect_job job;
+    u32 g = *generation;
+    sbuf s;
+    __builtin_memset(&job, 0, sizeof(job));
+    if (!profile || !*profile || !gamertag || !*gamertag || !path || !*path ||
+        str_len(profile) >= sizeof(job.profile) || str_len(gamertag) >= sizeof(job.gamertag) ||
+        str_len(path) >= sizeof(job.path) || !begin_connect(user_index, &g))
+        return -1;
+    job.user_index = user_index;
+    job.generation = g;
+    sb_init(&s, job.profile, sizeof(job.profile));
+    sb_str(&s, profile);
+    sb_init(&s, job.gamertag, sizeof(job.gamertag));
+    sb_str(&s, gamertag);
+    sb_init(&s, job.path, sizeof(job.path));
+    sb_str(&s, path);
+    job.done = done;
+    job.context = context;
+    *generation = g;
+    port_live_post(live_xbox_connect_job_run, &job, (unsigned int)sizeof(job));
+    return 0;
+}
+
+// name's path in the data folder (HALO3_DATA, "T:" on the console), or "" when it does not fit
+void port_live_xbox_data_file(const char *name, char *out, unsigned int capacity)
+{
+    char path[LIVE_ACCOUNT_PATH_MAX];
+    sbuf b;
+    port_live_enabled();
+    if (capacity == 0)
+        return;
+    out[0] = 0;
+    if (!g_live.data_path_fits)
+        return;
+    account_path_begin(&b, path);
+    sb_str(&b, name);
+    if (b.len + 1 > capacity || b.len == b.cap - 1)
+        return;
+    __builtin_memcpy(out, path, b.len + 1);
+}
+
+// the account file upstream (and older console builds) keep for a profile's name
+void port_live_xbox_profile_file(const char *profile, char *out, unsigned int capacity)
+{
+    char path[LIVE_ACCOUNT_PATH_MAX];
+    port_live_enabled();
+    if (capacity == 0)
+        return;
+    out[0] = 0;
+    if (!g_live.data_path_fits)
+        return;
+    profile_account_path(profile, path);
+    const unsigned int n = str_len(path);
+    if (n + 1 <= capacity)
+        __builtin_memcpy(out, path, n + 1);
+}
+
+// Whether path holds an account for this server (its gamertag copied out)
+int port_live_xbox_account_info(const char *path, char *gamertag, unsigned int capacity)
+{
+    live_account account;
+    port_live_enabled();
+    if (!path || !path[0] || !read_account(path, &account))
+        return 0;
+    if (gamertag && capacity) {
+        unsigned int n = str_len(account.gamertag);
+        if (n + 1 > capacity)
+            n = capacity - 1;
+        __builtin_memcpy(gamertag, account.gamertag, n);
+        gamertag[n] = 0;
+    }
+    return 1;
+}
+
+// The account at from (a PC's file, say) written to to in this file's format; 1 when done
+int port_live_xbox_account_copy(const char *from, const char *to)
+{
+    live_account account;
+    port_live_enabled();
+    return read_account(from, &account) && save_account_file(to, &account) >= 0;
+}
+#endif
 
 // XOnlineCleanup: the queued calls are given LIVE_DRAIN_MS to reach the server (the last session's end and delete), the
 // kept-alive connections are closed.

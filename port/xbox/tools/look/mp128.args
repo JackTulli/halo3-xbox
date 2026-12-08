@@ -1,0 +1,10 @@
+# look128 (after tier_a.args): the baked lightmap's brightness k as the Xbox 360's auto exposure chose it, from the
+# scenario's camera fx (patch 01: h3x_lightmap.py --lightmap-exposure). The percentile k (each map's brightest 1%
+# clipped) made the maps whose brightest 1% are lamps and holograms far too dark: Guardian, Narrows, Construct, The Pit.
+# Calibrated on Valhalla (its k stays 2.6389) and on Xbox 360 screenshots (base 1.5).
+--lightmap-exposure=camera
+# tier c's two changes without its Elite (look/README.md: the shipping tier of the paging patch), for disc 66's large
+# paging (HALO3_XBOX_LARGE_PAGING=1: the page cache's block was 52,992 KB on the rig, 46,912 KB for tier c):
+# every first-person weapon's colour maps at 256 (tier a stops at 1.5 MB of them), the ground's grain at 512
+--fp-budget=3
+--policy=terrain=512

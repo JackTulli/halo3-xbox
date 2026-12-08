@@ -307,6 +307,9 @@ static __forceinline bool gui_selected_items_level_global_string_get(long string
         result = text_group_get_string(globals->global_strings.index, string_id, string);
     return result;
 }
+extern "C" bool port_campaign_unlock_all(void);              // port (night camp 01): tu/blamlibxbox/levels.cpp
+extern "C" long port_campaign_first_map_on_disc(long campaign_id);
+
 // @address 0x4f0498 ?initialize_levels@c_gui_level_subitem_selectable_item_datasource@@UAA_NJJJ@Z
 bool c_gui_level_subitem_selectable_item_datasource::initialize_levels(long controller, long name, long campaign)
 {
@@ -327,6 +330,10 @@ bool c_gui_level_subitem_selectable_item_datasource::initialize_levels(long cont
                 bool unlocked = false;
                 if (level_index >= 0 && level_index < 32)
                     unlocked = (player->campaign.campaign_map_unlocked[level_index >> 5] & (1UL << (level_index & 31))) != 0;
+                // port (night camp 01): only this disc's levels have a datum. All of them are open by default
+                // (HALO3_XBOX_CAMPAIGN_UNLOCK), else the profile's and the first level on the disc (retail: index 0)
+                if (port_campaign_unlock_all() || (long)level.unique_id == port_campaign_first_map_on_disc(campaign))
+                    unlocked = true;
                 if (unlocked || index == 0) {
                     s_gui_level_list_entry &entry = m_entries[m_item_count];
                     gui_selected_items_level_wstring_copy(entry.m_name, level.display_name, 32);

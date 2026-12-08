@@ -196,6 +196,8 @@ bool main_game_load_map(const game_options *)
     return result;
 }
 
+extern "C" void port_campaign_log_next_level(long map_id, long next_map_id, const char *next_scenario_path); // port (night camp 01)
+
 bool main_game_goto_next_level(void)
 {
     bool result = false;
@@ -213,6 +215,7 @@ bool main_game_goto_next_level(void)
                 csstrnzcpy(next_scenario_path, next_level.name, sizeof(next_scenario_path));
         }
     }
+    port_campaign_log_next_level(options.map_id, next_map_id, next_scenario_path); // port (night camp 01)
     if (next_map_id != _map_id_none && next_scenario_path[0]) {
         options.map_id = next_map_id;
         options.campaign_insertion_point = 0;

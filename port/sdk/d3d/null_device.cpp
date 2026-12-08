@@ -2503,6 +2503,10 @@ bool recording_command(s_port_device *pd)
 }
 
 // ---- vertical blank (60 Hz, as the console's display; HALO3_FPS: port_vk_vertical_blank_rate) ----
+#if defined(PORT_XBOX)
+// The original Xbox: the render thread's floor, checked at every blank (port/xbox/src/nx_pace.c)
+extern "C" void xbox_pace_blank(void);
+#endif
 
 struct s_vblank
 {
@@ -2528,6 +2532,14 @@ DWORD WINAPI vblank_thread(LPVOID)
     QueryPerformanceCounter(&next);
     const char *fast_env = getenv("HALO3_FAST_SIM");
     const bool fast_sim = !gpu() && fast_env != 0 && fast_env[0] != '\0' && fast_env[0] != '0';
+#if defined(PORT_XBOX)
+    // The original Xbox: the blanks are the game's clock (main_time_update counts them), and this thread shares one
+    // processor with the game's. Late, it makes its blanks up, so the clock keeps real time; only a stall of a second
+    // or more (a load) is let go. (Each blank is still counted the same way: one callback.)
+    const LONGLONG stall = frequency.QuadPart;
+#else
+    const LONGLONG stall = frequency.QuadPart / 15;
+#endif
     for (;;) {
         // the rate as it is now: the frame rate cap changes live (Guide > Settings, port_vk_frame_rate)
         const LONGLONG rate = fast_sim ? 600ll : (LONGLONG)port_vk_vertical_blank_rate();
@@ -2539,7 +2551,7 @@ DWORD WINAPI vblank_thread(LPVOID)
             next.QuadPart += period;
             port_sleep_until_counter(next.QuadPart);
             QueryPerformanceCounter(&now);
-            if (now.QuadPart - next.QuadPart > frequency.QuadPart / 15)
+            if (now.QuadPart - next.QuadPart > stall)
                 next = now; // the host stalled (four 60 Hz blanks): no burst of catch-up blanks
         }
         D3DVBLANKDATA data;
@@ -2553,6 +2565,9 @@ DWORD WINAPI vblank_thread(LPVOID)
             callback(&data);
         if (g_vblank.blank_event)
             SetEvent(g_vblank.blank_event);
+#if defined(PORT_XBOX)
+        xbox_pace_blank();
+#endif
     }
 }
 
@@ -2842,7 +2857,13 @@ D3DBaseTexture *WINAPI D3DDevice_CreateTexture(DWORD Width, DWORD Height, DWORD 
         break;
     }
     tex->Common |= D3DCOMMON_D3DCREATED;
-    void *mem = XPhysicalAlloc(size ? size : 4096u, ~0ul, 4096u, PAGE_READWRITE);
+    // (write-combined: what the processor writes reaches memory, where the original Xbox's GPU reads it; through the
+    // cache, the font cache's glyphs, written just before they are drawn, were still in it: invisible text on the
+    // first real console)
+#ifndef PAGE_WRITECOMBINE
+#define PAGE_WRITECOMBINE 0x400
+#endif
+    void *mem = XPhysicalAlloc(size ? size : 4096u, ~0ul, 4096u, PAGE_READWRITE | PAGE_WRITECOMBINE);
     if (!mem) {
         RtlFreeHeap(GetProcessHeap(), 0, tex);
         return 0;
@@ -2869,6 +2890,10 @@ D3DVertexBuffer *WINAPI D3DDevice_CreateVertexBuffer(UINT Length, DWORD Usage, D
         return 0;
     UINT alloc_len = Length ? Length : 16u;
     void *mem = XPhysicalAlloc(alloc_len, ~0ul, 4096u, PAGE_READWRITE);
+    // (no contiguous memory left: ordinary memory, which the processor fills as well; the original Xbox's renderer
+    // checks a buffer's pages before the GPU reads it and leaves such a one undrawn. Buffers are never freed here.)
+    if (!mem)
+        mem = alloc_zeroed(alloc_len);
     if (!mem) {
         RtlFreeHeap(GetProcessHeap(), 0, vb);
         return 0;
@@ -2887,6 +2912,8 @@ D3DIndexBuffer *WINAPI D3DDevice_CreateIndexBuffer(UINT Length, DWORD Usage, D3D
         return 0;
     UINT alloc_len = Length ? Length : 16u;
     void *mem = XPhysicalAlloc(alloc_len, ~0ul, 4096u, PAGE_READWRITE);
+    if (!mem)
+        mem = alloc_zeroed(alloc_len);   // (as for vertex buffers above)
     if (!mem) {
         RtlFreeHeap(GetProcessHeap(), 0, ib);
         return 0;
@@ -3315,7 +3342,19 @@ void WINAPI D3DSurface_LockRect(D3DSurface *pThis, D3DLOCKED_RECT *pLockedRect, 
 
 void WINAPI D3DVertexBuffer_Unlock(D3DVertexBuffer *pThis) { (void)pThis; }
 void WINAPI D3DIndexBuffer_Unlock(D3DIndexBuffer *pThis) { (void)pThis; }
+#if defined(PORT_XBOX)
+// The original Xbox: its renderer keeps converted copies of the textures the game fills (the font cache), and makes
+// them again after an unlock (port/xbox/render/xr_bitmap.c).
+extern "C" void xr_game_host_texture_changed(const void *texture_header);
+void WINAPI D3DTexture_UnlockRect(D3DTexture *pThis, UINT Level)
+{
+    (void)Level;
+    if (pThis)
+        xr_game_host_texture_changed(pThis);
+}
+#else
 void WINAPI D3DTexture_UnlockRect(D3DTexture *pThis, UINT Level) { (void)pThis; (void)Level; }
+#endif
 
 void WINAPI D3DTexture_GetLevelDesc(D3DTexture *pThis, UINT Level, D3DSURFACE_DESC *pDesc)
 {
@@ -3546,6 +3585,15 @@ void WINAPI D3DDevice_SetVerticalBlankCallback(D3DDevice *pDevice, D3DVBLANKCALL
     if (pCallback && InterlockedCompareExchange(&g_vblank.started, 1, 0) == 0) {
         g_vblank.blank_event = CreateEvent(0, FALSE, FALSE, 0);
         HANDLE thread = CreateThread(0, 0, vblank_thread, 0, 0, 0);
+#if defined(PORT_XBOX)
+        // The original Xbox: above the game's threads, as the console's own vertical blank interrupt is. At the game's
+        // priority the thread waited behind the main and render threads for whole time slices, past four blanks, and
+        // let the blanks go (the stall rule above): the game's clock lost time (in the emulator it measured a quarter
+        // to a half of real time). Between blanks it sleeps (port_sleep_until_counter, port/xbox/src/xbox_runtime.c);
+        // at a blank it counts it, sets two events and checks the render thread's floor: microseconds of work.
+        if (thread)
+            SetThreadPriority(thread, THREAD_PRIORITY_HIGHEST);
+#endif
         if (thread)
             CloseHandle(thread);
         else

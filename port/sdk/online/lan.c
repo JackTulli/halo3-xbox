@@ -28,6 +28,12 @@ typedef unsigned short u16;
 typedef unsigned int u32;
 typedef unsigned long long u64;
 
+#ifdef PORT_XBOX
+// the C library's (a socket's inbox: lan_socket)
+void *malloc(unsigned int size);
+// port/xbox/src/nx_kernel.c: a console of 64 MB
+int xbox_memory_small(void);
+#endif
 // port/sdk/kernel: the game's events (XNetQosLookup's hEvent).
 PORT_MS_ABI int SetEvent(void *event);
 // port/sdk/runtime: secure random bytes from the host.
@@ -131,6 +137,14 @@ _Static_assert(sizeof(lan_xnqosinfo) == (sizeof(void *) == 8 ? 28 : PORT_LAN_XNQ
 // Limits: the XNetStartupParams the title passes, capped at what these tables hold.
 #define LAN_SOCKET_LIMIT 16
 #define LAN_INBOX_SLOTS 512
+#ifdef PORT_XBOX
+// MAP CHANGE ROOM: the original Xbox's inboxes are smaller: 512 datagrams were 636 KB a socket, two sockets 1.27 MB
+// of the kernel's memory, and a console of 64 MB going back to the main menu ran out (build 70). 150 datagrams fill
+// 192 KB of the C library's pages exactly, 256 fill 320 KB: still several frames of a 16-player game behind.
+#define LAN_INBOX_COUNT (xbox_memory_small() ? 150u : 256u)
+#else
+#define LAN_INBOX_COUNT LAN_INBOX_SLOTS
+#endif
 #define LAN_KEY_LIMIT 16
 #define LAN_PEER_LIMIT 64
 #define LAN_ENDPOINT_LIMIT 64
@@ -163,7 +177,13 @@ typedef struct lan_socket {
     u16 port;   // 0: not bound
     port_lan_address remote;
     u32 head, count, bytes, budget, dropped;
+#ifdef PORT_XBOX
+    // The original Xbox: made when the slot's first socket is (port_lan_socket) and kept with the slot. Sixteen
+    // inboxes inside g_lan were 1.3 MB of a 64 MB console's memory, for sockets a title mostly never opens.
+    lan_datagram *inbox;
+#else
     lan_datagram inbox[LAN_INBOX_SLOTS];
+#endif
 } lan_socket;
 
 typedef struct lan_key {
@@ -1273,7 +1293,7 @@ static int socket_bind_port(lan_socket *s, u16 port)
 static void inbox_drop_head(lan_socket *s)
 {
     s->bytes -= s->inbox[s->head].size;
-    s->head = (s->head + 1) % LAN_INBOX_SLOTS;
+    s->head = (s->head + 1) % LAN_INBOX_COUNT;
     s->count--;
 }
 
@@ -1301,7 +1321,7 @@ static void deliver(u16 port, int kind, u32 source, u16 source_port, const u8 *d
         if (s->connected && (s->remote.address != source || s->remote.port != source_port))
             continue;
         // the receive buffer (SO_RCVBUF, XNetStartupParams' default) holds at least one datagram
-        if (s->count >= LAN_INBOX_SLOTS || (s->count != 0 && s->bytes + size > s->budget)) {
+        if (s->count >= LAN_INBOX_COUNT || (s->count != 0 && s->bytes + size > s->budget)) {
             s->dropped++;
             if (g_lan.log && (s->dropped & (s->dropped - 1)) == 0) {
                 lan_text t = { { 0 }, 0 };
@@ -1315,7 +1335,7 @@ static void deliver(u16 port, int kind, u32 source, u16 source_port, const u8 *d
             }
             continue;
         }
-        lan_datagram *d = &s->inbox[(s->head + s->count) % LAN_INBOX_SLOTS];
+        lan_datagram *d = &s->inbox[(s->head + s->count) % LAN_INBOX_COUNT];
         d->source = source;
         d->source_port = source_port;
         d->size = (u16)size;
@@ -1337,10 +1357,10 @@ static void inbox_retire(u32 source)
             continue;
         u32 kept = 0, bytes = 0;
         for (u32 n = 0; n < s->count; n++) {
-            const lan_datagram *d = &s->inbox[(s->head + n) % LAN_INBOX_SLOTS];
+            const lan_datagram *d = &s->inbox[(s->head + n) % LAN_INBOX_COUNT];
             if (d->source == source)
                 continue;
-            lan_datagram *to = &s->inbox[(s->head + kept) % LAN_INBOX_SLOTS];
+            lan_datagram *to = &s->inbox[(s->head + kept) % LAN_INBOX_COUNT];
             if (to != d)
                 copy(to, d, sizeof(*d));
             kept++;
@@ -1850,6 +1870,9 @@ int port_lan_startup(const unsigned char *params)
         return 0;
     }
     identity_create();
+    // AUDIT 72: broadcasts numbered from a random start: the others remember this MAC address's last 64 numbers, and
+    // from 0 again after a restart its searches and answers were dropped as repeats until it passed its old number
+    port_host_random(&g_lan.broadcast_sequence, sizeof(g_lan.broadcast_sequence));
     int result = LAN_HOST_FAILED;
     for (u32 slot = 0; slot < g_lan.slots && result != LAN_HOST_OK; slot++) {
         g_lan.host_port = (u16)(g_lan.base_port + slot);
@@ -2306,7 +2329,21 @@ PORT_MS_ABI int port_lan_socket(int vdp, unsigned int *handle)
             lan_socket *s = &g_lan.sockets[i];
             if (s->handle != 0)
                 continue;
+#ifdef PORT_XBOX
+            {
+                lan_datagram *inbox = s->inbox;
+                if (inbox == 0)
+                    inbox = (lan_datagram *)malloc(LAN_INBOX_COUNT * sizeof(lan_datagram));
+                if (inbox == 0) {
+                    result = PORT_LAN_WSAENOBUFS;
+                    break;
+                }
+                zero(s, sizeof(*s));
+                s->inbox = inbox;
+            }
+#else
             zero(s, sizeof(*s) - sizeof(s->inbox));
+#endif
             g_lan.socket_generation = g_lan.socket_generation % 0xffff + 1;
             s->handle = (g_lan.socket_generation << 8) | (u32)(i + 1);
             s->vdp = vdp != 0;

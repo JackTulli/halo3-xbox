@@ -54,8 +54,21 @@ static volatile char port_apc_busy;
 
 static void port_apc_lock(void)
 {
+#if defined(PORT_XBOX)
+    // AUDIT 72: one processor: a holder of lower priority runs only if the waiter sleeps
+    unsigned spins = 0;
+    while (__atomic_test_and_set(&port_apc_busy, __ATOMIC_ACQUIRE)) {
+        if (++spins >= 64) {
+            spins = 0;
+            Sleep(1);
+        } else {
+            __builtin_ia32_pause();
+        }
+    }
+#else
     while (__atomic_test_and_set(&port_apc_busy, __ATOMIC_ACQUIRE))
         __builtin_ia32_pause();
+#endif
 }
 static void port_apc_unlock(void) { __atomic_clear(&port_apc_busy, __ATOMIC_RELEASE); }
 

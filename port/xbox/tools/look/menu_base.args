@@ -1,0 +1,3 @@
+# The options the shipping mainmenu.map was converted with. (With --npot=rows after them they give that map's bytes
+# again: textures made powers of two are the converter's default since 2026-12-01.)
+--ui-halve=1

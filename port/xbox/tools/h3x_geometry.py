@@ -1,0 +1,680 @@
+#!/usr/bin/env python3
+"""The render geometry of a Halo 3 map as the converter sees it, and the vertex data the original Xbox never
+reads taken out of it (H3X_GEOMETRY.md has the survey of the game's code that says what is safe, and why).
+
+    h3x_geometry.py <map> [--geometry-strip CLASSES] [--geometry-light-words N[,N]] [--list]
+
+prints what would become of every vertex buffer; it reads no resource page and writes nothing. The converter
+(h3x_resources.py) calls the functions below as it calls h3x_cut.py's for textures:
+
+    geometries = h3x_geometry.collect(m)                # every render geometry resource, its buffers and their users
+    strips = h3x_geometry.plan(m, geometries, options)  # one Strip a resource; .method None: left as it is
+    data = h3x_geometry.build(strip, primary)           # the new primary part of a strip whose .method is "strip"
+    tag_patches += h3x_geometry.patches(m, strip)       # [(offset in the tags, bytes)], for "strip" and "tables"
+    h3x_geometry.summary(strips, required, log)
+
+or all of it at once, in the shape of h3x_resources.cut_textures: strips, tag_patches = h3x_geometry.apply(m, parts,
+retail, options, log). options is any object (the converter's argparse namespace: add_arguments() adds the two
+switches); what it lacks takes the defaults.
+
+Layouts (the Xbox 360's, big-endian; tu/blamlibxbox/tag_vertex_buffers.cpp, include/geometry/geometry_block_types.h,
+include/tag_files/tag_vertex_buffer_types.h, include/geometry/render_geometry_mesh_types.h):
+
+  resource type 8aeb8021f60a4164970c709123365545 (render_geometry_api_resource_definition): control data, and one
+      (primary) part that holds nothing but its vertex and index buffers, each starting on 4 bytes
+  control data: the root (s_geometry_block, 0x30, where the record's root fix-up says: type 1): four blocks of 12
+      bytes (count, address, definition): textures, interleaved textures (both empty in every retail resource),
+      vertex buffers (+0x18), index buffers (+0x24). A block's elements are 12 bytes (a "tag interop": descriptor,
+      address, definition) whose first word a fix-up points at a descriptor in the control data:
+        vertex (s_render_vertex_buffer_descriptor, 0x1c): +0 vertex_count, +4 declaration, +6 stride (shorts),
+            +8 the data's size, +0x14 its address (a fix-up of type 2: an offset in the primary part)
+        index (s_render_index_buffer_descriptor, 0x18): +0 primitive type, +4 size, +0x10 address (the same)
+  fix-ups (the record's list; 8 bytes each: an offset in the control data, then type << 29 | value): the game
+      writes base + value there when the resource comes in (tag_resource_internals.cpp). IDENTICAL LISTS ARE
+      SHARED: several resources' records name the same list in the zone tag (riverworld: 285 such pairs among the
+      geometry). The buffers of resources that share a list therefore get the same new offsets here (each slot
+      as far along as the largest of them needs), and their control data is rewritten together.
+  s_render_geometry (0x84, in the owner tag: 'mode', 'sLdT', 'sbsp', 'pmdf'): +0x04 meshes (0x4c each), +0x70
+      per-instance lightmap coordinates (0x10, a vertex buffer index at +0xc), +0x7c the resource's handle
+  s_mesh: +0x18 vertex_buffer_indices[8] (shorts, -1 none), +0x28 index_buffer_indices[2], +0x2e vertex_type
+      (0 world, 1 rigid, 2 skinned, 3 particle model, 15 decorator), +0x2f prt_type
+
+What is taken out, by class (--geometry-strip; the declaration number and every kept element stay as they are):
+
+  rigid      declaration 2 of models (24 bytes): position (4 x 16 bits, +0), texture coordinates (2 x 16, +8);
+             the packed normal, tangent and binormal (+12, +16, +20) go: stride 12
+  skinned    declaration 3 (32): position +0, texture coordinates +8, [normal, tangent, binormal +12..+23 go],
+             node numbers +24 -> +12, weights +28 -> +16 (4 bytes each): stride 20
+  prt        declarations 9, 10, 11 (4, 4, 12 bytes: the mesh's fourth stream): the buffer keeps its place in the
+             resource's list and its descriptor, with no vertices and no bytes
+  world      declaration 1 (32): position (3 floats, +0), texture coordinates (2 floats, +12); stride 20
+  instances  declaration 2 of the level's own geometry ('sLdT', 'sbsp': instanced geometry): as rigid
+  light      declaration 6 (per-vertex lighting, five 32-bit words): the words --geometry-light-words names
+             (default 1: the constant term, which then lies at offset 0); stride 4 a word kept
+
+rigid, skinned and prt are the default: no code of the game reads those bytes (only the Xbox 360's GPU did).
+world, instances and light are off by default because the game's geometry sampler (tu/blamlibxbox/
+geometry_sampling.cpp: the material under a collision with a terrain shader, the light an object or an effect
+takes from the level) reads the level's world and rigid vertices at 32 and 24 bytes a vertex, normal included, and
+all five words of the per-vertex lighting: switch them on when that file reads the stripped layouts.
+
+A buffer is only stripped when every mesh that uses it does so as its first stream with the vertex type of its
+declaration; when its resource is found in no tag, or is laid out in a way this does not know, the resource is
+left whole and the summary says why. Index buffers, lightmap coordinates (declaration 4) and every other
+declaration are copied as they are.
+"""
+
+import argparse
+import os
+import struct
+import sys
+from array import array
+from collections import Counter, defaultdict
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from h3x_map import MapError, MapFile  # noqa: E402
+
+GEOMETRY_TYPE = bytes.fromhex("8aeb8021f60a4164970c709123365545")   # render_geometry_api_resource_definition
+CLASSES = ("rigid", "skinned", "prt", "world", "instances", "light")
+DEFAULT_CLASSES = ("rigid", "skinned", "prt")
+DEFAULT_LIGHT_WORDS = (1,)
+LEVEL_GROUPS = ("sLdT", "sbsp")      # the tags whose geometry the game's geometry sampler reads on the processor
+RENDER_GEOMETRY_HANDLE = 0x7C        # s_render_geometry: api_resource_handle
+MESH = 0x4C
+
+# g_rasterizer_vertex_buffer_declarations (tu/graphicslibxbox/rasterizer_vertex_definitions.cpp): what the retail
+# maps hold of them, and their strides there
+DECLARATION_NAMES = {1: "world", 2: "rigid", 3: "skinned", 4: "lightmap coordinates", 5: "colour",
+                     6: "per-vertex lighting", 9: "PRT ambient", 10: "PRT linear", 11: "PRT quadratic",
+                     14: "per-vertex colour", 20: "decorator instances", 24: "decorator model", 25: "particle model",
+                     26: "water (a)", 27: "water (b)"}
+# declaration: (retail stride, the 32-bit words of a vertex that stay, the vertex type of the meshes that use it)
+VECTORLESS = {1: (32, (0, 1, 2, 3, 4), 0), 2: (24, (0, 1, 2), 1), 3: (32, (0, 1, 2, 6, 7), 2)}
+PRT_STRIDES = {9: 4, 10: 4, 11: 12}
+LIGHT_DECLARATION, LIGHT_STRIDE = 6, 20
+PRT_STREAM = 3                       # s_mesh.vertex_buffer_indices[3]
+
+
+def round_up(n, alignment):
+    return (n + alignment - 1) // alignment * alignment
+
+
+def fixup_information(m):
+    """Where the resources' control data lies in the tags (zone +0x13c: s_tag_data)."""
+    size, _, _, address, _ = struct.unpack_from(">iIIII", m.tags, m.zone + 0x13C)
+    return (m.at(address, size) if size > 0 else 0), size
+
+
+# ---- options ----
+
+def parse_classes(text):
+    if isinstance(text, str):
+        names = [name.strip() for name in text.split(",") if name.strip()]
+    else:
+        names = list(text)
+    if names == ["none"]:
+        return frozenset()
+    if names == ["all"]:
+        return frozenset(CLASSES)
+    for name in names:
+        if name not in CLASSES:
+            raise MapError(f"--geometry-strip: no class '{name}' (there are: {', '.join(CLASSES)}; all; none)")
+    return frozenset(names)
+
+
+def parse_words(text):
+    words = tuple(int(x) for x in text.split(",")) if isinstance(text, str) else tuple(text)
+    if not words or any(not 0 <= w < LIGHT_STRIDE // 4 for w in words) or list(words) != sorted(set(words)):
+        raise MapError("--geometry-light-words: one or more of 0..4, each once, in rising order")
+    return words
+
+
+def settings(options):
+    """(classes to strip, the per-vertex lighting words kept) from any options object."""
+    text = getattr(options, "geometry_strip", None)
+    words = getattr(options, "geometry_light_words", None)
+    return (parse_classes(DEFAULT_CLASSES if text is None else text),
+            parse_words(DEFAULT_LIGHT_WORDS if words is None else words))
+
+
+def add_arguments(parser):
+    parser.add_argument("--geometry-strip", default=",".join(DEFAULT_CLASSES), metavar="CLASSES",
+                        help="the vertex data the console never reads that is taken out of the render geometry: a "
+                             f"comma list of {', '.join(CLASSES)}; all; none (default {','.join(DEFAULT_CLASSES)}: what "
+                             "no code of the game reads. world, instances and light need the console's "
+                             "geometry_sampling.cpp to read the stripped layouts: H3X_GEOMETRY.md)")
+    parser.add_argument("--geometry-light-words", default=",".join(str(w) for w in DEFAULT_LIGHT_WORDS), metavar="N[,N]",
+                        help="with the class light: which of the five words of a per-vertex lighting vertex stay "
+                             "(default 1, the constant term; 0,1 keeps the first two in their places)")
+
+
+# ---- reading ----
+
+class Buffer:
+    """A vertex or index buffer of a geometry resource."""
+    __slots__ = ("kind", "index", "descriptor_at", "count", "declaration", "stride", "size", "location", "value_at",
+                 "offset", "uses")
+
+    def describe(self):
+        if self.kind == "index":
+            return f"index buffer {self.index}"
+        return f"vertex buffer {self.index} (declaration {self.declaration}, {self.count} x {self.stride})"
+
+
+class Geometry:
+    """One render geometry resource. buffers: its vertex buffers, then its index buffers. problem: why this tool
+    leaves it alone, if it must."""
+    __slots__ = ("resource", "record", "name", "group", "control_at", "fixups_at", "fixup_count", "buffers",
+                 "has_data", "structures", "problem")
+
+    @property
+    def vertex_buffers(self):
+        return [b for b in self.buffers if b.kind == "vertex"]
+
+    @property
+    def index_buffers(self):
+        return [b for b in self.buffers if b.kind == "index"]
+
+
+def _read(m, index, record, info_at, info_size):
+    g = Geometry()
+    g.resource, g.record, g.name, g.group = index, record, m.resource_name(record), record["group"]
+    g.buffers, g.structures, g.problem = [], [], None
+    g.control_at = g.fixups_at = None
+    g.fixup_count = record["fixup_count"]
+    g.has_data = record["segment"] >= 0 and m.segment(record["segment"])[0][0] >= 0
+
+    def problem(text):
+        g.problem = g.problem or text
+        return g
+
+    # (first of all where its fix-up list is: resources that share one are handled together, whatever else is
+    # wrong with any of them)
+    if g.fixup_count > 0:
+        try:
+            g.fixups_at = m.at(record["fixups"], g.fixup_count * 8)
+        except MapError:
+            return problem("its fix-up list is outside the tags")
+    size = record["control_size"]
+    if size <= 0 or record["control_offset"] < 0 or record["control_offset"] + size > info_size:
+        return problem("no control data")
+    g.control_at = control = info_at + record["control_offset"]
+    root = record["root"] & 0x1FFFFFFF
+    if record["root"] >> 29 != 1 or root + 0x30 > size:
+        return problem("its root is not in its control data")
+    if record["flags"] & 2 or (record["segment"] >= 0 and m.segment(record["segment"])[1][0] >= 0):
+        return problem("it has a secondary part")
+    table = {}
+    if g.fixup_count > 0:
+        for k in range(g.fixup_count):
+            location, value = struct.unpack_from(">II", m.tags, g.fixups_at + k * 8)
+            if location in table or location + 4 > size:
+                return problem("a fix-up list this tool does not know (a place named twice, or outside the control data)")
+            table[location] = (g.fixups_at + k * 8 + 4, value)
+    used = set()
+
+    def pointer(location, length):
+        """The control data offset a type 1 fix-up at `location` gives, or None."""
+        entry = table.get(location)
+        if entry is None or entry[1] >> 29 != 1 or (entry[1] & 0x1FFFFFFF) + length > size:
+            return None
+        used.add(location)
+        return entry[1] & 0x1FFFFFFF
+
+    counts = [struct.unpack_from(">i", m.tags, control + root + k * 12)[0] for k in range(4)]
+    if counts[0] or counts[1]:
+        return problem("it holds textures")
+    for kind, count, block, descriptor_size, size_at in (("vertex", counts[2], root + 0x18, 0x1C, 8),
+                                                         ("index", counts[3], root + 0x24, 0x18, 4)):
+        if count < 0 or count > 0xFFFF:
+            return problem("a buffer count out of range")
+        if count == 0:
+            continue
+        elements = pointer(block + 4, count * 12)
+        if elements is None:
+            return problem(f"its {kind} buffers are not in its control data")
+        for i in range(count):
+            d = pointer(elements + i * 12, descriptor_size)
+            if d is None:
+                return problem(f"{kind} buffer {i} has no descriptor")
+            b = Buffer()
+            b.kind, b.index, b.descriptor_at, b.uses = kind, i, control + d, set()
+            if kind == "vertex":
+                b.count, b.declaration, b.stride, b.size = struct.unpack_from(">ihhi", m.tags, control + d)
+            else:
+                b.count, b.size = struct.unpack_from(">ii", m.tags, control + d)   # (count: the primitive type)
+                b.declaration = b.stride = None
+            b.location = d + size_at + 12
+            entry = table.get(b.location)
+            if b.size < 0 or (entry is None and b.size > 0):
+                return problem(f"{b.describe()} has bytes and no address")
+            if entry is None:
+                b.value_at = b.offset = None
+            else:
+                if entry[1] >> 29 != 2:
+                    return problem(f"{b.describe()} is not in the primary part")
+                used.add(b.location)
+                b.value_at, b.offset = entry[0], entry[1] & 0x1FFFFFFF
+            g.buffers.append(b)
+    if set(table) != used:
+        return problem("it has fix-ups that are no buffer's")
+    # the buffers must not overlap, and must start on 4 bytes
+    end = 0
+    for b in sorted((b for b in g.buffers if b.size), key=lambda b: b.offset):
+        if b.offset < end or b.offset % 4:
+            return problem("buffers that overlap or do not start on 4 bytes")
+        end = b.offset + b.size
+    return g
+
+
+def _find_uses(m, geometries):
+    """Finds each resource's s_render_geometry in the tags (by its handle: the word at +0x7c) and notes, for
+    every vertex buffer, which meshes use it: (stream, vertex type). A resource no tag names keeps structures == []."""
+    tags = bytes(m.tags)
+    for g in geometries:
+        if g.problem:
+            continue
+        vertex_count, index_count = len(g.vertex_buffers), len(g.index_buffers)
+        vertex = g.vertex_buffers
+        key = struct.pack(">HH", g.record["salt"] & 0xFFFF, g.resource)
+        at = tags.find(key)
+        while at >= 0:
+            s = at - RENDER_GEOMETRY_HANDLE
+            uses = _uses_of(m, s, vertex_count, index_count) if at % 4 == 0 and s >= 0 else None
+            if uses is not None:
+                g.structures.append(s)
+                for buffer_index, use in uses:
+                    vertex[buffer_index].uses.add(use)
+            at = tags.find(key, at + 1)
+
+
+def _uses_of(m, s, vertex_count, index_count):
+    """[(vertex buffer, (stream, vertex type))] of the s_render_geometry at s, or None if that is not one (its
+    meshes name buffers the resource does not have)."""
+    try:
+        meshes = m.block(s + 4, MESH)
+        lightmaps = m.block(s + 0x70, 0x10)
+    except MapError:
+        return None
+    if meshes.count > 0xFFFF or lightmaps.count > 0xFFFFF:
+        return None
+    uses = []
+    for k in range(meshes.count):
+        o = meshes.offset(k)
+        streams = struct.unpack_from(">8h", m.tags, o + 0x18)
+        indices = struct.unpack_from(">2h", m.tags, o + 0x28)
+        vertex_type = m.tags[o + 0x2E]
+        if any(b != -1 and not 0 <= b < vertex_count for b in streams) or \
+                any(b != -1 and not 0 <= b < index_count for b in indices):
+            return None
+        uses += [(b, (stream, vertex_type)) for stream, b in enumerate(streams) if b != -1]
+    for k in range(lightmaps.count):
+        b = m.s16(lightmaps.offset(k) + 12)
+        if b != -1:
+            if not 0 <= b < vertex_count:
+                return None
+            uses.append((b, ("instance lightmap coordinates", -1)))
+    return uses
+
+
+def collect(m):
+    """Every render geometry resource of the map (those without data in it too: they may share tables with one
+    that has)."""
+    info_at, info_size = fixup_information(m)
+    types = [m.resource_type(i)["identifier"] for i in range(m.types.count)]
+    out = []
+    for index in range(m.resources.count):
+        record = m.resource(index)
+        if record["valid"] and 0 <= record["type"] < len(types) and types[record["type"]] == GEOMETRY_TYPE:
+            out.append(_read(m, index, record, info_at, info_size))
+    _find_uses(m, out)
+    return out
+
+
+# ---- the plan ----
+
+class Shape:
+    """What becomes of one buffer. action: "whole", "strip" (words: the 32-bit words of each vertex that stay) or
+    "empty". klass: the class that could take bytes out of it (None: no class does); why: if it is left whole
+    all the same, the reason."""
+    __slots__ = ("buffer", "action", "klass", "words", "count", "stride", "size", "offset", "why")
+
+    def __init__(self, buffer):
+        self.buffer, self.action, self.klass, self.words, self.why = buffer, "whole", None, None, ""
+        self.count, self.stride, self.size, self.offset = buffer.count, buffer.stride, buffer.size, buffer.offset
+
+
+class Strip:
+    """What becomes of one geometry resource. method: None (untouched: no patch, the retail part as it is),
+    "strip" (a new part from build() and patches()) or "tables" (patches() only: a resource without data in this
+    map whose tables change with those of a resource it shares them with). shapes: one for each of
+    geometry.buffers. old_size, new_size: the bytes of its buffers before, and the length of its part after."""
+    __slots__ = ("geometry", "resource", "record", "segment", "method", "reason", "shapes", "old_size", "new_size")
+
+    def __init__(self, geometry):
+        self.geometry, self.resource, self.record = geometry, geometry.resource, geometry.record
+        self.segment = geometry.record["segment"]
+        self.method, self.reason = None, geometry.problem or ""
+        self.shapes = [Shape(b) for b in geometry.buffers]
+        self.old_size = self.new_size = sum(b.size for b in geometry.buffers)
+
+
+def _decide(geometry, shape, classes, light_words):
+    b = shape.buffer
+    if b.kind != "vertex":
+        return
+    if b.declaration in VECTORLESS:
+        stride, words, vertex_type = VECTORLESS[b.declaration]
+        shape.klass = "world" if b.declaration == 1 else "skinned" if b.declaration == 3 else \
+            "instances" if geometry.group in LEVEL_GROUPS else "rigid"
+        wanted = (0, vertex_type)
+    elif b.declaration in PRT_STRIDES:
+        stride, words, shape.klass, wanted = PRT_STRIDES[b.declaration], (), "prt", None
+    elif b.declaration == LIGHT_DECLARATION:
+        stride, words, shape.klass, wanted = LIGHT_STRIDE, light_words, "light", None
+    else:
+        return
+    if shape.klass not in classes:
+        shape.why = "its class is not asked for"
+    elif b.stride != stride or b.size != b.count * stride or b.count < 0:
+        shape.why = "not the stride or the size of its declaration"
+    elif b.size == 0:
+        shape.why = "empty already"
+    elif not geometry.structures:
+        shape.why = "no tag of the map names its resource"
+    elif shape.klass == "prt" and any(use[0] != PRT_STREAM for use in b.uses):
+        shape.why = "a mesh uses it as another stream than its fourth"
+    elif wanted and not b.uses:
+        shape.why = "no mesh uses it"
+    elif wanted and any(use != wanted for use in b.uses):
+        shape.why = "a mesh of another vertex type, or another stream, uses it"
+    elif shape.klass == "prt":
+        shape.action, shape.count, shape.size = "empty", 0, 0
+    else:
+        shape.action, shape.words = "strip", tuple(words)
+        shape.stride = 4 * len(words)
+        shape.size = b.count * shape.stride
+
+
+def _shared_tables(m, geometries):
+    """Geometry resources that share their fix-up list (by the list's place), and those whose tables overlap
+    another resource's in a way this tool does not rewrite: {resource: reason}."""
+    info_at, info_size = fixup_information(m)
+    ours = {g.resource: g for g in geometries}
+    ranges = []
+    for index in range(m.resources.count):
+        record = m.resource(index)
+        if not record["valid"]:
+            continue
+        if record["control_size"] > 0:
+            start = info_at + record["control_offset"]
+            ranges.append((start, start + record["control_size"], 0, index))
+        if record["fixup_count"] > 0:
+            try:
+                start = m.at(record["fixups"], record["fixup_count"] * 8)
+            except MapError:
+                continue
+            ranges.append((start, start + record["fixup_count"] * 8, 1, index))
+    ranges.sort()
+    blocked = {}
+    reach, holder = -1, None      # the furthest end so far, and the range that has it
+    for entry in ranges:
+        start, end, kind, index = entry
+        if start < reach:
+            other = holder
+            same_list = kind == 1 and other[2] == 1 and (other[0], other[1]) == (start, end) and \
+                index in ours and other[3] in ours
+            if not same_list:
+                for a, b in ((index, other[3]), (other[3], index)):
+                    if a in ours:
+                        blocked.setdefault(a, f"its tables overlap those of resource {b}")
+        if end > reach:
+            reach, holder = end, entry
+    return blocked
+
+
+def plan(m, geometries, options=None):
+    """A Strip for every geometry resource, in the order of `geometries`."""
+    classes, light_words = settings(options)
+    strips = [Strip(g) for g in geometries]
+    if not classes:
+        return strips
+    blocked = _shared_tables(m, geometries)
+    groups = defaultdict(list)
+    for strip in strips:
+        g = strip.geometry
+        if not strip.reason and g.resource in blocked:
+            strip.reason = blocked[g.resource]
+        if not strip.reason:
+            for shape in strip.shapes:
+                _decide(g, shape, classes, light_words)
+        # resources that share a fix-up list are laid out together (one that has none is alone)
+        groups[g.fixups_at if g.fixups_at is not None else ("alone", g.resource)].append(strip)
+    for members in groups.values():
+        bad = next((s for s in members if s.reason), None)
+        first = members[0]
+        if bad is None and any([b.location for b in s.geometry.buffers] != [b.location for b in first.geometry.buffers] or
+                               [b.offset for b in s.geometry.buffers] != [b.offset for b in first.geometry.buffers]
+                               for s in members):
+            bad = first
+            for s in members:
+                s.reason = "it shares its fix-up list with a resource of another shape"
+        if bad is not None:
+            for s in members:
+                s.reason = s.reason or f"it shares its fix-up list with resource {bad.resource}, which is left whole"
+                s.shapes = [Shape(b) for b in s.geometry.buffers]
+            continue
+        if not any(s.geometry.has_data for s in members):
+            # (the data is in a file this map does not read: the map cannot load the resource, its tables stay)
+            for s in members:
+                s.reason = "no data in the retail map"
+                s.shapes = [Shape(b) for b in s.geometry.buffers]
+            continue
+        if not any(shape.action != "whole" for s in members for shape in s.shapes):
+            continue
+        # the new offsets: the buffers in their retail order, each on 4 bytes, each slot as long as the longest of
+        # the members' buffers there; a slot that is empty in all of them points at the part's start
+        slots = range(len(first.shapes))
+        order = sorted(slots, key=lambda k: (first.shapes[k].buffer.offset is None, first.shapes[k].buffer.offset or 0, k))
+        cursor = 0
+        for k in order:
+            if first.shapes[k].buffer.offset is None:
+                continue
+            longest = max(s.shapes[k].size for s in members)
+            offset = round_up(cursor, 4) if longest else 0
+            for s in members:
+                s.shapes[k].offset = offset
+            if longest:
+                cursor = offset + longest
+        for s in members:
+            s.method = "strip" if s.geometry.has_data else "tables"
+            s.new_size = max([shape.offset + shape.size for shape in s.shapes if shape.size], default=0)
+    return strips
+
+
+# ---- the data and the tables ----
+
+def _take_words(data, words_in, kept):
+    """Of every vertex of words_in 32-bit words, the words `kept`, in that order."""
+    count = len(data) // (4 * words_in)
+    if array("I").itemsize != 4:
+        stride = 4 * words_in
+        return b"".join(data[v * stride + 4 * w:v * stride + 4 * w + 4] for v in range(count) for w in kept)
+    source = array("I", data)
+    out = array("I", bytes(4 * len(kept) * count))
+    for k, word in enumerate(kept):
+        out[k::len(kept)] = source[word::words_in]
+    return out.tobytes()
+
+
+def build(strip, primary):
+    """The new primary part of a resource whose strip's method is "strip". primary: its retail part's bytes."""
+    if strip.method != "strip":
+        raise MapError(f"resource {strip.resource}: nothing to build")
+    out = bytearray(strip.new_size)
+    for shape in strip.shapes:
+        b = shape.buffer
+        if b.size == 0 or shape.action == "empty":
+            continue
+        if b.offset + b.size > len(primary):
+            raise MapError(f"resource {strip.resource} ({strip.geometry.name}): {b.describe()} runs past its part")
+        data = bytes(primary[b.offset:b.offset + b.size])
+        if shape.action == "strip":
+            data = _take_words(data, b.stride // 4, shape.words)
+        if len(data) != shape.size:
+            raise MapError(f"resource {strip.resource}: {b.describe()} came out {len(data)} bytes, not {shape.size}")
+        out[shape.offset:shape.offset + shape.size] = data
+    return bytes(out)
+
+
+def patches(m, strip):
+    """(offset in the tags, bytes) for everything that describes a changed resource: the vertex buffers'
+    descriptors (count, stride, size) and the fix-ups that place its buffers in the part. Resources that share
+    a fix-up list give the same bytes for it."""
+    out = []
+    if not strip.method:
+        return out
+    for shape in strip.shapes:
+        b = shape.buffer
+        if shape.action != "whole":
+            if shape.count != b.count:
+                out.append((b.descriptor_at, struct.pack(">i", shape.count)))
+            if shape.stride != b.stride:
+                out.append((b.descriptor_at + 6, struct.pack(">h", shape.stride)))
+            out.append((b.descriptor_at + 8, struct.pack(">i", shape.size)))
+        if b.value_at is not None and shape.offset != b.offset:
+            out.append((b.value_at, struct.pack(">I", 2 << 29 | shape.offset)))
+    return out
+
+
+def apply(m, parts, retail, options, log):
+    """All of it, for the converter (as h3x_resources.cut_textures): gives every stripped resource's primary part
+    its new bytes (part.data, part.length) and returns the plan and what to change in the tags. parts: the
+    converter's Part objects (segment, tier, data, length); retail.part(part): a part's retail bytes."""
+    strips = plan(m, collect(m), options)
+    by_segment = {(part.segment, part.tier): part for part in parts}
+    tag_patches = []
+    for strip in strips:
+        if not strip.method:
+            continue
+        if strip.method == "strip":
+            primary = by_segment.get((strip.segment, 0))
+            if primary is None:
+                raise MapError(f"{strip.geometry.name}: no primary part")
+            primary.data = build(strip, retail.part(primary))
+            primary.length = len(primary.data)
+        tag_patches += patches(m, strip)
+    changed = [s for s in strips if s.method == "strip"]
+    log(f"geometry: {len(changed)} of {len(strips)} resources stripped, "
+        f"{sum(s.old_size for s in changed) / 1048576:.2f} -> {sum(s.new_size for s in changed) / 1048576:.2f} MB "
+        f"(--geometry-strip {','.join(sorted(settings(options)[0])) or 'none'})")
+    return strips, tag_patches
+
+
+# ---- reporting ----
+
+def required_resources(m):
+    """The resources some zone set requires (with those every zone set does)."""
+    always, sets = set(), []
+    for label, index, required, optional, streamed in m.manifests():
+        if label == "global":
+            always |= required
+        elif label == "zone sets, zones only":
+            sets.append(required)
+    return set().union(always, *sets)
+
+
+def summary(strips, required, log):
+    """The table of what happened, by declaration. required: the resources some zone set requires."""
+    rows = defaultdict(Counter)
+    whole = Counter()
+    whole_bytes = Counter()
+    padding = required_padding = 0
+    for strip in strips:
+        g = strip.geometry
+        need = strip.resource in required
+        if not g.has_data:
+            rows[("(resources without data in this map)", "", "")]["resources"] += 1
+            continue
+        if strip.reason:
+            whole[strip.reason] += 1
+            whole_bytes[strip.reason] += strip.old_size
+        after = 0
+        for shape in strip.shapes:
+            b = shape.buffer
+            if b.kind == "index":
+                key = ("index buffers", "", "")
+            else:
+                name = DECLARATION_NAMES.get(b.declaration, "?")
+                key = (f"{b.declaration:2d} {name}" + (" (level)" if shape.klass == "instances" else
+                                                       " (models)" if shape.klass == "rigid" else ""),
+                       str(b.stride), str(shape.stride) if shape.action == "strip" else "0" if shape.action == "empty" else "")
+            row = rows[key]
+            row["buffers"] += 1
+            row["vertices"] += b.count if b.kind == "vertex" else 0
+            row["old"] += b.size
+            row["new"] += shape.size
+            after += shape.size
+            if need:
+                row["old required"] += b.size
+                row["new required"] += shape.size
+            if shape.why and shape.why != "its class is not asked for" and not strip.reason:
+                whole["a buffer: " + shape.why] += 1
+                whole_bytes["a buffer: " + shape.why] += b.size
+        if strip.method == "strip":
+            # what lies between the buffers: to 4 bytes, and to the slots of resources that share the fix-up list
+            padding += strip.new_size - after
+            required_padding += (strip.new_size - after) if need else 0
+    mb = lambda n: f"{n / 1048576:9.2f}"   # noqa: E731
+    log("")
+    log(f"{'render geometry':<34}{'stride':>7}{'-> ':>5}{'buffers':>8}{'vertices':>10}{'MB before':>11}{'after':>9}"
+        f"{'required before':>17}{'after':>9}")
+    total = Counter()
+    for key in sorted(rows, key=lambda k: (k[0].startswith("("), k[0] == "index buffers", k)):
+        row = rows[key]
+        if key[0].startswith("("):
+            log(f"{key[0]}: {row['resources']}")
+            continue
+        total.update(row)
+        log(f"{key[0]:<34}{key[1]:>7}{key[2]:>5}{row['buffers']:>8}{row['vertices']:>10}{mb(row['old']):>11}{mb(row['new'])}"
+            f"{mb(row['old required']):>17}{mb(row['new required'])}")
+    log(f"{'between the buffers of stripped parts':<64}{'':>11}{mb(padding)}{'':>17}{mb(required_padding)}")
+    log(f"{'all':<34}{'':>7}{'':>5}{total['buffers']:>8}{total['vertices']:>10}{mb(total['old']):>11}{mb(total['new'] + padding)}"
+        f"{mb(total['old required']):>17}{mb(total['new required'] + required_padding)}")
+    for reason, count in whole.most_common():
+        log(f"left whole, {reason}: {count}, {mb(whole_bytes[reason]).strip()} MB")
+    return total["old"], total["new"] + padding, total["old required"], total["new required"] + required_padding
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("map")
+    add_arguments(parser)
+    parser.add_argument("--list", action="store_true", help="one line a vertex buffer")
+    options = parser.parse_args()
+    try:
+        m = MapFile(options.map)
+        geometries = collect(m)
+        strips = plan(m, geometries, options)
+    except MapError as error:
+        sys.exit(f"h3x_geometry: {error}")
+    print(f"{os.path.basename(options.map)}: {len(geometries)} render geometry resources; "
+          f"--geometry-strip {','.join(sorted(settings(options)[0])) or 'none'}")
+    if options.list:
+        for strip in strips:
+            g = strip.geometry
+            print(f"{g.resource:5d} {g.group} {g.name}: {strip.method or 'as it is'}"
+                  f"{' (' + strip.reason + ')' if strip.reason else ''}, {strip.old_size} -> {strip.new_size} bytes")
+            for shape in strip.shapes:
+                b = shape.buffer
+                if b.kind == "vertex":
+                    uses = ",".join(f"{u[0]}/{u[1]}" for u in sorted(b.uses, key=str)) or "-"
+                    print(f"        vertex {b.index:3d} declaration {b.declaration:2d} {b.count:6d} x {b.stride:2d} at "
+                          f"{b.offset} -> {shape.action} {shape.count} x {shape.stride} at {shape.offset}  "
+                          f"(stream/vertex type {uses}){' ' + shape.why if shape.why else ''}")
+    summary(strips, required_resources(m), print)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

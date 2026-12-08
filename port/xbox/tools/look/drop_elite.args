@@ -1,0 +1,4 @@
+# No Elite in a level: its models, animations and textures get no data (5.6 MB of Valhalla's page cache with the
+# textures of tier a). A player who chooses the Elite is then drawn without them.
+--drop=objects\characters\elite\*
+--drop=objects\characters\dervish\*

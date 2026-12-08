@@ -192,7 +192,7 @@ int phys_capsule_shape::get_collision_sphere_count_impl() const
 
 
 // @address 0x622d50 ?trace_sphere_ray@phys_sphere_util@@SA?AVphys_bool@@MABUphys_ray_input@@AAUphys_ray_output@@@Z
-#ifdef HALO3_64BIT
+#if defined(HALO3_64BIT) || defined(HALO3_VMX_INLINE)
 __attribute__((used))
 #endif
 inline phys_bool phys_sphere_util::trace_sphere_ray(float radius, const phys_ray_input &input, phys_ray_output &results)

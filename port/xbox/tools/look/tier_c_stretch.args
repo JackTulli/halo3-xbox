@@ -1,0 +1,44 @@
+# Tier c's stretch: a page cache block of 48,832 KB. Tier c (the Elite kept), and vehicles and weapons seen from
+# outside at 128.
+# (H3X_RESOURCES.md, "Sizes by path ...": --side takes single tags, --raise families of colour maps.)
+
+# Spartan, third person: the body and the default armour (1024 retail), the undersuit, the visor, the ten helmet
+# and shoulder sets (256 retail); the change-colour masks at half their colour map's side
+--side=objects\characters\masterchief\bitmaps\mp_masterchief=512
+--side=objects\characters\masterchief\bitmaps\masterchief=256
+--side=objects\characters\masterchief\bitmaps\visor_realtime=256
+--side=objects\characters\masterchief\bitmaps\mp_masterchief_cc=256
+--side=objects\characters\masterchief\bitmaps\mp_*_cc=128
+--raise=objects\characters\masterchief\bitmaps\*=128
+
+# Spartan, first-person arms (768 retail): the armour, the undersuit, the mask
+--side=objects\characters\masterchief\fp\bitmaps\efp_mp_arms_x=512
+--side=objects\characters\masterchief\fp\bitmaps\efp_arms_x=256
+--side=objects\characters\masterchief\fp\bitmaps\efp_arms_cc=256
+
+# Elite (where a map carries it: a level converted without drop_elite.args): armour (768 retail), suit, head, the
+# four armour sets (384 retail), masks, first-person arms
+--side=objects\characters\elite\bitmaps\mp_newelite_diffuse=512
+--side=objects\characters\elite\bitmaps\newelite_diffuse=256
+--side=objects\characters\elite\bitmaps\newelitehead_diffuse=256
+--side=objects\characters\elite\bitmaps\elite_cc=256
+--side=objects\characters\elite\bitmaps\mp_*_cc=128
+--side=objects\characters\elite\mp_elite\fp\bitmaps\mp_elite_fp_arms_diffuse=512
+--side=objects\characters\elite\fp_arms\bitmaps\elite_fp_arms_cc=256
+--raise=objects\characters\elite\*=128
+
+# first-person weapons: colour maps, displays and masks at 256 (512 or 768 retail), all of them
+--fp-side=256
+--fp-budget=3
+
+# the level: its baked light at the retail lightmap's own size; its buildings and trees at 256, its plants at 128;
+# the grain of each terrain material (1024 retail) at 512
+--lightmap-side=1024
+--raise=levels\multi\*=256
+--raise=levels\solo\*=256
+--raise=levels\shared\decorators\*=128
+--policy=terrain=512
+
+# weapons seen from outside, vehicles
+--raise=objects\weapons\*=128
+--raise=objects\vehicles\*=128

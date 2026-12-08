@@ -1,0 +1,97 @@
+!!VP1.1
+# XR_MESH_SKINNED_SHADED.VP
+#
+# xr_mesh_skinned.vp, shaded as xr_mesh_shaded.vp: the normal (v[TEX2]) is
+# blended from the four nodes' rows with the position's weights. The light's
+# constants (c[65] to c[75]) sit just under the mesh programs' own, so the
+# nodes must end below them: 53 at most (xr_internal.h,
+# XR_MESH_SHADE_NODE_MAXIMUM).
+SLT R1, v[OPOS], c[80].w;
+MAD R0, R1, c[82], v[OPOS];
+MUL R0, R0, c[83];
+ADD R0, R0, c[84];
+MAD R4, v[NRML], c[92].x, c[92].y;
+MOV R5, v[WGHT];
+DP4 R7.x, R5, c[92].z;
+RCP R7.x, R7.x;
+MUL R5, R5, R7.x;
+MAD R10, v[TEX2], c[66].x, c[66].y;
+ARL A0.x, R4.x;
+DP4 R6.x, R0, c[A0.x - 64];
+DP4 R6.y, R0, c[A0.x - 63];
+DP4 R6.z, R0, c[A0.x - 62];
+MUL R2.xyz, R6, R5.x;
+DP3 R6.x, R10, c[A0.x - 64];
+DP3 R6.y, R10, c[A0.x - 63];
+DP3 R6.z, R10, c[A0.x - 62];
+MUL R11.xyz, R6, R5.x;
+ARL A0.x, R4.y;
+DP4 R6.x, R0, c[A0.x - 64];
+DP4 R6.y, R0, c[A0.x - 63];
+DP4 R6.z, R0, c[A0.x - 62];
+MAD R2.xyz, R6, R5.y, R2;
+DP3 R6.x, R10, c[A0.x - 64];
+DP3 R6.y, R10, c[A0.x - 63];
+DP3 R6.z, R10, c[A0.x - 62];
+MAD R11.xyz, R6, R5.y, R11;
+ARL A0.x, R4.z;
+DP4 R6.x, R0, c[A0.x - 64];
+DP4 R6.y, R0, c[A0.x - 63];
+DP4 R6.z, R0, c[A0.x - 62];
+MAD R2.xyz, R6, R5.z, R2;
+DP3 R6.x, R10, c[A0.x - 64];
+DP3 R6.y, R10, c[A0.x - 63];
+DP3 R6.z, R10, c[A0.x - 62];
+MAD R11.xyz, R6, R5.z, R11;
+ARL A0.x, R4.w;
+DP4 R6.x, R0, c[A0.x - 64];
+DP4 R6.y, R0, c[A0.x - 63];
+DP4 R6.z, R0, c[A0.x - 62];
+MAD R2.xyz, R6, R5.w, R2;
+DP3 R6.x, R10, c[A0.x - 64];
+DP3 R6.y, R10, c[A0.x - 63];
+DP3 R6.z, R10, c[A0.x - 62];
+MAD R11.xyz, R6, R5.w, R11;
+MOV R2.w, R0.w;
+DP4 R3.x, R2, c[76];
+DP4 R3.y, R2, c[77];
+DP4 R3.z, R2, c[78];
+DP4 R3.w, R2, c[79];
+MUL R3.xyz, R3, c[80];
+RCC R1.x, R3.w;
+MAD o[HPOS].xyz, R3, R1.x, c[81];
+MOV o[HPOS].w, R3.w;
+SLT R1, v[TEX0], c[80].w;
+MAD R0, R1, c[85], v[TEX0];
+MUL R2, R0, c[94];
+ADD o[TEX1], R2, c[95];
+MUL R0, R0, c[86];
+ADD o[TEX0], R0, c[87];
+# the blended normal, made a unit again
+DP3 R5.w, R11, R11;
+RSQ R5.w, R5.w;
+MUL R5.xyz, R11, R5.w;
+# the light's ratio a colour (as xr_mesh_shaded.vp)
+MUL R6.xyz, R5.xyxx, R5.yzzx;
+MUL R7, R5, R5;
+MOV R7.w, c[66].z;
+DP3 R8.x, R5, c[67];
+DP3 R8.y, R5, c[68];
+DP3 R8.z, R5, c[69];
+DP3 R9.x, R6, c[70];
+DP3 R9.y, R6, c[71];
+DP3 R9.z, R6, c[72];
+ADD R8.xyz, R8, R9;
+DP4 R9.x, R7, c[73];
+DP4 R9.y, R7, c[74];
+DP4 R9.z, R7, c[75];
+ADD R8.xyz, R8, R9;
+MAX R8.xyz, R8, c[66].w;
+MIN R8.xyz, R8, c[65].x;
+RSQ R9.x, R8.x;
+RSQ R9.y, R8.y;
+RSQ R9.z, R8.z;
+MUL R8.xyz, R8, R9;
+MUL o[COL0].xyz, R8, c[88];
+MOV o[COL0].w, c[88].w;
+END
