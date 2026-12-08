@@ -1630,6 +1630,30 @@ PORT_MS_ABI int port_config_coop_4p(void)
     return flag_now(PORT_SETTING_COOP_4P, 1);
 }
 
+PORT_MS_ABI int port_config_visual_deterministic(void)
+{
+    static int cached = -1;
+    int v = __atomic_load_n(&cached, __ATOMIC_RELAXED);
+    if (__builtin_expect(v < 0, 0)) {
+        const char *env = port_config_host_getenv("HALO3_VISUAL_DETERMINISTIC");
+        v = (env != 0 && env[0] != 0 && !(env[0] == '0' && env[1] == 0)) ? 1 : 0;
+        __atomic_store_n(&cached, v, __ATOMIC_RELAXED);
+    }
+    return v;
+}
+
+PORT_MS_ABI int port_config_fast_sim(void)
+{
+    static int cached = -1;
+    int v = __atomic_load_n(&cached, __ATOMIC_RELAXED);
+    if (__builtin_expect(v < 0, 0)) {
+        const char *env = port_config_host_getenv("HALO3_FAST_SIM");
+        v = (env != 0 && env[0] != 0 && !(env[0] == '0' && env[1] == 0)) ? 1 : 0;
+        __atomic_store_n(&cached, v, __ATOMIC_RELAXED);
+    }
+    return v;
+}
+
 PORT_MS_ABI unsigned int port_config_mic_device(char *out, unsigned int capacity)
 {
     char value[PORT_CONFIG_VALUE];

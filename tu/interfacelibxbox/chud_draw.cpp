@@ -91,6 +91,9 @@
 #include "render/views/player_view_types.h"
 #include "camera/observer_globals_types.h"
 #include "interface/chud/chud_motion_sensor.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "../../port/sdk/runtime/port_config.h"
+#endif
 #include "cseries/crt_xdk.h"
 #include "rasterizer/rasterizer_resource_definitions.h"
 #include "sound/game_sound_types.h"
@@ -1983,6 +1986,10 @@ void chud_draw_widget_geometry(s_widget_geometry *widget_geometry, real_matrix4x
 // @address 0x18bc20 ?draw@c_chud_motion_sensor@@QAAXXZ
 void c_chud_motion_sensor::draw()
 {
+#if !defined(_XBOX) || defined(__clang__)
+    if (port_config_visual_deterministic())
+        return;
+#endif
     s_chud_render_data render;
     chud_build_custom_render_data(&render, 8);
     D3DDevice_SetVertexDeclaration(
@@ -3712,6 +3719,10 @@ static __forceinline bool chud_draw_get_medal_sequence_index(long user_index, lo
 // @address 0x18d498 ?draw@c_chud_messaging_manager@@QAAXJ@Z
 void c_chud_messaging_manager::draw(long user_index)
 {
+#if !defined(_XBOX) || defined(__clang__)
+    if (port_config_visual_deterministic())
+        return;
+#endif
     chud_table_row *definition = chud_draw_get_medal_skin(user_index);
 
     s_widget_geometry message_geometry;

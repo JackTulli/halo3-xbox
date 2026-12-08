@@ -24,6 +24,9 @@
 #include "saved_games/saved_film.h"
 #include "memory/crc.h"
 #include "simulation/simulation_view.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "../../port/sdk/runtime/port_config.h"
+#endif
 #include "networking/transport/transport_security.h"
 #include "networking/messages/network_message_type_collection.h"
 #include "networking/messages/network_message_handler_types.h"
@@ -607,11 +610,28 @@ void c_simulation_view::dispatch_synchronous_actions(unsigned long action_mask, 
 {
     if (simulation_view_active(this))
     {
+        const long update_number = simulation_view_get_next_update_number(m_world) - 1;
+#if !defined(_XBOX) || defined(__clang__)
+        static const c_simulation_view *s_last_view = 0;
+        static long s_last_update_number = -1;
+        static unsigned long s_last_dispatch_ms = 0;
+        const unsigned long now_ms = network_time_get();
+        const long elapsed_ms = (long)(now_ms - s_last_dispatch_ms);
+        const long min_dispatch_ms = port_config_fast_sim() ? 3 : 33;
+        if (s_last_view == this && m_action_number > 0 && update_number == s_last_update_number &&
+            elapsed_ms >= 0 && elapsed_ms < min_dispatch_ms)
+        {
+            return;
+        }
+        s_last_view = this;
+        s_last_update_number = update_number;
+        s_last_dispatch_ms = now_ms;
+#endif
         s_network_message_synchronous_actions message;
         memset(&message, 0, sizeof(message));
         message.action_number = m_action_number;
         m_action_number++;
-        message.update_number = simulation_view_get_next_update_number(m_world) - 1;
+        message.update_number = update_number;
         message.action_mask = action_mask;
         for (long player_index = 0; player_index < 4; ++player_index)
         {

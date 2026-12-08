@@ -2138,12 +2138,17 @@ extern "C" void simulation_world_update_active(c_simulation_world *world)
 
         if (simulation_world_is_synchronous(world))
         {
+#if !defined(_XBOX) || defined(__clang__)
+            const long k_handoff_lag_threshold = 16;
+#else
+            const long k_handoff_lag_threshold = 8;
+#endif
             long update_number = simulation_world_get_max_unacknowledged_updates(world);
             switch (layout->m_handoff_state)
             {
             case 0:
                 maximum_updates = 32;
-                if (update_number > 8)
+                if (update_number > k_handoff_lag_threshold)
                 {
                     layout->m_handoff_state = 1;
                     layout->m_handoff_time = network_time_get();
@@ -2151,7 +2156,7 @@ extern "C" void simulation_world_update_active(c_simulation_world *world)
                 break;
             case 1:
                 maximum_updates = 32;
-                if (update_number > 8)
+                if (update_number > k_handoff_lag_threshold)
                 {
                     if (network_time_since(layout->m_handoff_time) > 1000)
                     {
@@ -2172,12 +2177,12 @@ extern "C" void simulation_world_update_active(c_simulation_world *world)
                 {
                     layout->m_handoff_state = 3;
                     layout->m_handoff_time = -1;
-                    maximum_updates = 8;
+                    maximum_updates = k_handoff_lag_threshold;
                 }
                 break;
             case 3:
-                maximum_updates = 8;
-                if (update_number < 8)
+                maximum_updates = k_handoff_lag_threshold;
+                if (update_number < k_handoff_lag_threshold)
                 {
                     if (layout->m_handoff_time == -1)
                     {

@@ -18,6 +18,9 @@
 #include "multithreading/thread_tls.h"
 #include <stdlib.h>
 #include <time.h>
+#if !defined(_XBOX) || defined(__clang__)
+#include "../../port/sdk/runtime/port_config.h"
+#endif
 
 #if !defined(_XBOX) || defined(__clang__)
 const real_vector3d k_random_direction_table[1026] =
@@ -1096,6 +1099,10 @@ inline unsigned long generate_random_seed(void)
 unsigned long generate_random_seed(void)
 #endif
 {
+#if !defined(_XBOX) || defined(__clang__)
+    if (port_config_visual_deterministic())
+        return 0x1337c0deUL;
+#endif
     unsigned long ticks = GetTickCount();
     unsigned long now = (unsigned long)_time64(0);
     return rand() ^ now ^ ticks;

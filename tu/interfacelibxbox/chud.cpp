@@ -2332,7 +2332,13 @@ void c_chud_persistent_user_data::update(long user_index, float dt)
                 {
                     long duration = widget_definition->compute_state_duration_msec(widget->state, true);
                     if (duration > 0)
+                    {
+#if !defined(_XBOX) || defined(__clang__)
+                        widget->state_time = port_config_visual_deterministic() ? 0 : (short)(widget->state_time % (2 * duration));
+#else
                         widget->state_time = (short)(widget->state_time % (2 * duration));
+#endif
+                    }
                 }
             }
 

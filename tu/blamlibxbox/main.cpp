@@ -28,6 +28,9 @@
 #include <xtl.h>
 #include "memory/physical_memory_map_types.h"
 #include "effects/player_effect_tls.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "../../port/sdk/runtime/port_config.h"
+#endif
 #include "cseries/crt_xdk.h"
 #include "text/unicode_inline.h"
 #include <time.h>
@@ -2849,10 +2852,15 @@ void main_loop_body()
             if (chud_globals)
             {
                 game_engine_update_waypoint_timers(g_chud_scripting_globals);
+#if !defined(_XBOX) || defined(__clang__)
+                const float chud_dt = port_config_visual_deterministic() ? game_seconds_elapsed : world_seconds_elapsed;
+#else
+                const float chud_dt = world_seconds_elapsed;
+#endif
                 long user = main_loop_first_active_user();
                 while (user != -1)
                 {
-                    c_chud_manager::x_persistent_user_data[user].update(user, world_seconds_elapsed);
+                    c_chud_manager::x_persistent_user_data[user].update(user, chud_dt);
                     user = players_next_active_user(user);
                 }
             }

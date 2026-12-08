@@ -20,6 +20,9 @@
 #include "networking/session/network_managed_session.h"
 #include "networking/logic/network_join.h"
 #include "networking/transport/transport_address.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "../../port/sdk/runtime/port_config.h"
+#endif
 #include "networking/online/voice_xenon.h"
 #include "networking/online/voice_lifecycle.h"
 #include "cseries/pointer_utilities.h"
@@ -2005,7 +2008,20 @@ bool c_network_observer::channel_should_send_packet(c_network_channel *channel, 
             if (observer->voice_active)
                 packet_rate = observer->stream_packet_rate;
             else if (channel->simulation_attached())
+            {
+#if !defined(_XBOX) || defined(__clang__)
+                const float sim_rate = g_network_configuration.observer.simulation_packet_rate *
+                    (port_config_fast_sim() ? 10.0f : 1.0f);
+                if (game_data_pending)
+                    packet_rate = sim_rate * 2.0f; // 60 Hz (600 Hz in fast_sim): 0ms added delay for 30 Hz ticks
+                else if (voice_available)
+                    packet_rate = sim_rate;        // 30 Hz
+                else
+                    packet_rate = sim_rate * 0.5f; // 15 Hz (67ms): no empty pkts between 33ms ticks
+#else
                 packet_rate = -1.0f;
+#endif
+            }
             else
                 packet_rate = g_network_configuration.observer.simulation_packet_rate;
         }
@@ -2083,7 +2099,11 @@ bool c_network_observer::channel_should_send_packet(c_network_channel *channel, 
 
     if (send && safe_packet_interval >= 0)
     {
+#if !defined(_XBOX) || defined(__clang__)
+        if (safe_packet_interval > 0 && observer->voice_active)
+#else
         if (safe_packet_interval > 0)
+#endif
         {
             unsigned long next_time = observer->stream_last_packet_time + (unsigned long)safe_packet_interval;
             if ((unsigned long)(current_time - next_time) >= (unsigned long)safe_packet_interval)
