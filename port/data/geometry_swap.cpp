@@ -177,14 +177,46 @@ extern "C" uint32_t port_geometry_swap_vertices(uint32_t declaration, uint32_t s
     const uint32_t declaration_stride = port_geometry_vertex_declaration_stride(declaration);
     if (declaration_stride == 0)
         return k_port_geometry_unknown_declaration;
-    if (stride < declaration_stride)
-        return k_port_geometry_stride_mismatch;
     if ((uint64_t)vertex_count * stride > data_size)
         return k_port_geometry_size_mismatch;
 
     uint32_t types[8], offsets[8], count = 0;
     while (port_geometry_vertex_declaration_element(declaration, count, &types[count], &offsets[count]))
         count++;
+    if (stride < declaration_stride) {
+        // A vertex buffer the original Xbox's map converter stripped (port/xbox/tools/h3x_geometry.py): the
+        // declaration's elements in their order, each as the Xbox 360 stores it, without what the console's renderer
+        // never reads. Two forms:
+        //   - without the packed vectors (format 14: the normal, tangent and binormal of world, rigid and skinned
+        //     vertices): world 32 -> 20 bytes, rigid 24 -> 12, skinned 32 -> 20 (position, texture coordinates, node
+        //     numbers, weights);
+        //   - cut short after its first elements (per-vertex lighting, five words: the first one or two kept).
+        // Anything else of a smaller stride is refused as before.
+        uint32_t kept_types[8], kept_offsets[8], kept = 0, offset = 0;
+        for (uint32_t e = 0; e < count; e++) {
+            if (types[e] == k_rasterizer_vertex_format_decltypes[14])
+                continue;
+            kept_types[kept] = types[e];
+            kept_offsets[kept] = offset;
+            offset += port_geometry_decltype_size(types[e], NULL);
+            kept++;
+        }
+        if (kept != count && offset == stride) {
+            count = kept;
+            for (uint32_t e = 0; e < count; e++) {
+                types[e] = kept_types[e];
+                offsets[e] = kept_offsets[e];
+            }
+        } else {
+            uint32_t fitting = 0;
+            while (fitting < count && offsets[fitting] + port_geometry_decltype_size(types[fitting], NULL) <= stride)
+                fitting++;
+            if (fitting == 0 || fitting == count ||
+                offsets[fitting - 1] + port_geometry_decltype_size(types[fitting - 1], NULL) != stride)
+                return k_port_geometry_stride_mismatch;
+            count = fitting;
+        }
+    }
 
     uint8_t *vertex = (uint8_t *)data;
     for (uint32_t v = 0; v < vertex_count; v++, vertex += stride)

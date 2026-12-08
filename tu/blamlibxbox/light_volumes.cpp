@@ -448,7 +448,7 @@ static __forceinline __vector4 visibility_test_replicate(float value)
 }
 
 // @address 0x156d30 visibility_volume_test_sphere_planes
-#ifdef HALO3_64BIT
+#if defined(HALO3_64BIT) || defined(HALO3_VMX_INLINE)
 __attribute__((used))
 #endif
 extern "C" inline long visibility_volume_test_sphere_planes(const __vector4 *planes, const real_point3d *center, float radius)

@@ -1,0 +1,11 @@
+# The options the shipping riverworld.map was converted with (H3X_RESOURCES.md, "Valhalla as delivered"), less the
+# ones that leave the Elite and the sky out: those are drop_elite.args and drop_sky.args. (With --npot=rows after
+# them they give that map's bytes again: textures made powers of two are the converter's default since 2026-12-01.)
+--sound=none
+--ui-side=128
+--ui-halve=1
+--policy=bump=none
+--side=ui\halox\common\common_bitmaps\emblems=32
+--side=ui\halox\start_menu\panes\common\start_menu_emblems_ui=32
+--drop-flocks
+--drop-unplaced-fp

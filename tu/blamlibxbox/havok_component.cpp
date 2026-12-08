@@ -965,7 +965,7 @@ void c_havok_component::get_rigid_body_linear_velocity_at_point(long index, unio
 
 
 
-#ifdef HALO3_64BIT
+#if defined(HALO3_64BIT) || defined(HALO3_VMX_INLINE)
 __attribute__((used))
 #endif
 inline void phys_aabb_util::compute_bounds(const phys_transform &local_to_world, const phys_vec4 &box_half_extents, const phys_vec4 &center,

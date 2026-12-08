@@ -1,0 +1,1695 @@
+#include "geometry/geometry_definitions.h"
+#include "rasterizer/rasterizer_state_globals.h"
+// graphicslibxbox/render_mesh.obj: from the records 0x171020 0x174580 0x175810 0x175898 0x230668 0x459f78
+// @compiler xdk6130
+// @flags /TP /O2 /Oc
+#include "tag_files/tag_groups.h"
+#include "effects/effect_array_globals.h"
+#include "rasterizer/rasterizer_primitives.h"
+#include "math/matrix_math_types.h"
+#include "memory/data_types.h"
+#include <xtl.h>
+#include "rasterizer/rasterizer.h"
+#include <string.h>
+#include "render/render_mesh.h"
+#include "render/render_lightmap_shadows_globals.h"
+#include "rasterizer/xenon/rasterizer_xenon_submit.h"
+#include "render_methods/render_method_submit.h"
+#include "render_methods/render_method_submit_globals.h"
+#include "render_methods/render_method_data.h"
+#include "effects/decals.h"
+#include "rasterizer/xenon/rasterizer_xenon_main_globals.h"
+// @address 0x8368d0 g_player_render_tuning
+// @address 0x8c46eb ?m_valid@c_render_method_data@@2_NA
+// @address 0x16fd28 rasterizer_set_alpha_test_enabled
+// @address 0x16f0a8 rasterizer_set_packed_blend_state
+#include "cache/cache_files.h"
+#include "cache/cache_file_tag_resource_runtime_interface.h"
+#include "cache/geometry_storage.h"
+#include "cache/tag_resource_cache_thread_lock.h"
+#include "geometry/geometry_block_types.h"
+#include "memory/datum_index.h"
+#include "multithreading/thread_tls.h"
+#include "scenario/scenario.h"
+#include "rasterizer/rasterizer_geometry_types.h"
+#include "rasterizer/rasterizer_vertex_buffer.h"
+#include "models/model_skinning_matrix_types.h"
+#include "render/render.h"
+#include "render/render_objects.h"
+#include "rasterizer/rasterizer_vertex_types.h"
+#include "render_methods/render_method.h"
+#include "math/real_math_types.h"
+#include "render_methods/render_method_definitions.h"
+#include "tag_files/tag_types.h"
+#include "render/shader_extern_info_types.h"
+
+// @address 0x81dc00 g_last_skinning_matrix_address
+const s_model_skinning_matrix *g_last_skinning_matrix_address;
+
+
+// @address 0x81dacc g_last_skinning_matrix_count
+
+
+#include "geometry/render_geometry_mesh_types.h"
+#include "geometry/render_geometry_parts.h"
+
+
+#include "geometry/render_geometry_types.h"
+#include "geometry/geometry_material_types.h"
+
+#include "cutscene/cinematic_globals_types.h"
+#include "scenario/scenario_structure_bsp_reference.h"  // (night render) the sky of a BSP
+#include "sky_atm/atmosphere_external.h"
+#include "sky_atm/real_linear_rgb_color_types.h"
+#include "game/players_globals.h"
+
+
+#include "effects/decal_definition_types.h"
+
+#include "effects/decal_system_types.h"
+#include "memory/data.h"
+
+#include "effects/decal_types.h"
+
+// port/xbox/render (the original Xbox's renderer; port/xbox/render/xr_game.h). This file is the playable build's unit
+// (port/probe/tu/graphicslibxbox/render_mesh.cpp) with render_mesh_part handing each part to that renderer instead of
+// to the Xbox 360's shaders, and with the two node submissions remembered for it. Each change is under
+// PORT_XBOX_RENDER. c_decal::render and render_dynamic_mesh below are as they were: decals and the dynamic meshes
+// still go to the shadow device, which draws nothing.
+#define PORT_XBOX_RENDER 1
+#ifdef PORT_XBOX_RENDER
+#include "bitmaps/bitmap_group_definitions.h"
+#include "bitmaps/bitmap_data.h"
+#include "bitmaps/bitmap_group.h"
+#include "rasterizer/rasterizer_textures_cache.h"
+#include "rasterizer/rasterizer_implicit_geometry_types.h"
+#include "rasterizer/rasterizer_index_buffer.h"
+#include "rasterizer/rasterizer_render_globals_types.h"
+#include "render/views/player_view_types.h"
+#include "render/render_texture_camera_view_globals.h"
+#include "scenario/scenario_tag.h"
+#include "scenario/scenario_lightmap_types.h"
+#include "scenario/scenario_lightmap_definitions.h"
+extern unsigned long g_active_structure_bsp_mask;
+
+// (port/xbox/render/xr_game.h's, which this unit has no include path to: the two must match field for field)
+struct xr_game_mesh
+{
+    const void *vertices;
+    long vertex_stride;
+    long vertex_count;
+    long vertex_type;
+    const unsigned short *indices;
+    long index_count;
+    long primitive_type;
+    const float *view_projection;
+    const float *compression;
+    const float *nodes;
+    long node_count;
+    unsigned long nodes_serial;
+    const void *texture_header;
+    float texture_transform[4];
+    long address_mode;
+    long filter_mode;
+    long blend_mode;
+    long alpha_test;
+    long cull_mode;
+    long depth_test, depth_write;
+    long material;
+    long texture_state;
+    float color[3];
+    long color_set;
+    long light_kind;
+    const void *light_texture_header;
+    const void *light_vertices;
+    long light_stride;
+    float light_scale;
+    float light_color[3];
+    const void *tint_texture_header;
+    float tint_gain;   // (mpvis: h3_tintgain.py, the struct's copy)
+    const void *change_texture_header;
+    long change_count;
+    float change_colors[4][3];
+    float change_transform[4];
+    long illum_kind;
+    float illum_off_color[3];
+    float illum_meter_value;
+    const void *blend_texture_header;
+    float blend_transform[4];
+    long blend_address_mode;
+    long terrain_layer_mask;
+    long terrain_grain_layer;
+    const void *layer_texture_header[4][2];
+    float layer_transform[4][2][4];
+    long layer_address_mode[4][2];
+    long layer_filter_mode[4][2];
+    long object_light_set;
+    float object_light[3];
+    long object_shade;          // (h3_fpshade) object_sh holds the light's spherical harmonics
+    float object_sh[3][9];
+    float object_light_boost;   // what the game's minimum (light_scale) multiplied the light by (1: none)
+    long first_person;          // drawn in the first-person pass (c_player_view::render_first_person)
+};
+extern "C" unsigned char g_render_first_person_active;   // render_player_view.cpp
+extern "C" void xr_game_set_window(long x0, long y0, long x1, long y1, long screen_width, long screen_height);
+extern "C" void xr_game_draw_mesh(const struct xr_game_mesh *mesh);
+extern "C" int xr_game_sky_layers(void);
+extern "C" void xr_game_mesh_sky_layer(float opacity);
+// the level's sky model's materials, which render_objects.cpp's hook notes when it submits the sky object
+extern "C" { const void *port_xbox_sky_materials = 0; }
+// (render_method_submit.cpp's: a material's constants with their animated values, as a pass of it would set them)
+struct port_xbox_destination_info { short constant_index; short register_index; };
+extern "C" void update_constants(long context, real_vector4d *constants, port_xbox_destination_info *destinations,
+    short *destination_count, const s_tag_block_index &range, const s_tag_block &routes, const s_tag_block &parameters);
+// (render_structure.cpp's: what lights the instance whose part is being drawn)
+extern "C" {
+struct port_xbox_instance_light_data
+{
+    long kind;
+    const void *vertices;
+    long stride;
+    long count;
+    float color[3];
+    float scale0, scale1;
+};
+extern port_xbox_instance_light_data port_xbox_instance_light;
+extern long port_xbox_drawing_bsp;     // (render_structure.cpp: the BSP of the level part being drawn; h3_campaign.py)
+}
+
+// The nodes the game last submitted for the meshes that follow (the Xbox 360's vertex shader constants from 16): one
+// for a rigid mesh, a model's for a skinned one. The Xbox 360 device had them in its constants or its command buffer;
+// here they are kept where the game has them (the caller's array lives until its meshes are drawn; a rigid matrix is
+// copied, its caller's being a local), with a number that changes at every submission.
+static s_model_skinning_matrix port_xbox_rigid_node;
+static const float *port_xbox_nodes;
+static long port_xbox_node_count;
+static unsigned long port_xbox_nodes_serial;
+#endif
+
+void real_matrix4x3_to_s_model_skinning_matrix(s_model_skinning_matrix *skinning, const real_matrix4x3 *matrix)
+{
+    skinning->rows[0][0] = matrix->scale * matrix->rotation.forward.i;
+    skinning->rows[0][1] = matrix->scale * matrix->rotation.left.i;
+    skinning->rows[0][2] = matrix->scale * matrix->rotation.up.i;
+    skinning->rows[0][3] = matrix->position.x;
+    skinning->rows[1][0] = matrix->scale * matrix->rotation.forward.j;
+    skinning->rows[1][1] = matrix->scale * matrix->rotation.left.j;
+    skinning->rows[1][2] = matrix->scale * matrix->rotation.up.j;
+    skinning->rows[1][3] = matrix->position.y;
+    skinning->rows[2][0] = matrix->scale * matrix->rotation.forward.k;
+    skinning->rows[2][1] = matrix->scale * matrix->rotation.left.k;
+    skinning->rows[2][2] = matrix->scale * matrix->rotation.up.k;
+    skinning->rows[2][3] = matrix->position.z;
+}
+
+// @address 0x175810 ?render_mesh_submit_rigid_matrix@@YAXPBUreal_matrix4x3@@@Z
+void render_mesh_submit_rigid_matrix(struct real_matrix4x3 const * matrix)
+{
+    s_model_skinning_matrix constants;
+    real_matrix4x3_to_s_model_skinning_matrix(&constants, matrix);
+#ifdef PORT_XBOX_RENDER
+    port_xbox_rigid_node = constants;
+    port_xbox_nodes = &port_xbox_rigid_node.rows[0][0];
+    port_xbox_node_count = 1;
+    port_xbox_nodes_serial++;
+    // (the nodes a skinned mesh was last given are not the renderer's any more: nothing may take them for sent)
+    g_last_skinning_matrix_address = 0;
+    g_last_skinning_matrix_count = 0;
+#endif
+    if (c_render_globals::get_skinning_constants_owned()) {
+        D3DVECTOR4 *destination;
+        c_rasterizer::get_device()->GpuBeginVertexShaderConstantF4(16, &destination, 4);
+        memcpy(destination, &constants, sizeof(constants));
+    } else {
+        c_rasterizer::get_device()->SetVertexShaderConstantF(16, constants.rows[0], 3);
+    }
+}
+
+
+
+void render_mesh_submit_skinning(const s_model_skinning_matrix *matrices, long matrix_count)
+{
+#ifdef PORT_XBOX_RENDER
+    port_xbox_nodes = &matrices->rows[0][0];
+    port_xbox_node_count = matrix_count;
+    port_xbox_nodes_serial++;
+#endif
+    if (c_render_globals::get_skinning_constants_owned()) {
+        D3DVECTOR4 *constants;
+        c_rasterizer::get_device()->GpuBeginVertexShaderConstantF4(16, &constants, ((matrix_count + 1) * 3) & ~3);
+        memcpy(constants, matrices, matrix_count * 3 * sizeof(real_vector4d));
+    } else {
+        ::c_rasterizer::set_vertex_shader_constant(16, matrix_count * 3, (real_vector4d const *)(const float *)matrices);
+    }
+    g_last_skinning_matrix_address = matrices;
+    g_last_skinning_matrix_count = matrix_count;
+}
+
+// @address 0x4aee0 k_mesh_part_type_entry_points
+// @rdata 0x8204aee0..0x8204aef0
+const long k_mesh_part_type_entry_points[] = {
+    _entry_point_static_sh, _entry_point_static_prt_ambient, _entry_point_static_prt_linear, _entry_point_static_prt_quadratic};
+// @rdata-end
+
+namespace {
+__forceinline bool render_mesh_game_paused()
+{
+    bool paused = false;
+    if (cinematic_globals)
+        paused = cinematic_globals->in_progress;
+    return paused;
+}
+}
+
+
+#ifdef PORT_XBOX_RENDER
+// Whether this renderer draws a part of a material when the game submits it at an entry point (a pass's shader).
+//
+// The Xbox 360 drew an opaque surface twice: its albedo into one buffer (entry point albedo), then its lighting into
+// the frame (one of the static lighting entry points), reading the albedo back. Blended surfaces, and the kinds of
+// material that have no albedo shader at all, were drawn once, later, with one shader that did both. This renderer
+// has one buffer and no lighting yet, so each surface is drawn once, with its diffuse map:
+//   - never at the entry points of passes it does not have (dynamic lights, shadows, active camouflage, the lightmap
+//     debug mode, the water's tessellation), nor at one the material's template has no shader for (the game's own test,
+//     render_method_submit_set_shader_state);
+//   - an opaque material that has an albedo shader: at the albedo entry point only;
+//   - any other: at whichever other entry point the game submits it.
+static bool port_xbox_mesh_draws_at(const rasterizer_implicit_geometry_template *shader_template, long alpha_blend_mode, int mode)
+{
+    switch (mode)
+    {
+    case _entry_point_dynamic_light:
+    case _entry_point_shadow_generate:
+    case _entry_point_shadow_apply:
+    case _entry_point_active_camo:
+    case _entry_point_lightmap_debug_mode:
+    case _entry_point_water_tessellation:
+    case _entry_point_dynamic_light_cinematic:
+        return false;
+    }
+    if (mode < 0 || mode >= k_number_of_entry_points || !(shader_template->entry_point_mask & (1 << mode)))
+        return false;
+    if (alpha_blend_mode == c_rasterizer::_alpha_blend_opaque && (shader_template->entry_point_mask & (1 << _entry_point_albedo)))
+        return mode == _entry_point_albedo;
+    return mode != _entry_point_albedo;
+}
+
+// A material texture's bitmap as the pass at this entry point binds it (render_method_submit_update_animated_state):
+// its frame animated by the object's functions where the pass animates it (a weapon's ammunition counter picks its
+// digits so), else the material's own; and the texture's transform. NULL: no bitmap.
+static const void *port_xbox_material_texture(const s_render_method_postprocess_definition *postprocess, long tag_index,
+    int mode, long texture_index, real_vector4d *transform, const s_render_method_texture **out)
+{
+    if (texture_index < 0 || texture_index >= postprocess->textures.count)
+        return 0;
+    const s_render_method_texture *texture = &((const s_render_method_texture *)postprocess->textures.address)[texture_index];
+    if (texture->bitmap.index == NONE)
+        return 0;
+    const bitmap_group *group = (const bitmap_group *)tag_get('bitm', texture->bitmap.index);
+    long frame = texture->index;
+    if (mode >= 0 && mode < postprocess->entry_points.count)
+    {
+        const s_rm_postprocess_pass *pass = &postprocess->passes[((const unsigned short *)postprocess->entry_points.address)[mode] & 0x3ff];
+        for (long index = 0; index < (long)(pass->textures.value >> 10); index++)
+        {
+            const s_rm_constant_route *route = &((const s_rm_constant_route *)postprocess->routing_info.address)[(pass->textures.value & 0x3ff) + index];
+            if (route->constant_index != texture_index)
+                continue;
+            const s_render_method_animated_parameter *animated = &postprocess->animations[route->parameter_index];
+            float value = evaluate_function(tag_index, animated);
+            frame = (long)((float)floor((float)fmod((double)animated->function.map_to_output_range_legacy(value),
+                (double)(float)group->bitmaps.count)) + 0.5f);
+        }
+    }
+    if (frame < 0)
+        frame = 0;
+    if (frame > group->bitmaps.count - 1)
+        frame = group->bitmaps.count - 1;
+    if (transform)
+    {
+        transform->i = transform->j = 1.0f;
+        transform->k = transform->l = 0.0f;
+        if (texture->transform != 255 && texture->transform < postprocess->real_constants.count())
+            *transform = ((const real_vector4d *)((const s_tag_block &)postprocess->real_constants).address)[texture->transform];
+    }
+    if (out)
+        *out = texture;
+    c_rasterizer_texture_ref texture_ref;
+    texture_ref.clear();
+    const bitmap_data *entry;
+    if (frame < 0 || !::bitmap_group_get_xenon_hardware_format(texture->bitmap.index, frame, &texture_ref, &entry, (__int64 *)0) ||
+        !texture_ref.valid())
+        return 0;
+    return texture_ref.get_d3d_texture();
+}
+
+// (night render) An additive material's glow, for one with a diffuse map (above: its albedo is black or a grey stand-in,
+// its light all self-illumination: the energy sword's blade and its glow, the bubble shield's dome): "simple" (1) is
+// the self-illumination map (the last texture, before a halogram's overlay maps) times its colour and intensity (the
+// two constants after the map's transform); "plasma" (3) the first noise map times the plasma colours weighed by their
+// thinness, times the intensity (the constants after the second noise map's transform; h3_selfillum below). The
+// plasma maps are found by their layout: two noise maps on consecutive transforms, then the alpha mask five constants
+// on (colours, intensity). A halogram's "edge fade" (option 6: 1 simple, its edge tint, centre tint and power the last
+// three constants) blends the two tints by how squarely a surface faces the eye; one draw has one colour, so the
+// blend is taken at a sphere's mean (2/3 to the power): the bubble shield's dome. The constants are the pass's,
+// animated by the object's functions; a glow worked out as black is drawn black (added, so not seen): a sword or tail
+// light switched off. HALO3_XBOX_GLOWS=0: not drawn so; HALO3_XBOX_GLOW_LOG=1: each material's glow logged once.
+extern "C" char *port_xbox_getenv(const char *name);
+extern "C" void xr_log(const char *format, ...);
+static void port_xbox_additive_glow(xr_game_mesh *draw, const s_render_method_postprocess_definition *postprocess,
+    long tag_index, int mode, long illumination, long overlay, long edge_fade)
+{
+    static int enabled = -1;
+    static int logging = 0;
+    static long logged[48];
+    static long logged_count = 0;
+    if (enabled < 0)
+    {
+        const char *text = port_xbox_getenv("HALO3_XBOX_GLOWS");
+        enabled = text && text[0] == '0' ? 0 : 1;
+        text = port_xbox_getenv("HALO3_XBOX_GLOW_LOG");
+        logging = text && text[0] == '1' ? 1 : 0;
+    }
+    if (!enabled || postprocess->alpha_blend_mode != 1 || (illumination != 1 && illumination != 3))
+        return;
+    const long texture_count = postprocess->textures.count;
+    const s_render_method_texture *textures = (const s_render_method_texture *)postprocess->textures.address;
+    long first_index = -1;
+    if (illumination == 1)
+        first_index = texture_count - 1 - (overlay == 1 || overlay == 3 ? 1 : overlay == 2 || overlay == 4 ? 2 : 0);
+    else
+    {
+        for (long index = texture_count - 3; index >= 1; index--)
+        {
+            const long transform = textures[index].transform;
+            if (transform != 255 && textures[index + 1].transform == transform + 1 &&
+                textures[index + 2].transform == transform + 6)
+            {
+                first_index = index;
+                break;
+            }
+        }
+    }
+    // (the diffuse map is the first texture)
+    if (first_index < 1)
+        return;
+    const s_render_method_texture *first = &textures[first_index];
+    const s_render_method_texture *second = illumination == 3 ? &textures[first_index + 1] : first;
+    if (first->transform == 255 || second->transform == 255)
+        return;
+    real_vector4d constants[64];
+    port_xbox_destination_info destinations[64];
+    short destination_count = 0;
+    long count = postprocess->real_constants.count();
+    if (count > 64)
+        count = 64;
+    memcpy(constants, ((const s_tag_block &)postprocess->real_constants).address, count * sizeof(real_vector4d));
+    if (mode >= 0 && mode < postprocess->entry_points.count)
+    {
+        const s_rm_postprocess_pass *pass = &postprocess->passes[((const unsigned short *)postprocess->entry_points.address)[mode] & 0x3ff];
+        update_constants(tag_index, constants, destinations, &destination_count, pass->pixel_constants,
+            postprocess->routing_info, postprocess->animations);
+    }
+    const long next = (long)second->transform + 1;
+    float color[3];
+    if (illumination == 1)
+    {
+        if (next + 1 >= count)
+            return;
+        for (long channel = 0; channel < 3; channel++)
+            color[channel] = constants[next].n[channel] * constants[next + 1].i;
+    }
+    else
+    {
+        if (next + 7 >= count)
+            return;
+        float weights[3];
+        for (long k = 0; k < 3; k++)
+        {
+            const float thinness = constants[next + 5 + k].i;
+            weights[k] = 2.0f / ((thinness > 0.0f ? thinness : 0.0f) + 2.0f);
+        }
+        for (long channel = 0; channel < 3; channel++)
+            color[channel] = (constants[next].n[channel] * weights[0] + constants[next + 1].n[channel] * weights[1] +
+                constants[next + 2].n[channel] * weights[2]) * constants[next + 3].i;
+    }
+    long fade_thousandths = 1000;
+    if (edge_fade == 1 && postprocess->real_constants.count() == count && count >= 3)
+    {
+        const float power = constants[count - 1].i;
+        const float mean = powf(2.0f / 3.0f, power > -4.0f ? (power < 8.0f ? power : 8.0f) : -4.0f);
+        float fade_sum = 0.0f;
+        for (long channel = 0; channel < 3; channel++)
+        {
+            float fade = constants[count - 3].n[channel] + (constants[count - 2].n[channel] - constants[count - 3].n[channel]) * mean;
+            fade = fade > 0.0f ? (fade < 1.0f ? fade : 1.0f) : 0.0f;
+            color[channel] *= fade;
+            fade_sum += fade;
+        }
+        fade_thousandths = (long)(fade_sum * 333.3f);
+        // A simple halogram's colour at least 'floor' of its colour constant (HALO3_XBOX_SHIELD_GLOW, thousandths,
+        // default 500; 0 = the material's own value): the bubble shield's dome (bubbleshield_physical), whose own glow
+        // is a rim whose intensity comes from an object function (0 in the rig runs); the Xbox 360 showed the dome
+        // mostly by its screen effect's distortion and effects, which this renderer does not draw.
+        static float floor_fraction = -1.0f;
+        if (floor_fraction < 0.0f)
+        {
+            const char *text = port_xbox_getenv("HALO3_XBOX_SHIELD_GLOW");
+            long thousandths = 500;
+            if (text && text[0] >= '0' && text[0] <= '9')
+                for (thousandths = 0; *text >= '0' && *text <= '9' && thousandths < 100000; text++)
+                    thousandths = thousandths * 10 + (*text - '0');
+            floor_fraction = (float)thousandths / 1000.0f;
+        }
+        if (illumination == 1 && floor_fraction > 0.0f)
+            for (long channel = 0; channel < 3; channel++)
+            {
+                const float floor = constants[next].n[channel] * floor_fraction;
+                if (color[channel] < floor)
+                    color[channel] = floor;
+            }
+    }
+    float largest = 0.0f;
+    for (long channel = 0; channel < 3; channel++)
+    {
+        if (!(color[channel] > 0.0f))
+            color[channel] = 0.0f;
+        if (color[channel] > largest)
+            largest = color[channel];
+    }
+    if (largest > 2.0f)
+        for (long channel = 0; channel < 3; channel++)
+            color[channel] *= 2.0f / largest;
+    if (logging && logged_count < 48)
+    {
+        long known = 0;
+        for (long index = 0; index < logged_count; index++)
+            known |= logged[index] == tag_index;
+        if (!known)
+        {
+            logged[logged_count++] = tag_index;
+            xr_log("glow: material %08lx illumination %ld from texture %ld of %ld, colour %ld %ld %ld thousandths, edge fade %ld",
+                (unsigned long)tag_index, illumination, first_index, texture_count, (long)(color[0] * 1000.0f),
+                (long)(color[1] * 1000.0f), (long)(color[2] * 1000.0f), fade_thousandths);
+        }
+    }
+    real_vector4d transform;
+    const s_render_method_texture *texture = 0;
+    const void *header = port_xbox_material_texture(postprocess, tag_index, mode, first_index, &transform, &texture);
+    if (!header || !texture)
+        return;
+    // the map's transform as animated (plasma's noise scrolls)
+    if (first->transform < count)
+        transform = constants[first->transform];
+    draw->texture_header = header;
+    draw->texture_state = 0;
+    draw->texture_transform[0] = transform.i;
+    draw->texture_transform[1] = transform.j;
+    draw->texture_transform[2] = transform.k;
+    draw->texture_transform[3] = transform.l;
+    draw->address_mode = texture->address_mode;
+    draw->filter_mode = texture->filter_mode;
+    for (long channel = 0; channel < 3; channel++)
+        draw->color[channel] = color[channel];
+    draw->color_set = 1;
+    draw->illum_kind = 1;
+}
+
+// What the common shaders' ('rmsh') options ask beyond a diffuse map, as far as this renderer draws it. The options
+// (c_render_method::options, a category's chosen option; the template's name lists them) of shaders\shader: category 0
+// albedo (2 a constant colour, 3 two change colours, 4 four), 6 self-illumination (1 simple, 8 simple with an alpha
+// mask). A shader's textures and real constants come in its options' order: the change colour map is texture 2 after
+// the base and detail maps; a constant albedo has no texture, so its self-illumination map is texture 0, and that
+// map's transform is followed by its colour and its intensity.
+//   - Change colours: the object's (render_method_submit_set_extern_info leaves them in c_render_method_data, as the
+//     Xbox 360's shader read them through render_method_submit_get_extern_constant). Without them the armour was its
+//     light grey base map: white Spartans and Elites, in the lobby and in game.
+//   - A surface that only glows (constant albedo, additive, simple self-illumination: the assault rifle's and battle
+//     rifle's ammunition counters, their digits picked by the weapon's functions; the rifle's display and compass):
+//     drawn as its self-illumination map times colour and intensity. Without a diffuse map these blended surfaces were
+//     left out: the guns' screens were blank.
+extern "C" char *port_xbox_getenv(const char *name);    // (mpvis: h3_selfillum.py)
+static void port_xbox_shader_options(xr_game_mesh *draw, const c_render_method *tag,
+    const s_render_method_postprocess_definition *postprocess, long tag_index, int mode, bool diffuse_found)
+{
+    long albedo = tag->get_selected_option(0);
+    long illumination = tag->get_selected_option(6);
+    // (night render) an additive glow with a diffuse map (the energy sword)
+    if (diffuse_found)
+        port_xbox_additive_glow(draw, postprocess, tag_index, mode, illumination, 0, 0);
+    if ((albedo == 3 || albedo == 4) && diffuse_found)
+    {
+        real_vector4d change_transform;
+        const void *header = port_xbox_material_texture(postprocess, tag_index, mode, 2, &change_transform, 0);
+        if (header)
+        {
+            draw->change_texture_header = header;
+            draw->change_transform[0] = change_transform.i;
+            draw->change_transform[1] = change_transform.j;
+            draw->change_transform[2] = change_transform.k;
+            draw->change_transform[3] = change_transform.l;
+            draw->change_count = albedo == 3 ? 2 : 4;
+            for (long index = 0; index < 4; index++)
+            {
+                real_vector4d color;
+                render_method_submit_get_extern_constant(_render_method_extern_object_change_color_primary + index, &color);
+                draw->change_colors[index][0] = color.i;
+                draw->change_colors[index][1] = color.j;
+                draw->change_colors[index][2] = color.k;
+            }
+        }
+    }
+    // a meter (the plasma pistol's display): its map, its "off" and "on" colours and its value follow the transform
+    if (albedo == 2 && (illumination == 1 || illumination == 8 || illumination == 6) && !diffuse_found)
+    {
+        real_vector4d transform;
+        const s_render_method_texture *texture = 0;
+        const void *header = port_xbox_material_texture(postprocess, tag_index, mode, 0, &transform, &texture);
+        if (!header || !texture || texture->transform == 255)
+            return;
+        // the colour and the intensity with their animated values (a weapon's functions may drive them)
+        real_vector4d constants[64];
+        port_xbox_destination_info destinations[64];
+        short destination_count = 0;
+        long count = postprocess->real_constants.count();
+        if (count > 64)
+            count = 64;
+        memcpy(constants, ((const s_tag_block &)postprocess->real_constants).address, count * sizeof(real_vector4d));
+        if (mode >= 0 && mode < postprocess->entry_points.count)
+        {
+            const s_rm_postprocess_pass *pass = &postprocess->passes[((const unsigned short *)postprocess->entry_points.address)[mode] & 0x3ff];
+            update_constants(tag_index, constants, destinations, &destination_count, pass->pixel_constants,
+                postprocess->routing_info, postprocess->animations);
+        }
+        long color_index = texture->transform + 1, intensity_index = texture->transform + 2;
+        if (illumination == 6)
+        {
+            if (texture->transform + 3 >= count)
+                return;
+            for (long channel = 0; channel < 3; channel++)
+                draw->illum_off_color[channel] = constants[texture->transform + 1].n[channel];
+            draw->illum_meter_value = constants[texture->transform + 3].i;
+            color_index = texture->transform + 2;
+        }
+        else if (intensity_index >= count)
+            return;
+        draw->texture_header = header;
+        draw->texture_state = 0;
+        draw->texture_transform[0] = transform.i;
+        draw->texture_transform[1] = transform.j;
+        draw->texture_transform[2] = transform.k;
+        draw->texture_transform[3] = transform.l;
+        draw->address_mode = texture->address_mode;
+        draw->filter_mode = texture->filter_mode;
+        for (long channel = 0; channel < 3; channel++)
+            draw->color[channel] = constants[color_index].n[channel] * (illumination == 6 ? 1.0f : constants[intensity_index].i);
+        draw->color_set = 1;
+        draw->illum_kind = illumination == 8 ? 2 : illumination == 6 ? 3 : 1;
+    }
+    // (mpvis: h3_selfillum.py) the glows of "illum detail" (5) and "plasma" (3) without a diffuse map: the first map
+    // (the self-illumination map; plasma's first noise map) times a colour, added. HALO3_XBOX_SELF_ILLUM=0: not drawn.
+    static int self_illum_enabled = -1;
+    if (self_illum_enabled < 0)
+    {
+        const char *text = port_xbox_getenv("HALO3_XBOX_SELF_ILLUM");
+        self_illum_enabled = text && text[0] == '0' ? 0 : 1;
+    }
+    if (self_illum_enabled && albedo == 2 && (illumination == 5 || illumination == 3) && !diffuse_found &&
+        postprocess->textures.count >= 2)
+    {
+        real_vector4d transform;
+        const s_render_method_texture *texture = 0;
+        const void *header = port_xbox_material_texture(postprocess, tag_index, mode, 0, &transform, &texture);
+        const s_render_method_texture *second = &((const s_render_method_texture *)postprocess->textures.address)[1];
+        if (!header || !texture || texture->transform == 255 || second->transform == 255)
+            return;
+        real_vector4d constants[64];
+        port_xbox_destination_info destinations[64];
+        short destination_count = 0;
+        long count = postprocess->real_constants.count();
+        if (count > 64)
+            count = 64;
+        memcpy(constants, ((const s_tag_block &)postprocess->real_constants).address, count * sizeof(real_vector4d));
+        if (mode >= 0 && mode < postprocess->entry_points.count)
+        {
+            const s_rm_postprocess_pass *pass = &postprocess->passes[((const unsigned short *)postprocess->entry_points.address)[mode] & 0x3ff];
+            update_constants(tag_index, constants, destinations, &destination_count, pass->pixel_constants,
+                postprocess->routing_info, postprocess->animations);
+        }
+        // the constants after the two maps' transforms
+        const long next = (long)second->transform + 1;
+        float color[3];
+        if (illumination == 5)
+        {
+            if (next + 1 >= count)
+                return;
+            for (long channel = 0; channel < 3; channel++)
+                color[channel] = constants[next].n[channel] * constants[next + 1].i;
+        }
+        else
+        {
+            if (next + 7 >= count)
+                return;
+            float weights[3];
+            for (long k = 0; k < 3; k++)
+            {
+                const float thinness = constants[next + 5 + k].i;
+                weights[k] = 2.0f / ((thinness > 0.0f ? thinness : 0.0f) + 2.0f);
+            }
+            for (long channel = 0; channel < 3; channel++)
+                color[channel] = (constants[next].n[channel] * weights[0] + constants[next + 1].n[channel] * weights[1] +
+                    constants[next + 2].n[channel] * weights[2]) * constants[next + 3].i;
+        }
+        float largest = 0.0f;
+        for (long channel = 0; channel < 3; channel++)
+        {
+            if (color[channel] < 0.0f)
+                color[channel] = 0.0f;
+            if (color[channel] > largest)
+                largest = color[channel];
+        }
+        if (largest <= 0.001f)
+            return;
+        if (largest > 2.0f)
+            for (long channel = 0; channel < 3; channel++)
+                color[channel] *= 2.0f / largest;
+        // the map's transform as animated (plasma's noise scrolls)
+        if (texture->transform < count)
+            transform = constants[texture->transform];
+        draw->texture_header = header;
+        draw->texture_state = 0;
+        draw->texture_transform[0] = transform.i;
+        draw->texture_transform[1] = transform.j;
+        draw->texture_transform[2] = transform.k;
+        draw->texture_transform[3] = transform.l;
+        draw->address_mode = texture->address_mode;
+        draw->filter_mode = texture->filter_mode;
+        for (long channel = 0; channel < 3; channel++)
+            draw->color[channel] = color[channel];
+        draw->color_set = 1;
+        draw->illum_kind = 1;
+    }
+}
+
+// One part to the NV2A renderer: what render_mesh_part below did for the Xbox 360 (the material's shaders and their
+// constants and textures through render_method_submit, the vertex streams, DrawIndexedPrimitive), reduced to what that
+// renderer draws: the first vertex stream (position and texture coordinates), the part's indices, the view and
+// projection and the mesh's compression as the game left them in the shadow device's vertex shader constants, the
+// nodes last submitted, and of the material its diffuse map, its blend mode and its alpha test.
+// The level's baked light, as the console's map converter leaves it (h3x_lightmap.py): the lightmap's first image is
+// one 2D texture (the constant term of the Xbox 360's coefficients, encoded as the base maps are), to be multiplied
+// into the surface with the factor the converter put in coefficients_map_scale[1]. A map that was not converted has
+// eight layers there, which the renderer does not take: its surfaces stay unlit.
+static bool port_xbox_level_lightmap(const void **texture_header, float *scale)
+{
+    if (!global_scenario || global_scenario->lightmap.index == NONE)
+        return false;
+    long bsp = 0;
+    while (bsp < 16 && !(g_active_structure_bsp_mask & (1ul << bsp)))
+        bsp++;
+    if (bsp >= 16)
+        return false;
+    // PORT_XBOX (h3_campaign.py): a campaign zone set has several BSPs, each lit by its own lightmap: the one being drawn
+    if (port_xbox_drawing_bsp >= 0 && port_xbox_drawing_bsp < 16 && (g_active_structure_bsp_mask & (1ul << port_xbox_drawing_bsp)))
+        bsp = port_xbox_drawing_bsp;
+    const s_scenario_lightmap_bsp_data *data = scenario_lightmap_find_bsp(global_scenario->lightmap.index, bsp);
+    if (!data || data->coefficients_bitmap.index == NONE)
+        return false;
+    c_rasterizer_texture_ref texture_ref;
+    texture_ref.clear();
+    const bitmap_data *entry;
+    if (!::bitmap_group_get_xenon_hardware_format(data->coefficients_bitmap.index, 0, &texture_ref, &entry, (__int64 *)0) ||
+        !texture_ref.valid())
+        return false;
+    *texture_header = texture_ref.get_d3d_texture();
+    *scale = data->coefficients_map_scale[1].scale;
+    return true;
+}
+
+// (mpvis: h3_objlight.py) The light on an object's parts: the constant term of the light the game worked out for the
+// object (object_lights.cpp samples the level under it through geometry_sampling.cpp; render_objects.cpp's hook names it
+// while the object's parts are drawn), as a lightmap texel there would hold it (h3x_lightmap.py: min(1, c0 / scale[0])
+// ^ (1 / 2.2), times scale[1]), so that the object is as light as the level where it stands. The game's own minimum
+// (render_objects_set_lighting_constants: light_scale over the light's luminance) is kept.
+extern "C" const void *port_xbox_object_lighting;
+// (night render) HALO3_XBOX_OBJECT_LIGHT_LOG=1 (a test setting, off by default): 'object light: ...' lines (below)
+extern "C" void xr_log(const char *format, ...);
+static int port_xbox_object_light_logging = 0;
+
+// (night render) The sun of a BSP's sky, as the game finds it (atmosphere_query_sky_sun_parameters: the sky model's last
+// lightgen light), towards the sun: the BSP's default sky's, else the scenario's first sky that has one (a BSP may name
+// no default sky: the game itself picks a sky per cluster, render_structure.cpp's
+// scenario_zone_set_structure_bsp_cluster_visible_sky_index_get). False without one (no sky, or no lightgen light:
+// the query then leaves white and straight down).
+static bool port_xbox_sky_sun(long bsp, float direction[3])
+{
+    static const void *cached_scenario = 0;
+    static long cached_bsp = -1;
+    static bool found = false;
+    static float sun[3];
+    if (cached_scenario != (const void *)global_scenario || cached_bsp != bsp)
+    {
+        cached_scenario = (const void *)global_scenario;
+        cached_bsp = bsp;
+        found = false;
+        long preferred = NONE, used = NONE;
+        real_linear_rgb_color color;
+        real_vector3d d;
+        color.red = color.green = color.blue = 0.0f;
+        d.i = d.j = d.k = 0.0f;
+        if (bsp >= 0 && bsp < global_scenario->structure_bsps.count)
+            preferred = ((const scenario_structure_bsp_reference *)global_scenario->structure_bsps.address)[bsp].default_sky_index;
+        for (long attempt = -1; attempt < global_scenario->skies.count && !found; attempt++)
+        {
+            const long sky = attempt < 0 ? preferred : attempt;
+            if (sky < 0 || sky >= global_scenario->skies.count || (attempt >= 0 && sky == preferred))
+                continue;
+            atmosphere_query_sky_sun_parameters(sky, &color, &d);
+            const float length = sqrtf(d.i * d.i + d.j * d.j + d.k * d.k);
+            used = sky;
+            if (length > 0.5f && length < 2.0f &&
+                !(color.red == 1.0f && color.green == 1.0f && color.blue == 1.0f && d.k < -0.999f))
+            {
+                // (a sun is above the horizon: a direction that points down is the light's way, turned round)
+                const float sign = d.k < 0.0f ? -1.0f : 1.0f;
+                sun[0] = sign * d.i / length;
+                sun[1] = sign * d.j / length;
+                sun[2] = sign * d.k / length;
+                found = true;
+            }
+        }
+        if (port_xbox_object_light_logging)
+            xr_log("object light: BSP %ld of %ld, its default sky %ld of %ld skies: sky %ld %s, colour %ld %ld %ld, direction "
+                "%ld %ld %ld (thousandths)", bsp, (long)global_scenario->structure_bsps.count, preferred,
+                (long)global_scenario->skies.count, used, found ? "has a sun" : "has none", (long)(1000.0f * color.red),
+                (long)(1000.0f * color.green), (long)(1000.0f * color.blue), (long)(1000.0f * d.i), (long)(1000.0f * d.j),
+                (long)(1000.0f * d.k));
+    }
+    if (found)
+    {
+        direction[0] = sun[0];
+        direction[1] = sun[1];
+        direction[2] = sun[2];
+    }
+    return found;
+}
+
+// (night render) HALO3_XBOX_OBJECT_LIGHT_LOG=1 (a test setting, off by default): a line for every 4000 third-person
+// lights (20 lines at most) saying what the direction below did with them. what: 0 no constant term, 1 a light of its
+// own, 2 a direction made up; t: how sunlit the spot is (c0 / scale[0]); share: the direction's weight
+static void port_xbox_object_light_note(int what, float t, float share, long bsp)
+{
+    static long lines = 0, calls = 0, counts[3] = { 0, 0, 0 };
+    static float t_sum = 0.0f, share_sum = 0.0f, share_max = 0.0f;
+    if (!port_xbox_object_light_logging || lines >= 20)
+        return;
+    calls++;
+    counts[what]++;
+    if (what)
+        t_sum += t;
+    if (what == 2)
+    {
+        share_sum += share;
+        share_max = share > share_max ? share : share_max;
+    }
+    if (calls < 4000)
+        return;
+    float sun[3] = { 0.0f, 0.0f, 0.0f };
+    const bool found = port_xbox_sky_sun(bsp, sun);
+    const long lit = counts[1] + counts[2];
+    xr_log("object light: %ld third-person lights in BSP %ld: %ld given a direction (weight mean %ld, largest %ld "
+        "thousandths), %ld with their own, %ld without light; sunlit mean %ld thousandths; sun %s (%ld %ld %ld thousandths)",
+        calls, bsp, counts[2], counts[2] ? (long)(1000.0f * share_sum / (float)counts[2]) : 0L, (long)(1000.0f * share_max),
+        counts[1], counts[0], lit ? (long)(1000.0f * t_sum / (float)lit) : 0L, found ? "found" : "not found",
+        (long)(1000.0f * sun[0]), (long)(1000.0f * sun[1]), (long)(1000.0f * sun[2]));
+    lines++;
+    calls = counts[0] = counts[1] = counts[2] = 0;
+    t_sum = share_sum = share_max = 0.0f;
+}
+
+// (night render) A direction for a third-person object's light whose linear terms are weak (the converted lightmaps
+// keep only the constant term): the sun's, as much as the spot is sunlit, plus a little from above. In Halo's order the
+// light is E(n) = 0.282095 s0 + 0.325735 (-x s3 - y s1 + z s2) + ..., so s3 = -a v.x, s1 = -a v.y, s2 = a v.z with
+// a = 0.866025 s0 make the shading's ratio (xr_game.c, shade_constants) 1 + v.n. HALO3_XBOX_OBJECT_DIRECTION=0: none.
+static void port_xbox_object_light_direction(long bsp, float scale0, float red[9], float green[9], float blue[9])
+{
+    static int mode = -1;
+    if (mode < 0)
+    {
+        const char *text = port_xbox_getenv("HALO3_XBOX_OBJECT_DIRECTION");
+        mode = text && text[0] == '0' ? 0 : 1;
+        text = port_xbox_getenv("HALO3_XBOX_OBJECT_LIGHT_LOG");
+        port_xbox_object_light_logging = text && text[0] == '1';
+    }
+    if (!mode)
+        return;
+    const float c0 = red[0] * 0.212656f + green[0] * 0.715158f + blue[0] * 0.0721856f;
+    if (!(c0 > 1.0e-6f) || !(c0 < 1.0e9f))
+    {
+        port_xbox_object_light_note(0, 0.0f, 0.0f, bsp);
+        return;
+    }
+    float linear = 0.0f;
+    for (long i = 1; i < 4; i++)
+        linear += (float)fabs(red[i]) * 0.212656f + (float)fabs(green[i]) * 0.715158f + (float)fabs(blue[i]) * 0.0721856f;
+    // (a light of its own nearby already gives it one)
+    if (linear > 0.25f * c0)
+    {
+        port_xbox_object_light_note(1, c0 / scale0, 0.0f, bsp);
+        return;
+    }
+    // how sunlit the spot is: the constant term as the lightmap holds it (h3x_lightmap.py: t = c0 / scale[0])
+    float share = (c0 / scale0 - 0.25f) / 0.45f;
+    share = share < 0.0f ? 0.0f : share > 1.0f ? 1.0f : share;
+    float key[3] = { 0.0f, 0.0f, 1.0f };
+    share *= port_xbox_sky_sun(bsp, key) ? 0.45f : 0.2f;
+    port_xbox_object_light_note(2, c0 / scale0, share, bsp);
+    const float v[3] = { 2.0f * share * key[0], 2.0f * share * key[1], 2.0f * share * key[2] + 0.3f };
+    float *channels[3] = { red, green, blue };
+    for (long channel = 0; channel < 3; channel++)
+    {
+        float *s = channels[channel];
+        const float a = 0.866025f * s[0];
+        s[3] -= a * v[0];
+        s[1] -= a * v[1];
+        s[2] += a * v[2];
+    }
+}
+
+// (h3_fpshade) sh: the light's nine spherical harmonic coefficients a colour, for the renderer to shade the object's
+// surfaces by the way they face (xr_game.c, "shading"); boost: the game's minimum's factor
+static bool port_xbox_object_light(float light[3], float sh[3][9], float *boost, bool first_person)
+{
+    const render_lighting *lighting = (const render_lighting *)port_xbox_object_lighting;
+    if (!lighting || !global_scenario || global_scenario->lightmap.index == NONE)
+        return false;
+    long bsp = 0;
+    while (bsp < 16 && !(g_active_structure_bsp_mask & (1ul << bsp)))
+        bsp++;
+    if (bsp >= 16)
+        return false;
+    if (port_xbox_drawing_bsp >= 0 && port_xbox_drawing_bsp < 16 && (g_active_structure_bsp_mask & (1ul << port_xbox_drawing_bsp)))
+        bsp = port_xbox_drawing_bsp;
+    const s_scenario_lightmap_bsp_data *data = scenario_lightmap_find_bsp(global_scenario->lightmap.index, bsp);
+    if (!data)
+        return false;
+    const float scale0 = data->coefficients_map_scale[0].scale, scale1 = data->coefficients_map_scale[1].scale;
+    if (!(scale0 > 0.0f) || !(scale1 > 0.0f) || scale1 > 8.0f)
+        return false;
+    const s_geometry_sample *sample = &lighting->sample;
+    // (night render) the sample's terms, with a direction made up for a third-person object (above)
+    float red[9], green[9], blue[9];
+    for (long i = 0; i < 9; i++)
+    {
+        red[i] = sample->red[i];
+        green[i] = sample->green[i];
+        blue[i] = sample->blue[i];
+    }
+    if (!first_person)
+        port_xbox_object_light_direction(bsp, scale0, red, green, blue);
+    float sum = 0.0f;
+    for (long i = 0; i < 4; i++)
+        sum += (float)fabs(green[i]) * 0.715158f + (float)fabs(red[i]) * 0.212656f +
+            (float)fabs(blue[i]) * 0.0721856f;
+    if (!(sum > 0.0001f) || !(sum < 1.0e6f))
+        return false;
+    // (h3_fpshade) the game's minimum (sqrt(value / exposure), against the port's exposure: port_xbox_view_exposure
+    // below); HALO3_XBOX_OBJECT_MINIMUM=0 leaves it out. An unbounded one (an exposure of 0) is not kept: it made
+    // every object as bright as the renderer allows
+    static int minimum = -1;
+    if (minimum < 0)
+    {
+        const char *text = port_xbox_getenv("HALO3_XBOX_OBJECT_MINIMUM");
+        minimum = text && text[0] == '0' ? 0 : 1;
+    }
+    float scale = 1.0f;
+    if (minimum && sample->light_scale > 0.0f && sample->light_scale < 1.0e6f && sample->light_scale / sum > scale)
+        scale = sample->light_scale / sum;
+    const float terms[3] = { red[0], green[0], blue[0] };
+    for (long channel = 0; channel < 3; channel++)
+    {
+        float value = terms[channel] * scale / scale0;
+        value = value > 0.0f ? (value < 1.0f ? value : 1.0f) : 0.0f;
+        light[channel] = powf(value, 1.0f / 2.2f) * scale1;
+    }
+    for (long i = 0; i < 9; i++)
+    {
+        sh[0][i] = red[i];
+        sh[1][i] = green[i];
+        sh[2][i] = blue[i];
+    }
+    *boost = scale;
+    return true;
+}
+
+// (h3_fpshade) The exposure the port's views carry (render_objects.cpp, c_player_view::render): the Xbox 360 measured
+// one each frame (the camera's effects and the tone curve, dropped here), and the objects' lighting still divides by it
+// (render_object_compute_light_scale: an object's minimum light, sqrt(value / exposure)). The port shows the level's
+// light as h3x_lightmap.py baked it, c0 / scale[0]: its exposure is 1 / scale[0] of the structure being drawn.
+extern "C" float port_xbox_view_exposure(void)
+{
+    if (!global_scenario || global_scenario->lightmap.index == NONE)
+        return 1.0f;
+    long bsp = 0;
+    while (bsp < 16 && !(g_active_structure_bsp_mask & (1ul << bsp)))
+        bsp++;
+    if (bsp >= 16)
+        return 1.0f;
+    const s_scenario_lightmap_bsp_data *data = scenario_lightmap_find_bsp(global_scenario->lightmap.index, bsp);
+    if (!data)
+        return 1.0f;
+    const float scale0 = data->coefficients_map_scale[0].scale;
+    return scale0 > 0.001f && scale0 < 1000.0f ? 1.0f / scale0 : 1.0f;
+}
+
+// (h3_terrain.py) A terrain material's layers, for the renderer to give each part of the terrain its own material's
+// grain (xr_game.c, "a terrain's layers"). The Xbox 360's terrain shader mixed up to four materials (the template's
+// options 2 to 5, material_0 to material_3; off: option 2, or 0 for the fourth) by the blend map's red, green, blue
+// and alpha, each its base map times its detail map. The material's textures come in the template's order: the blend
+// map; then for each material that is on, a run of four (base map, detail map, bump map, detail bump map), or of
+// three when all four are on (no detail bumps); then an environment map's, if the material has one (option 1). The
+// release build has no string table to read the parameters' names by, so the runs are counted; the count agrees with
+// the names in every terrain material of Valhalla and Guardian. The converter's colour map (the "diffuse map green"
+// query) took over one layer's base map entry: that base map is not given. The diffuse map (A) is one layer's map:
+// that layer's number is given. Worked out at a material's first part in a frame, kept for its other parts.
+extern "C" unsigned long xr_frame_count(void);
+struct port_xbox_terrain_layers
+{
+    long tag_index;
+    unsigned long frame;     // xr_frame_count() + 1 when worked out
+    const void *blend;
+    float blend_transform[4];
+    long blend_address_mode;
+    long mask, grain_layer;
+    const void *headers[4][2];
+    float transforms[4][2][4];
+    long address_modes[4][2], filter_modes[4][2];
+};
+static port_xbox_terrain_layers port_xbox_terrain_cache[8];
+
+// one texture entry: its texture header (0: none), its scale and offset, address and filter modes
+static const void *port_xbox_terrain_texture(const s_render_method_postprocess_definition *postprocess, long entry,
+    float *transform, long *address_mode, long *filter_mode)
+{
+    transform[0] = transform[1] = 1.0f;
+    transform[2] = transform[3] = 0.0f;
+    *address_mode = *filter_mode = 0;
+    if (entry < 0 || entry >= postprocess->textures.count)
+        return 0;
+    const s_render_method_texture *texture = &((const s_render_method_texture *)postprocess->textures.address)[entry];
+    *address_mode = texture->address_mode;
+    *filter_mode = texture->filter_mode;
+    if (texture->transform != 255 && texture->transform < postprocess->real_constants.count())
+    {
+        const real_vector4d *value = &((const real_vector4d *)((const s_tag_block &)postprocess->real_constants).address)[texture->transform];
+        transform[0] = value->i;
+        transform[1] = value->j;
+        transform[2] = value->k;
+        transform[3] = value->l;
+    }
+    if (texture->bitmap.index == NONE)
+        return 0;
+    const bitmap_group *group = (const bitmap_group *)tag_get('bitm', texture->bitmap.index);
+    long frame = texture->index;
+    if (frame > group->bitmaps.count - 1)
+        frame = group->bitmaps.count - 1;
+    if (frame < 0)
+        return 0;
+    c_rasterizer_texture_ref texture_ref;
+    texture_ref.clear();
+    const bitmap_data *data;
+    if (!::bitmap_group_get_xenon_hardware_format(texture->bitmap.index, frame, &texture_ref, &data, (__int64 *)0) ||
+        !texture_ref.valid())
+        return 0;
+    return texture_ref.get_d3d_texture();
+}
+
+static void port_xbox_terrain_layers_find(port_xbox_terrain_layers *layers, const c_render_method *tag,
+    const s_render_method_postprocess_definition *postprocess)
+{
+    layers->grain_layer = -1;
+    // the "morph" blending (category 0, option 0), and every category there (up to material_3, category 5)
+    if (tag->get_selected_option(0) != 0 || tag->get_selected_option(5) < 0 || postprocess->query_constants[0] != 0)
+        return;
+    bool on[4];
+    long count = 0;
+    for (long layer = 0; layer < 4; layer++)
+    {
+        on[layer] = tag->get_selected_option((short)(2 + layer)) != (layer < 3 ? 2 : 0);
+        count += on[layer] ? 1 : 0;
+    }
+    const long textures = postprocess->textures.count;
+    const long per = 1 + 4 * count <= textures ? 4 : 3;
+    const long extra = textures - 1 - per * count;
+    if (!count || extra < 0 || extra > (tag->get_selected_option(1) == 0 ? 0 : 2))
+        return;
+    long filter_mode;
+    layers->blend = port_xbox_terrain_texture(postprocess, 0, layers->blend_transform, &layers->blend_address_mode,
+        &filter_mode);
+    if (!layers->blend)
+        return;
+    long run = 0;
+    for (long layer = 0; layer < 4; layer++)
+    {
+        if (!on[layer])
+            continue;
+        const long base = 1 + run * per;
+        run++;
+        layers->mask |= 1L << layer;
+        if (postprocess->query_constants[1] == base || postprocess->query_constants[1] == base + 1)
+            layers->grain_layer = layer;
+        for (long kind = 0; kind < 2; kind++)
+        {
+            if (kind == 0 && postprocess->query_constants[2] == base)
+                continue;
+            layers->headers[layer][kind] = port_xbox_terrain_texture(postprocess, base + kind, layers->transforms[layer][kind],
+                &layers->address_modes[layer][kind], &layers->filter_modes[layer][kind]);
+        }
+    }
+}
+
+static void port_xbox_terrain_layers_fill(xr_game_mesh *draw, const c_render_method *tag,
+    const s_render_method_postprocess_definition *postprocess, long tag_index)
+{
+    const unsigned long frame = xr_frame_count() + 1;
+    port_xbox_terrain_layers *layers = &port_xbox_terrain_cache[(((unsigned long)tag_index * 2654435761UL) >> 16) & 7];
+    if (layers->tag_index != tag_index || layers->frame != frame)
+    {
+        memset(layers, 0, sizeof(*layers));
+        layers->tag_index = tag_index;
+        layers->frame = frame;
+        port_xbox_terrain_layers_find(layers, tag, postprocess);
+    }
+    if (!layers->blend || layers->grain_layer < 0)
+        return;
+    draw->blend_texture_header = layers->blend;
+    memcpy(draw->blend_transform, layers->blend_transform, sizeof(draw->blend_transform));
+    draw->blend_address_mode = layers->blend_address_mode;
+    draw->terrain_layer_mask = layers->mask;
+    draw->terrain_grain_layer = layers->grain_layer;
+    memcpy(draw->layer_texture_header, layers->headers, sizeof(draw->layer_texture_header));
+    memcpy(draw->layer_transform, layers->transforms, sizeof(draw->layer_transform));
+    memcpy(draw->layer_address_mode, layers->address_modes, sizeof(draw->layer_address_mode));
+    memcpy(draw->layer_filter_mode, layers->filter_modes, sizeof(draw->layer_filter_mode));
+}
+
+static void port_xbox_render_mesh_part(const s_mesh *mesh, const s_part *part, int mode, const unsigned long *selection,
+    const geometry_material *materials, const c_rasterizer_index_buffer *buffer, const c_rasterizer_vertex_buffer *resource,
+    const c_rasterizer_vertex_buffer *light)
+{
+    if (!buffer || !resource || !buffer->get_d3d_buffer() || !resource->get_d3d_buffer())
+        return;
+    // A texture camera's view (render_texture_camera_view.cpp) draws the scene from another camera into a render
+    // target of its own, for a surface to show: there is one buffer here, the frame's, so that view is not drawn.
+    if (g_texture_camera_render_active)
+        return;
+    long tag_index = materials[part->material_index].render_method.index;
+    if (tag_index == NONE)
+        return;
+    // a water material ('rmw '): the level's water has a path of its own (render_water.cpp's hook, xr_water.c)
+    if (materials[part->material_index].render_method.group_tag == 'rmw ')
+        return;
+    const c_render_method *tag = TAG_GET('rm  ', c_render_method, tag_index);
+    const s_render_method_postprocess_definition *postprocess = tag->get_postprocess_definition();
+    if (tag->postprocess.count <= 0 || !postprocess || postprocess->template_reference.index == NONE)
+        return;
+    const rasterizer_implicit_geometry_template *shader_template =
+        (const rasterizer_implicit_geometry_template *)tag_get('rmt2', postprocess->template_reference.index);
+    if (!port_xbox_mesh_draws_at(shader_template, postprocess->alpha_blend_mode, mode))
+        return;
+    // The sky's middle step (HALO3_XBOX_SKY=layers; port/xbox/render/SKY.md): of the level's sky model (whose
+    // materials render_objects.cpp's hook names) only the layers whose diffuse map IS their picture are drawn, over
+    // the gradient: the far mountains (opaque), the sun (additive; albedo options default and two_detail) and the
+    // matte painting (alpha blended, the default albedo with the 1x1 default detail map). The dome (a constant
+    // colour: its blue was the atmosphere pass) and the clouds (a mask times scrolling detail maps) are left out.
+    struct port_xbox_sky_layer_scope
+    {
+        ~port_xbox_sky_layer_scope() { xr_game_mesh_sky_layer(-1.0f); }
+    } sky_layer_scope;
+    if (xr_game_sky_layers() && port_xbox_sky_materials && (const void *)materials == port_xbox_sky_materials)
+    {
+        long albedo = tag->get_selected_option(0);
+        long blend = postprocess->alpha_blend_mode;
+        bool picture = false;
+        if (postprocess->query_constants[s_render_method_postprocess_definition::_runtime_queryable_property_diffuse_map] != NONE)
+        {
+            if (blend == c_rasterizer::_alpha_blend_opaque)
+                picture = true;
+            else if (blend == 1)
+                picture = albedo == 0 || albedo == 7;
+            else if (blend == 3 && albedo == 0 && postprocess->textures.count >= 2)
+            {
+                const s_render_method_texture *detail = &((const s_render_method_texture *)postprocess->textures.address)[1];
+                if (detail->bitmap.index != NONE)
+                {
+                    const bitmap_group *detail_group = (const bitmap_group *)tag_get('bitm', detail->bitmap.index);
+                    picture = detail_group->bitmaps.count > 0 && ((const bitmap_data *)detail_group->bitmaps.address)->width <= 4;
+                }
+            }
+        }
+        if (!picture)
+            return;
+        // (an opaque layer, the mountains, lets a third of the gradient through: the haze there is no pass for)
+        xr_game_mesh_sky_layer(blend == c_rasterizer::_alpha_blend_opaque ? 0.68f : 1.0f);
+    }
+
+    D3DDevice *device = c_rasterizer::get_device();
+    const D3DIndexBuffer *index_buffer = buffer->get_d3d_buffer();
+    // (the game's index buffers are 16-bit)
+    if (index_buffer->Common & D3DINDEXBUFFER_INDEX32)
+        return;
+    xr_game_mesh draw;
+    memset(&draw, 0, sizeof(draw));
+    draw.vertices = (const void *)((size_t)resource->get_d3d_buffer()->Format.BaseAddress << 2);
+    draw.vertex_stride = resource->get_vertex_stride();
+    draw.vertex_count = resource->get_vertex_count();
+    draw.vertex_type = mesh->vertex_type;
+    draw.primitive_type = buffer->get_primitive_type();
+    // The view and projection: render_setup_window hands them to the renderer itself (render.cpp's hook), because the
+    // shadow device does not keep constants 0 to 3: they are set four at once, and the console's device drops a set of
+    // several constants (D3DDevice_SetVertexShaderConstantFN without a renderer behind it). The compression's 12 to 14
+    // are set one at a time (render_mesh_submit_compression), which the shadow does keep.
+    draw.view_projection = 0;
+    if (mesh->vertex_type != _vertex_type_world)
+    {
+        draw.compression = &device->m_Constants.VertexShaderF[12].x;
+        draw.nodes = port_xbox_nodes;
+        draw.node_count = port_xbox_node_count;
+        draw.nodes_serial = port_xbox_nodes_serial;
+    }
+
+    // The diffuse map: the texture the material's template marks as such (the "base map" of the common shaders, the
+    // first material's of a terrain), with its transform (its scale and offset, animated or not) and the bitmap of
+    // its group the material names, as render_method_submit_apply_bindings picks it.
+    real_vector4d transform = { 1.0f, 1.0f, 0.0f, 0.0f };
+    long bitmap_group_index = NONE;
+    long bitmap_index = 0;
+    short texture_index = postprocess->query_constants[s_render_method_postprocess_definition::_runtime_queryable_property_diffuse_map];
+    // (for the renderer's count of surfaces drawn without a texture: the material, and how far the search for its
+    // diffuse map got: 1 the template names none, 2 its number is past the material's textures, 3 the map's transform
+    // or bitmap could not be had, 4 the bitmap has no texture header yet, 0 a header was found)
+    draw.material = tag_index;
+    draw.texture_state = texture_index == NONE ? 1 : texture_index >= postprocess->textures.count ? 2 : 3;
+    if (texture_index != NONE && texture_index < postprocess->textures.count &&
+        postprocess->query_texture_transform(s_render_method_postprocess_definition::_runtime_queryable_property_diffuse_map,
+            &transform, &bitmap_group_index, &bitmap_index) &&
+        bitmap_group_index != NONE)
+    {
+        draw.texture_state = 4;
+        const s_render_method_texture *texture = &((const s_render_method_texture *)postprocess->textures.address)[texture_index];
+        const bitmap_group *group = (const bitmap_group *)tag_get('bitm', bitmap_group_index);
+        long maximum = group->bitmaps.count - 1;
+        if (bitmap_index < 0)
+            bitmap_index = 0;
+        if (bitmap_index > maximum)
+            bitmap_index = maximum;
+        draw.address_mode = texture->address_mode;
+        draw.filter_mode = texture->filter_mode;
+        c_rasterizer_texture_ref texture_ref;
+        texture_ref.clear();
+        const bitmap_data *entry;
+        if (bitmap_index >= 0 &&
+            ::bitmap_group_get_xenon_hardware_format(bitmap_group_index, bitmap_index, &texture_ref, &entry, (__int64 *)0) &&
+            texture_ref.valid())
+        {
+            draw.texture_header = texture_ref.get_d3d_texture();
+            draw.texture_state = 0;
+        }
+    }
+    draw.texture_transform[0] = transform.i;
+    draw.texture_transform[1] = transform.j;
+    draw.texture_transform[2] = transform.k;
+    draw.texture_transform[3] = transform.l;
+    draw.blend_mode = postprocess->alpha_blend_mode;
+    draw.alpha_test = (postprocess->flags & 2) != 0;
+    const bool diffuse_found = draw.texture_header != 0;
+    // The material's diffuse colour: one of its real constants, which the template marks as the diffuse map is. The
+    // game's own reading of a surface's colour (sample_diffuse_textures, geometry_sampling.cpp) is the map, white
+    // where there is none, times this constant; a material of one plain colour has only the constant. The values
+    // are display colours as they stand (levels\shared\shaders\simple\grey100 holds 100/255).
+    {
+        short color_index = postprocess->query_constants[s_render_method_postprocess_definition::_runtime_queryable_property_diffuse_color];
+        if (color_index != NONE && color_index >= 0 && color_index < postprocess->real_constants.count())
+        {
+            const real_vector4d *color = &((const real_vector4d *)((const s_tag_block &)postprocess->real_constants).address)[color_index];
+            draw.color[0] = color->i;
+            draw.color[1] = color->j;
+            draw.color[2] = color->k;
+            draw.color_set = 1;
+        }
+    }
+
+    // the common shaders' change colours and glows
+    if (materials[part->material_index].render_method.group_tag == 'rmsh')
+        port_xbox_shader_options(&draw, tag, postprocess, tag_index, mode, diffuse_found);
+    // (night render) a halogram's glow (option 1 self-illumination, 5 overlay, 6 edge fade: the bubble shield's dome),
+    // with or without its diffuse map (a blended surface without its diffuse map is left out; the glow needs only
+    // its own maps)
+    else if (materials[part->material_index].render_method.group_tag == 'rmhg')
+        port_xbox_additive_glow(&draw, postprocess, tag_index, mode, tag->get_selected_option(1),
+            tag->get_selected_option(5), tag->get_selected_option(6));
+
+    // The level's own surfaces (its clusters: world vertices with a second buffer of lightmap coordinates, two
+    // 16-bit numbers a vertex) under the baked lightmap.
+    if (light && light->get_d3d_buffer() && light->get_vertex_stride() == 4 &&
+        light->get_vertex_count() == resource->get_vertex_count() &&
+        port_xbox_level_lightmap(&draw.light_texture_header, &draw.light_scale))
+    {
+        draw.light_kind = 1;
+        draw.light_vertices = (const void *)((size_t)light->get_d3d_buffer()->Format.BaseAddress << 2);
+        draw.light_stride = light->get_vertex_stride();
+    }
+    // A terrain material ('rmtr') of a converted map: its "diffuse map" is a repeating detail map (one of its layers'
+    // base maps) and its "diffuse map green" the converter's colour map of all its layers, which lies once over the
+    // mesh (h3x_terrain.py): the renderer multiplies the two. Only under the lightmap, whose program hands on the
+    // second coordinate; a map that was not converted has another layer's repeating base map there, which is told
+    // apart by its scale (the colour map's is 1, 1).
+    // (mpvis: h3_albedo.py) and a common shader whose albedo the converter baked the tint way (h3x_albedo.py): its
+    // "diffuse map green" names the bake (the base map's entry, scale 1, 1), its diffuse map the overlay
+    if (draw.light_kind == 1 && (materials[part->material_index].render_method.group_tag == 'rmtr' ||
+        (materials[part->material_index].render_method.group_tag == 'rmsh' &&
+        postprocess->query_constants[s_render_method_postprocess_definition::_runtime_queryable_property_diffuse_map_green] != NONE)))
+    {
+        real_vector4d tint_transform = { 1.0f, 1.0f, 0.0f, 0.0f };
+        long tint_group = NONE;
+        long tint_index = 0;
+        short tint_entry = postprocess->query_constants[s_render_method_postprocess_definition::_runtime_queryable_property_diffuse_map_green];
+        if (tint_entry != NONE && tint_entry >= 0 && tint_entry < postprocess->textures.count &&
+            postprocess->query_texture_transform(s_render_method_postprocess_definition::_runtime_queryable_property_diffuse_map_green,
+                &tint_transform, &tint_group, &tint_index) &&
+            tint_group != NONE && tint_transform.i == 1.0f && tint_transform.j == 1.0f)
+        {
+            const bitmap_group *tint_bitmaps = (const bitmap_group *)tag_get('bitm', tint_group);
+            if (tint_index < 0)
+                tint_index = 0;
+            if (tint_index > tint_bitmaps->bitmaps.count - 1)
+                tint_index = tint_bitmaps->bitmaps.count - 1;
+            c_rasterizer_texture_ref tint_ref;
+            tint_ref.clear();
+            const bitmap_data *tint_data;
+            if (tint_index >= 0 &&
+                ::bitmap_group_get_xenon_hardware_format(tint_group, tint_index, &tint_ref, &tint_data, (__int64 *)0) &&
+                tint_ref.valid())
+            {
+                draw.tint_texture_header = tint_ref.get_d3d_texture();
+                // (mpvis: h3_tintgain.py) how many times brighter the converter stored it: its constant's x offset
+                // (2 or 4; 0 in maps converted before: as stored)
+                draw.tint_gain = tint_transform.k >= 1.5f && tint_transform.k <= 4.5f ? tint_transform.k : 1.0f;
+            }
+        }
+        // (h3_terrain.py) and the material's layers, which the renderer blends under that colour map
+        if (draw.tint_texture_header && materials[part->material_index].render_method.group_tag == 'rmtr')
+            port_xbox_terrain_layers_fill(&draw, tag, postprocess, tag_index);
+    }
+    // An instance of the level (render_structure.cpp left what lights it): its own lightmap coordinates, a colour a
+    // vertex, or one light for all of it. The converter's light is min(1, c0 / scale0) ^ (1 / 2.2), times scale1.
+    else if (port_xbox_instance_light.kind == 1 && port_xbox_instance_light.stride == 4 &&
+        port_xbox_instance_light.count == (long)resource->get_vertex_count() &&
+        port_xbox_level_lightmap(&draw.light_texture_header, &draw.light_scale))
+    {
+        draw.light_kind = 1;
+        draw.light_vertices = port_xbox_instance_light.vertices;
+        draw.light_stride = port_xbox_instance_light.stride;
+    }
+    // (h3_campaign.py: a stripped per-vertex lighting buffer, --geometry-light-words 0,1, is 8 bytes a vertex with the
+    // converter's colour still at offset 4; xr_game.c takes any stride of 8 and more)
+    else if (port_xbox_instance_light.kind == 2 && port_xbox_instance_light.stride >= 8 &&
+        port_xbox_instance_light.count == (long)resource->get_vertex_count())
+    {
+        draw.light_kind = 2;
+        draw.light_vertices = port_xbox_instance_light.vertices;
+        draw.light_stride = port_xbox_instance_light.stride;
+        draw.light_scale = port_xbox_instance_light.scale1;
+    }
+    else if (port_xbox_instance_light.kind == 3 && port_xbox_instance_light.scale0 > 0.0f)
+    {
+        draw.light_kind = 3;
+        draw.light_scale = port_xbox_instance_light.scale1;
+        for (long channel = 0; channel < 3; channel++)
+        {
+            float value = port_xbox_instance_light.color[channel] / port_xbox_instance_light.scale0;
+            value = value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value;
+            draw.light_color[channel] = powf(value, 1.0f / 2.2f);
+        }
+    }
+    // (mpvis: h3_objlight.py) a part of an object: the level's light where the object stands
+    else if (port_xbox_object_lighting)
+    {
+        draw.object_light_set = port_xbox_object_light(draw.object_light, draw.object_sh, &draw.object_light_boost,
+            g_render_first_person_active != 0) ? 1 : 0;
+        draw.object_shade = draw.object_light_set;
+    }
+    draw.first_person = g_render_first_person_active ? 1 : 0;
+    // (mpvis: h3_albedo.py) a common shader baked the tint way, on a surface without the lightmap: its colour map
+    // alone, times the constant's y offset (4 * the overlay's mean / the gain), without the overlay's grain
+    if (!draw.tint_texture_header && materials[part->material_index].render_method.group_tag == 'rmsh' &&
+        postprocess->query_constants[s_render_method_postprocess_definition::_runtime_queryable_property_diffuse_map_green] != NONE)
+    {
+        real_vector4d bake_transform = { 1.0f, 1.0f, 0.0f, 0.0f };
+        long bake_group = NONE;
+        long bake_index = 0;
+        if (postprocess->query_texture_transform(s_render_method_postprocess_definition::_runtime_queryable_property_diffuse_map_green,
+                &bake_transform, &bake_group, &bake_index) &&
+            bake_group != NONE && bake_transform.i == 1.0f && bake_transform.j == 1.0f && bake_transform.l > 0.0f)
+        {
+            const bitmap_group *bake_bitmaps = (const bitmap_group *)tag_get('bitm', bake_group);
+            if (bake_index < 0)
+                bake_index = 0;
+            if (bake_index > bake_bitmaps->bitmaps.count - 1)
+                bake_index = bake_bitmaps->bitmaps.count - 1;
+            c_rasterizer_texture_ref bake_ref;
+            bake_ref.clear();
+            const bitmap_data *bake_data;
+            if (bake_index >= 0 &&
+                ::bitmap_group_get_xenon_hardware_format(bake_group, bake_index, &bake_ref, &bake_data, (__int64 *)0) &&
+                bake_ref.valid())
+            {
+                draw.texture_header = bake_ref.get_d3d_texture();
+                draw.texture_state = 0;
+                draw.texture_transform[0] = 1.0f;
+                draw.texture_transform[1] = 1.0f;
+                draw.texture_transform[2] = 0.0f;
+                draw.texture_transform[3] = 0.0f;
+                for (long channel = 0; channel < 3; channel++)
+                    draw.color[channel] = bake_transform.l;
+                draw.color_set = 1;
+            }
+        }
+    }
+    // (mpvis: h3_untextured.py) a terrain the converter left as it was (its postprocess block shared with another
+    // material, or a single layer): its template names no diffuse map, which drew it in its colour alone (Isolation's
+    // walls white). Its "diffuse map green", its first material's base map, with that map's own transform, is its
+    // colour under the lightmap, alone: no colour map over it, no layers.
+    if (!draw.texture_header && materials[part->material_index].render_method.group_tag == 'rmtr' &&
+        postprocess->query_constants[s_render_method_postprocess_definition::_runtime_queryable_property_diffuse_map_green] != NONE)
+    {
+        real_vector4d base_transform = { 1.0f, 1.0f, 0.0f, 0.0f };
+        long base_group = NONE;
+        long base_index = 0;
+        short base_entry = postprocess->query_constants[s_render_method_postprocess_definition::_runtime_queryable_property_diffuse_map_green];
+        if (base_entry >= 0 && base_entry < postprocess->textures.count &&
+            postprocess->query_texture_transform(s_render_method_postprocess_definition::_runtime_queryable_property_diffuse_map_green,
+                &base_transform, &base_group, &base_index) &&
+            base_group != NONE)
+        {
+            const bitmap_group *base_bitmaps = (const bitmap_group *)tag_get('bitm', base_group);
+            if (base_index < 0)
+                base_index = 0;
+            if (base_index > base_bitmaps->bitmaps.count - 1)
+                base_index = base_bitmaps->bitmaps.count - 1;
+            c_rasterizer_texture_ref base_ref;
+            base_ref.clear();
+            const bitmap_data *base_data;
+            if (base_index >= 0 &&
+                ::bitmap_group_get_xenon_hardware_format(base_group, base_index, &base_ref, &base_data, (__int64 *)0) &&
+                base_ref.valid())
+            {
+                const s_render_method_texture *base_texture = &((const s_render_method_texture *)postprocess->textures.address)[base_entry];
+                draw.texture_header = base_ref.get_d3d_texture();
+                draw.texture_state = 0;
+                draw.texture_transform[0] = base_transform.i;
+                draw.texture_transform[1] = base_transform.j;
+                draw.texture_transform[2] = base_transform.k;
+                draw.texture_transform[3] = base_transform.l;
+                draw.address_mode = base_texture->address_mode;
+                draw.filter_mode = base_texture->filter_mode;
+                draw.tint_texture_header = 0;
+                draw.tint_gain = 0.0f;
+                draw.blend_texture_header = 0;
+            }
+        }
+    }
+
+    // the pass's state, as the game set it on the shadow device (the pass's code sets these, not the material's)
+    draw.cull_mode = D3DDevice_GetRenderState_CullMode(device);
+    draw.depth_test = D3DDevice_GetRenderState_ZEnable(device);
+    draw.depth_write = D3DDevice_GetRenderState_ZWriteEnable(device);
+
+    // the window the view and projection map onto: the player view's, as the game's viewport was, at its place on the
+    // screen (window_offset: a split screen's views each start at their own surface's corner; xr_game.h)
+    {
+        rectangle2d window;
+        long offset_x = 0, offset_y = 0;
+        if (c_player_view::get_current())
+        {
+            const render_camera *camera = c_player_view::get_current()->get_rasterizer_camera();
+            window = camera->window_pixel_bounds;
+            offset_x = camera->window_offset.x;
+            offset_y = camera->window_offset.y;
+        }
+        else
+        {
+            window.x0 = window.y0 = 0;
+            window.x1 = (short)c_rasterizer::render_globals.width;
+            window.y1 = (short)c_rasterizer::render_globals.height;
+        }
+        xr_game_set_window(window.x0 + offset_x, window.y0 + offset_y, window.x1 + offset_x, window.y1 + offset_y,
+            c_rasterizer::render_globals.width, c_rasterizer::render_globals.height);
+    }
+
+    // the part's indices, or the runs of them its selected subparts make (as below)
+    const unsigned short *indices = (const unsigned short *)(size_t)index_buffer->Address;
+    if (!selection)
+    {
+        draw.indices = indices + part->index_start;
+        draw.index_count = part->index_count;
+        xr_game_draw_mesh(&draw);
+        return;
+    }
+    int start = -1;
+    int last = -1;
+    for (int i = 0; i < part->subpart_count; i++)
+    {
+        if (!((1 << (i & 31)) & selection[i >> 5]))
+            continue;
+        const s_subpart *range = &static_cast<const s_subpart *>(mesh->subparts.address)[part->first_subpart + i];
+        if (start != -1 && range->index_start != last + 1)
+        {
+            draw.indices = indices + start;
+            draw.index_count = last - start + 1;
+            xr_game_draw_mesh(&draw);
+            start = -1;
+        }
+        if (start == -1)
+            start = range->index_start;
+        last = range->index_count + range->index_start - 1;
+    }
+    if (start != -1)
+    {
+        draw.indices = indices + start;
+        draw.index_count = last - start + 1;
+        xr_game_draw_mesh(&draw);
+    }
+}
+#endif // PORT_XBOX_RENDER
+
+// @address 0x174580 render_mesh_part
+extern "C" void render_mesh_part(const s_render_geometry *geometry,
+        const s_mesh *mesh,
+        const s_part *part,
+        int mode,
+        const unsigned long *selection,
+        const geometry_material *materials)
+{
+    const c_tag_resource_cache_file_access_cache *cache =
+        g_geometry_globals.manager->m_resource_cache.m_geometry_storage.m_per_thread_access_cache[get_current_thread_index()];
+    const s_geometry_block *block = static_cast<const s_geometry_block *>(
+        cache->m_resource_values[datum_index_to_absolute_index(geometry->api_resource_handle)]);
+    const c_rasterizer_index_buffer *buffer = block->entries[(unsigned short)mesh->index_buffer_indices[0]].index_buffer;
+    const c_rasterizer_vertex_buffer *resource = block->vertex_entries[(unsigned short)mesh->vertex_buffer_indices[0]].vertex_buffer;
+#ifndef PORT_XBOX_RENDER
+    c_rasterizer::set_vertex_stream(resource);
+    unsigned int index = (unsigned short)mesh->vertex_buffer_indices[2];
+    if (index != 0xffff || (index = (unsigned short)mesh->vertex_buffer_indices[1]) != 0xffff) {
+        const c_rasterizer_vertex_buffer *other = block->vertex_entries[index].vertex_buffer;
+        if (other)
+            c_rasterizer::set_vertex_stream(other);
+    }
+    if ((unsigned short)mesh->vertex_buffer_indices[3] != 0xffff) {
+        const c_rasterizer_vertex_buffer *extra = block->vertex_entries[(unsigned short)mesh->vertex_buffer_indices[3]].vertex_buffer;
+        c_rasterizer::set_vertex_stream(extra);
+    }
+#endif
+    int kind = mesh->prt_type;
+    if (mode == _entry_point_static_prt_quadratic) {
+        if (mesh->flags & 1) {
+            mode = _entry_point_static_per_vertex_color;
+        } else {
+            bool fast = false;
+            if (!render_mesh_game_paused() && !((s_players_globals *)tls_players_globals())->suppressed)
+                fast = ((g_player_render_tuning.flags >> 1) & 1) != 0;
+            if (!fast)
+                mode = k_mesh_part_type_entry_points[kind];
+            else
+                mode = _entry_point_static_sh;
+        }
+    }
+#ifdef PORT_XBOX_RENDER
+    // The part goes to the NV2A renderer, at the entry point the game would have drawn it with (the lighting pass's
+    // choice among its entry points, above, included). Nothing is set on the shadow device for it: not the material's
+    // shaders, constants and textures (render_method_submit), not the vertex streams, not the draw; the game's record
+    // of that device's state stays true because none of it changed.
+    {
+        const c_rasterizer_vertex_buffer *light = 0;
+        if (mesh->vertex_type == _vertex_type_world && (unsigned short)mesh->vertex_buffer_indices[1] != 0xffff)
+            light = block->vertex_entries[(unsigned short)mesh->vertex_buffer_indices[1]].vertex_buffer;
+        port_xbox_render_mesh_part(mesh, part, mode, selection, materials, buffer, resource, light);
+    }
+#else
+    long tag_index = materials[part->material_index].render_method.index;
+    const c_render_method *tag = TAG_GET('rm  ', c_render_method, tag_index);
+    bool enabled = false;
+    if (::render_method_submit(tag_index, (c_render_method const *)(const c_render_method *)tag, (e_vertex_type)mesh->vertex_type,
+            (e_transfer_vector_vertex_types)kind, (e_entry_point)mode, 0))
+    {
+        if (tag->get_postprocess_definition()->flags & 2) {
+            rasterizer_set_alpha_test_enabled(1, (intptr_t)part >> 4);
+            enabled = true;
+        }
+        {
+            int start;
+            int count;
+            if (!selection) {
+                count = part->index_count;
+                start = part->index_start;
+            } else {
+                start = -1;
+                int last = -1;
+                int i = 0;
+                if (part->subpart_count > 0)
+                do {
+                    if ((1 << (i & 31)) & selection[i >> 5]) {
+                        const s_subpart *range = &static_cast<const s_subpart *>(mesh->subparts.address)[part->first_subpart + i];
+                        if (start == -1) {
+                            start = range->index_start;
+                            last = range->index_count + start - 1;
+                        } else {
+                            unsigned short first = range->index_start;
+                            if (first != last + 1) {
+                                c_rasterizer::draw_indexed_primitive(buffer, 0, resource->get_vertex_count(), start, last - start + 1);
+                                start = range->index_start;
+                                last = range->index_count + start - 1;
+                            } else {
+                                last = range->index_count + first - 1;
+                            }
+                        }
+                    }
+                    i++;
+                } while (i < part->subpart_count);
+                if (start == -1)
+                {
+                    if (enabled)
+                        rasterizer_set_alpha_test_enabled(0, 0);
+                    return;
+                }
+                count = last - start + 1;
+            }
+            c_rasterizer::draw_indexed_primitive(buffer, 0, resource->get_vertex_count(), start, count);
+        }
+    }
+    if (enabled)
+        rasterizer_set_alpha_test_enabled(0, 0);
+#endif // PORT_XBOX_RENDER
+}
+
+
+static __forceinline c_decal_system *render_mesh_decal_get_parent_system(const c_decal *decal)
+{
+    s_data_array *array = (s_data_array *)g_decal_system_data;
+    return datum_get<c_decal_system>(array, decal->m_system_index);
+}
+
+static __forceinline const c_decal_definition *render_mesh_decal_get_definition(const c_decal *decal)
+{
+    const s_decals_system_definition *system = (const s_decals_system_definition *)
+        TAG_GET('decs', s_decals_system_definition, render_mesh_decal_get_parent_system(decal)->m_definition_index);
+    return &system->decals[decal->m_definition_index];
+}
+
+// @address 0x230668 ?render@c_decal@@QBAXXZ
+void c_decal::render() const
+{
+    const c_decal_definition *definition = render_mesh_decal_get_definition(this);
+    const c_decal_system *system = render_mesh_decal_get_parent_system(this);
+    long pass = definition->pass;
+    BOOL enabled = TRUE;
+    c_rasterizer::get_device()->SetVertexShaderConstantB(2, &enabled, 1);
+    x_currently_submitting_decal = this;
+    unsigned long flags = definition->flags;
+    if (!::render_method_submit(system->m_definition_index, &definition->shader,
+            (e_vertex_type)(((~(flags >> 1)) << 2) & 4), _transfer_vector_vertex_none, _entry_point_default, 0))
+        return;
+    x_currently_submitting_decal = 0;
+    if (pass == c_decal_definition::_pass_default) {
+        if (definition->flags & 1) {
+            D3DDevice_SetRenderState_ColorWriteEnable(c_rasterizer::get_device(), 15);
+            // match: 0x230668: the constant-mode blend setup is inlined here; a call to the shared method stays a call.
+            if (c_rasterizer::g_current_separate_alpha_blend_mode != c_rasterizer::_separate_alpha_blend_constant_alpha) {
+                c_rasterizer::g_current_separate_alpha_blend_mode = c_rasterizer::_separate_alpha_blend_constant_alpha;
+                c_rasterizer::get_device()->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, 1);
+                c_rasterizer::get_device()->SetRenderState(D3DRS_BLENDOPALPHA, 0);
+                c_rasterizer::get_device()->SetRenderState(D3DRS_SRCBLENDALPHA, 14);
+                c_rasterizer::get_device()->SetRenderState(D3DRS_DESTBLENDALPHA, 7);
+            }
+            c_rasterizer::get_device()->SetRenderState(D3DRS_BLENDFACTOR, (long)(definition->multiplier * 255.0f) << 24);
+        } else {
+            D3DDevice_SetRenderState_ColorWriteEnable(c_rasterizer::get_device(), 7);
+        }
+        if ((unsigned char)((definition->flags >> 1) & 1))
+            rasterizer_set_packed_blend_state(c_rasterizer::get_device(), 1, 0x10706);
+    }
+
+    float fade = decals_system_get_distance_fade(system) * get_fade();
+    ::c_rasterizer::set_pixel_shader_constant(32, 1, (real_vector4d const *)&fade);
+    ::c_rasterizer::set_vertex_shader_constant(228, 1, (real_vector4d const *)&m_texture_origin);
+    if ((unsigned char)((m_flags >> 1) & 1)) {
+        D3DDevice_DrawVerticesUP(c_rasterizer::get_device(), D3DPT_TRIANGLESTRIP, 4, m_vertices, 32);
+    } else {
+        c_rasterizer::set_vertex_stream(&((const c_mesh_allocator<c_rasterizer_vertex_buffer,
+        rasterizer_vertex_world> *)get_vertex_allocator())->m_buffer);
+        c_rasterizer::draw_indexed_primitive(
+            &((const c_mesh_allocator<c_rasterizer_index_buffer, unsigned short> *)get_index_allocator())->m_buffer,
+            get_vertex_start(),
+            m_first_cache_count,
+            get_index_start(),
+            m_second_cache_count);
+    }
+}
+
+
+// @address 0x459f78 ?render_dynamic_mesh@@YAXPAXJJJJPAUs_shader_extern_info@@_N@Z
+void render_dynamic_mesh(void *vertices,
+        long primitive_count,
+        long render_method_index,
+        long cull_mode,
+        long entry_point,
+        struct s_shader_extern_info *shader_extern_info,
+        bool)
+{
+    bool submitted = true;
+    if (shader_extern_info != 0)
+    {
+        render_method_submit_set_extern_info(
+            31 - _CountLeadingZeros(-((long)g_active_structure_bsp_mask) & ((long)g_active_structure_bsp_mask)), shader_extern_info);
+        if (entry_point >= 5)
+            render_objects_set_lighting_constants(&shader_extern_info->lighting, 0, entry_point);
+    }
+    D3DDevice_SetRenderState_CullMode(c_rasterizer::get_device(), cull_mode);
+    if (render_method_index != -1)
+        submitted = ::render_method_submit(render_method_index,
+        (c_render_method const *)TAG_GET('rm  ',
+        const c_render_method,
+        render_method_index),
+        _vertex_type_world,
+            _transfer_vector_vertex_none, (e_entry_point)entry_point, 0);
+    if (submitted != 0)
+        c_rasterizer::get_device()->DrawPrimitiveUP(g_primitive_types[c_rasterizer_index_buffer::_primitive_type_triangle_list],
+        primitive_count,
+        vertices,
+        32);
+    if (shader_extern_info != 0)
+    {
+        c_render_method_data::m_valid = false;
+        render_method_submit_valid();
+    }
+}

@@ -44,6 +44,8 @@
 #include "game/game_engine_list.h"
 
 #include "units/biped_definitions.h"
+#include "scenario/scenario_light_types.h"
+extern "C" char *getenv(const char *name); // (night render: the port's settings)
 #include "objects/multiplayer_object_types.h"
 #include "game/game_engine_settings_definitions.h"
 #include "game/multiplayer_runtime_globals.h"
@@ -266,6 +268,19 @@ static __forceinline void game_engine_spawning_add_starting_weapon(long unit_ind
   }
 }
 
+// (night render) a test hook for the renderer's rig runs: HALO3_XBOX_TEST_WEAPON=<n> / HALO3_XBOX_TEST_EQUIPMENT=<n>
+// give every player the scenario's weapon / equipment palette's n-th entry at spawn; unset, nothing
+static long port_xbox_test_palette_definition(const s_tag_block *palette, const char *setting)
+{
+  const char *text = getenv(setting);
+  if (!text || text[0] < '0' || text[0] > '9')
+    return -1;
+  long n = atol(text);
+  if (n < 0 || n >= palette->count)
+    return -1;
+  return ((const scenario_object_palette_entry *)palette->address)[n].object.index;
+}
+
 // @address 0x27b2b8 ?game_engine_add_starting_equipment@@YAXJ@Z
 void game_engine_add_starting_equipment(long unit_index)
 {
@@ -300,8 +315,24 @@ void game_engine_add_starting_equipment(long unit_index)
     (short)secondary_weapon_index, _weapon_set_secondary);
   if (weapons->m_initial_secondary_weapon != -1 && weapon_definition_indices[1] == -1)
     weapon_definition_indices[1] = game_engine_weapon_item_definition_index_from_absolute_weapons_selection_block_index(-1, _weapon_set_secondary);
+  {
+    long test_weapon = port_xbox_test_palette_definition(&global_scenario->weapon_palette, "HALO3_XBOX_TEST_WEAPON");
+    if (test_weapon != -1)
+      weapon_definition_indices[0] = test_weapon;
+  }
   for (unsigned long index = 0; index < 2; index++)
     game_engine_spawning_add_starting_weapon(unit_index, weapon_definition_indices[index]);
+  {
+    long test_equipment = port_xbox_test_palette_definition(&global_scenario->equipment_palette, "HALO3_XBOX_TEST_EQUIPMENT");
+    if (test_equipment != -1)
+    {
+      object_placement_data placement;
+      object_placement_data_new(&placement, test_equipment, -1, 0);
+      long equipment_index = object_new(&placement);
+      if (equipment_index != -1)
+        unit_add_equipment_to_inventory(unit_index, equipment_index);
+    }
+  }
   scenario *map = global_scenario;
   s_scenario_starting_profile *profile = map->starting_profiles.count > 0 ? (s_scenario_starting_profile *)map->starting_profiles.address : 0;
   if (profile && weapons->m_grenade_count != 2)

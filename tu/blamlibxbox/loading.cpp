@@ -46,6 +46,8 @@ loading_progress_globals g_loading_progress = {};
 // @address 0x8973c0 g_loading_map_path_cache
 extern "C" { loading_map_path_cache g_loading_map_path_cache; }
 
+extern "C" long port_campaign_first_map_on_disc(long campaign_id); // port (night camp 01): tu/blamlibxbox/levels.cpp
+
 // @address 0x843f0 loading_get_campaign_map
 extern "C" void loading_get_campaign_map(int *campaign_id, int *map_id)
 {
@@ -58,7 +60,7 @@ extern "C" void loading_get_campaign_map(int *campaign_id, int *map_id)
     *map_id = current_map_id;
     if (valid == 0 || current_campaign_id == -1 || current_map_id == -1) {
         *campaign_id = 1;
-        *map_id = 0xbbd;
+        *map_id = port_campaign_first_map_on_disc(1); // port (night camp 01): retail 0xbbd
     }
 }
 // @address 0x1efd58 get_next_scenario_path

@@ -1,0 +1,22 @@
+!!VP1.1
+# XR_2D.VP
+#
+# The 2D vertex program (xr_2d.c): screen quads for the menus, the HUD and text.
+#
+# v[OPOS] the position (clip space as the game's screen vertices give it, or
+# pixels: the two constants below decide), v[COL0] the colour, v[TEX0] and
+# v[TEX1] the texture coordinates.
+#
+# c[0] and c[1] the position's scale and offset to the NV2A's screen (a vertex
+# program outputs pixels and depth units itself: xr_core.c, the viewport), with
+# c[0].w 1 and c[1].w 0 so the vertex's w (1) passes through; c[2] the tint;
+# c[3] and c[4] the texture coordinate scales of stages 0 and 1 (1, or the
+# texture's size for a linear texture, which is addressed in texels).
+#
+# One constant and one vertex attribute an instruction: the NV2A's limit.
+MUL R0, v[OPOS], c[0];
+ADD o[HPOS], R0, c[1];
+MUL o[COL0], v[COL0], c[2];
+MUL o[TEX0], v[TEX0], c[3];
+MUL o[TEX1], v[TEX1], c[4];
+END

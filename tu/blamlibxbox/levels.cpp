@@ -592,6 +592,102 @@ static __forceinline wchar_t *levels_map_ustrnzcpy(wchar_t *dest, const wchar_t 
     return dest;
 }
 
+// port (night camp 01): the campaign levels this disc has. xbox_disc.py puts a level's .mapinfo on the disc only with its
+// map, but a hard-disk copy may mix discs: a campaign level is listed only if its map file is there. The menu lists,
+// defaults to and moves on to those levels only.
+extern "C" unsigned long port_xbox_GetFileAttributesA(const char *name); // port/xbox/src/xbox_win32.c
+extern "C" char *getenv(const char *name);
+extern "C" long atol(const char *text);
+extern "C" void nx_log_quiet(const char *text);
+
+static bool port_campaign_map_file_present(const char *scenario_file)
+{
+    char path[300];
+    csnzprintf(path, sizeof(path), "d:\\maps\\%s.map", scenario_file);
+    return port_xbox_GetFileAttributesA(path) != 0xFFFFFFFFUL;
+}
+
+static bool port_campaign_level_file_check(const s_levels_map_source *source, bool byte_swap, bool downloadable)
+{
+    unsigned long flags = byte_swap ? byte_swap_long(source->flags) : source->flags;
+    if (downloadable || (flags & (1 << 4)) || (flags & (1 << 5)) == 0)
+        return true;
+    char scenario_file[257];
+    memcpy(scenario_file, source->scenario_file, 256);
+    scenario_file[256] = 0;
+    if (port_campaign_map_file_present(scenario_file))
+        return true;
+    char text[400];
+    unsigned long map_id = byte_swap ? byte_swap_long(source->map_id) : source->map_id;
+    csnzprintf(text, sizeof(text), "halo3-xbox: levels: campaign map %lu (%s) is not on this disc: not listed\n", map_id, scenario_file);
+    nx_log_quiet(text);
+    return false;
+}
+
+// HALO3_XBOX_CAMPAIGN_UNLOCK: 1 (default) every campaign level on the disc and its insertion points can be chosen;
+// 0 the profile's progress, with the first level on the disc always open (retail: index 0, 005_intro)
+extern "C" bool port_campaign_unlock_all(void)
+{
+    static int value = -1;
+    if (value == -1) {
+        const char *setting = getenv("HALO3_XBOX_CAMPAIGN_UNLOCK");
+        value = setting != 0 && setting[0] ? (atol(setting) != 0) : 1;
+    }
+    return value != 0;
+}
+
+extern "C" bool port_campaign_map_on_disc(long map_id)
+{
+    levels_map_datum map_datum;
+    return map_id != -1 && levels_try_and_get_datum(g_level_globals.map_levels, map_id, (s_datum *)&map_datum);
+}
+
+// the campaign's first level that is on the disc (else the lowest campaign map id there, else retail's 005_intro)
+extern "C" long port_campaign_first_map_on_disc(long campaign_id)
+{
+    long first = -1;
+    if (!g_level_globals.enabled)
+        return 0xbbd;
+    internal_critical_section_enter(22);
+    c_data_iterator<levels_campaign_datum> campaigns;
+    campaigns.begin(g_level_globals.campaign_levels);
+    while (first == -1 && campaigns.next()) {
+        levels_campaign_datum *campaign = campaigns.get_datum();
+        if (campaign->unique_id != campaign_id)
+            continue;
+        for (long index = 0; index < 64 && campaign->map_ids[index] != -1 && campaign->map_ids[index] != 0; index++) {
+            if (port_campaign_map_on_disc(campaign->map_ids[index])) {
+                first = campaign->map_ids[index];
+                break;
+            }
+        }
+    }
+    if (first == -1) {
+        c_data_iterator<s_datum> maps;
+        maps.begin(g_level_globals.map_levels);
+        while (maps.next()) {
+            long unique_id = maps.get_datum()->unique_id;
+            if (unique_id != -1 && (first == -1 || unique_id < first))
+                first = unique_id;
+        }
+    }
+    internal_critical_section_leave(22);
+    return first != -1 ? first : 0xbbd;
+}
+
+extern "C" void port_campaign_log_next_level(long map_id, long next_map_id, const char *next_scenario_path)
+{
+    char text[400];
+    if (next_map_id == -1)
+        csnzprintf(text, sizeof(text), "halo3-xbox: next level: map %ld ends the campaign: back to the menu\n", map_id);
+    else if (next_scenario_path == 0 || next_scenario_path[0] == 0)
+        csnzprintf(text, sizeof(text), "halo3-xbox: next level: map %ld -> %ld, which is not on this disc: back to the menu\n",
+            map_id, next_map_id);
+    else
+        csnzprintf(text, sizeof(text), "halo3-xbox: next level: map %ld -> %ld (%s)\n", map_id, next_map_id, next_scenario_path);
+    nx_log_quiet(text);
+}
+
 static __forceinline const char *levels_get_default_map_directory()
 {
     g_maps_directory = "d:\\maps\\";
@@ -601,6 +697,8 @@ static __forceinline const char *levels_get_default_map_directory()
 // @address 0x1e6b28 levels_add_map
 extern "C" void levels_add_map(const s_levels_map_source *source, bool byte_swap, const char *map_directory, bool downloadable)
 {
+    if (!port_campaign_level_file_check(source, byte_swap, downloadable)) // port (night camp 01)
+        return;
     internal_critical_section_enter(22);
     long language = get_current_language();
     unsigned long flags = source->flags;

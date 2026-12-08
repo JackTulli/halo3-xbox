@@ -6,11 +6,18 @@
  * game TUs so hot Havok, lock-free, and D3D paths avoid out-of-line MS-ABI calls into
  * port/sdk/vmx/ppc_intrinsics.c.
  *
+ * The original Xbox (HALO3_VMX_INLINE, port/xbox/build/xbox.cmake) takes the same inline forms, but __IsIntConst
+ * keeps the "not constant" the out-of-line function has always answered there: the calls were 4 to 5% of the main
+ * thread in a game (__fsqrts, __fsel, and __dcbt, which does nothing) and 2% of the render thread's in the menu
+ * (__IsIntConst), and each form computes what the out-of-line function does (the same sqrtss, the same comparison,
+ * the same division, the same answer).
+ *
  * On 32-bit and Xbox 360, this header is a pure #include_next pass-through.
  */
 #include_next <ppcintrinsics.h>
 
-#if defined(HALO3_64BIT) && !defined(PORT_SDK_PPCINTRINSICS_H) && !defined(PORT_PPC_INTRINSICS_IMPL)
+#if (defined(HALO3_64BIT) || defined(HALO3_VMX_INLINE)) && !defined(PORT_SDK_PPCINTRINSICS_H) && \
+    !defined(PORT_PPC_INTRINSICS_IMPL)
 #define PORT_SDK_PPCINTRINSICS_H
 
 static __attribute__((always_inline)) inline void port_ppc_emit(unsigned int opcode)
@@ -89,6 +96,17 @@ static __attribute__((always_inline)) inline unsigned int port_ppc_clz(long val)
 #define __fres(fval) port_ppc_fres((fval))
 #define __fsel(c, ge, lt) port_ppc_fsel((c), (ge), (lt))
 #define _CountLeadingZeros(val) port_ppc_clz((val))
+#ifdef HALO3_64BIT
 #define __IsIntConst(val) __builtin_constant_p((val))
+#else
+/* (the console: "not constant", as the out-of-line function answers, without its call: the shadow device's inline
+setters take their table path as before) */
+static __attribute__((always_inline)) inline int port_ppc_not_constant(int val)
+{
+    (void)val;
+    return 0;
+}
+#define __IsIntConst(val) port_ppc_not_constant((val))
+#endif
 
-#endif /* HALO3_64BIT && !PORT_SDK_PPCINTRINSICS_H && !PORT_PPC_INTRINSICS_IMPL */
+#endif /* (HALO3_64BIT || HALO3_VMX_INLINE) && !PORT_SDK_PPCINTRINSICS_H && !PORT_PPC_INTRINSICS_IMPL */

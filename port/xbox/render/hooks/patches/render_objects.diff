@@ -1,0 +1,332 @@
+--- base/graphicslibxbox/render_objects.cpp
++++ tu/graphicslibxbox/render_objects.cpp
+@@ -168,6 +168,24 @@
+ // s_rasterizer_tiling_state derives from s_rasterizer_tiling_state_header, its first and only base (offset 0).
+ #define g_render_tiling_state (*(volatile s_rasterizer_tiling_state_header *)rasterizer_tiling_get_state())
+ 
++// port/xbox/render (the original Xbox's renderer; port/xbox/render/README.md). This file is the playable build's unit
++// (port/probe/tu/graphicslibxbox/render_objects.cpp) with two changes, each under PORT_XBOX_RENDER:
++//   - c_player_view::render draws the view as one forward pass: the stages that only fed the Xbox 360's render
++//     targets (HDR, shadows, lighting passes, water, post-processing) are left out;
++//   - g_render_hiz_stencil_enabled starts false, so that no mesh part is replayed from a recorded Xbox 360 command
++//     buffer (render_method_submit_draw_mesh_part) and every one reaches render_mesh_part, where the NV2A renderer
++//     takes it.
++#define PORT_XBOX_RENDER 1
++#include "rasterizer/rasterizer_render_globals_types.h"
++extern "C" void xr_game_set_window(long x0, long y0, long x1, long y1, long screen_width, long screen_height);
++extern "C" void xr_game_screen_filter(const float *channels, const float *filter, const float *floor);
++extern "C" int xr_game_sky_is_gradient(void);
++extern "C" int xr_game_sky_layers(void);               // (HALO3_XBOX_SKY=layers: port/xbox/render/SKY.md)
++extern "C" const void *port_xbox_sky_materials;        // (render_mesh.cpp's hook)
++extern "C" void xr_game_sky_gradient(float forward_up);
++extern "C" void port_xbox_render_water();   // (render_water.cpp's hook)
++extern "C" void xr_game_particles_draw(const float *eye, const float *forward, const float *left, const float *up, float seconds);
++
+ struct s_shield_impact_color
+ {
+     real_rgb_color color;
+@@ -1039,9 +1057,19 @@
+   } else {
+     matrices = render_objects_skinning_rigid_matrix(skinning, mesh_part->region_index);
+   }
++#ifdef PORT_XBOX_RENDER
++  // The original Xbox: always. The Xbox 360 game leaves this out when the matrices it would send are the ones it
++  // sent last (they are still in the device's vertex shader constants 16 on). The NV2A renderer keeps no such copy:
++  // it draws a mesh with whatever nodes were submitted last (render_mesh.cpp's port_xbox_nodes), and a rigid matrix
++  // submitted in between (the level's instances, an instance of a model) replaces them without this test knowing;
++  // the mesh after it was then drawn with one node, its other vertices on whatever the constant table still held:
++  // triangles stretched away from their bones (the first person arms and legs). Submitting here costs two words.
++  render_mesh_submit_skinning(matrices, matrix_count);
++#else
+   if ((unsigned char)entry_point == 0 || g_last_skinning_matrix_address != matrices ||
+       g_last_skinning_matrix_count != matrix_count)
+     render_mesh_submit_skinning(matrices, matrix_count);
++#endif
+   render_method_submit_set_extern_info(31 - _CountLeadingZeros(-((long)g_active_structure_bsp_mask) & ((long)g_active_structure_bsp_mask)),
+       mesh_part->object_info->shader_extern_info);
+ }
+@@ -1293,6 +1321,14 @@
+ // @address 0x176110 render_objects_update_visible_subparts
+ extern "C" void render_objects_update_visible_subparts(long render)
+ {
++#ifdef PORT_XBOX_RENDER
++    // The original Xbox: a level's sky object is not drawn (the user's cut: the console paints a gradient behind
++    // the level instead, xr_game_sky_gradient, and the map converter leaves the sky's models and textures out of the
++    // map). The main menu keeps its sky: the scene is nothing else. (HALO3_XBOX_SKY=layers: the gradient, and the
++    // sky object for the layers of it that render_mesh.cpp's hook draws over the gradient.)
++    if (!game_is_ui_shell() && xr_game_sky_is_gradient() && !xr_game_sky_layers())
++        return;
++#endif
+     if (c_visible_items::m_items.skies.count != 0)
+     {
+         render_objects_static_lighting_hierarchy_levels levels = {{255, 255, 255, 255}};
+@@ -1318,7 +1354,14 @@
+ bool g_active_camo_resolve_pending;
+ 
+ // @address 0x72cb03 g_render_hiz_stencil_enabled
++#ifdef PORT_XBOX_RENDER
++// Off: with it on, the opaque passes replay each mesh part from the Xbox 360 command buffer recorded for it
++// (render_method_submit_try_submit_cached) and render_mesh_part is not called. The flag's other readers only set the
++// shadow device's hierarchical Z and stencil state.
++bool g_render_hiz_stencil_enabled = false;
++#else
+ bool g_render_hiz_stencil_enabled = true;
++#endif
+ 
+ 
+ // @address 0x17fa98 render_objects_render_transparent_pass
+@@ -1640,6 +1683,11 @@
+     const render_model_definition *render_model =
+         (const render_model_definition *)tag_get(0, object_info->definition_index);
+     const s_render_geometry *render_geometry = &render_model->render_geometry;
++#ifdef PORT_XBOX_RENDER
++    // the level's sky object: its model's materials, for render_mesh.cpp's hook (the sky's middle step)
++    if (c_visible_items::m_items.skies.count != 0 && object_info->object_index == c_visible_items::m_items.skies.entries[0])
++        port_xbox_sky_materials = render_model->materials.address;
++#endif
+     if (render_model->materials.count > 0) {
+         const geometry_material *materials = (geometry_material *)render_model->materials.address;
+         bool first_person = (flags & 64) != 0;
+@@ -2275,6 +2323,18 @@
+ }
+ 
+ // @address 0x164540 ?render@c_player_view@@UAAXXZ
++//
++// PORT_XBOX_RENDER: a player's view as ONE forward pass into the NV2A's back buffer (port/xbox/render). The Xbox 360
++// drew the view in stages through a dozen render targets: the surfaces' albedo and normals, then their lighting into
++// two exposures of a high dynamic range buffer, shadows, dynamic lights, water, transparents, then a chain of
++// full-screen passes (bloom, exposure and the tone curve, depth of field, motion blur, screen effects) into the
++// display buffer. There is one 8-bit buffer here, no lighting yet and no shadows (the user's decisions, port/xbox/
++// RENDERER.md), so this keeps the stages that submit the scene's geometry, in the game's order, and the 2D that goes
++// on top; render_mesh_part (render_mesh.cpp) decides at which of them each surface is drawn. What is left out is
++// marked here stage by stage, and listed in port/xbox/render/README.md ("What the forward pass drops").
++//
++// The stages that stay still make their calls on the shadow device (its render targets, clears and resolves, which
++// draw nothing): that keeps the game's own record of that device's state as it expects it.
+ void c_player_view::render()
+ {
+     g_antialiasing_mode = antialiasing_mode;
+@@ -2286,28 +2346,43 @@
+     submit_attachments();
+     bool water = false;
+     water = c_water_renderer::update_water_part_list();
++#ifdef PORT_XBOX_RENDER
++    // DROPPED: the water's ripple simulation (two passes into its own render targets) and, below, the water itself
++    (void)water;
++#else
+     if (water && g_water_interaction_enabled && render_objects_water_ripples_active())
+     {
+         c_water_renderer::ripple_apply();
+         c_water_renderer::ripple_slope();
+     }
++#endif
+     chud_draw_text_widgets(view_index);
++    // KEPT: the screen effects' settings (the scenario's own and those of effects near the camera): their colour filter
++    // is what makes the main menu blue. DROPPED: the camera's exposure, which feeds only the Xbox 360's tone curve.
+     render_objects_screen_effect_settings screen_effect;
+     render_objects_compute_screen_effect(&camera->position, &rasterizer_camera.forward, &screen_effect, view_index);
++#ifndef PORT_XBOX_RENDER
+     setup_camera_fx_parameters(screen_effect.channels[0]);
++#endif
+     render_objects_update_clip_planes(this);
+     long light_owner = view_index;
+     c_lights_view *lights = &lights_view;
+     lights->clear_simple_light_draw_list();
+     lights->user_index = light_owner;
++#ifndef PORT_XBOX_RENDER
++    // DROPPED: the list of dynamic lights (no lighting yet)
+     lights->build_simple_light_draw_list(user_index, lights->exposure);
++#endif
+     s_weighted_atmosphere_parameters atmosphere;
+     atmosphere.valid = false;
+     atmosphere_constants_index = -1;
+     memset(&atmosphere.sun_color, 0, sizeof(atmosphere) - offsetof(s_weighted_atmosphere_parameters, sun_color));
++#ifndef PORT_XBOX_RENDER
++    // DROPPED: the atmosphere's fog (shader constants; no fog yet)
+     c_atmosphere_fog_interface::populate_atmosphere_parameters(starting_cluster, &atmosphere);
+     render_objects_set_default_atmosphere_constants(&atmosphere);
+     render_objects_set_atmosphere_constants();
++#endif
+     rasterizer_set_default_render_targets();
+     c_rasterizer::begin_tiling();
+     rasterizer_stipple_initialize();
+@@ -2322,52 +2397,87 @@
+         while (iterator.next())
+             decals_add_visible_system_decals(iterator.get_datum());
+     }
++#ifdef PORT_XBOX_RENDER
++    // the sky's stand-in, behind everything the view draws (see render_objects_update_visible_subparts)
++    if (!game_is_ui_shell() && xr_game_sky_is_gradient())
++    {
++        // (the view's window at its place on the screen: window_offset, xr_game.h)
++        const rectangle2d *sky_window = &get_rasterizer_camera()->window_pixel_bounds;
++        const point2d *sky_offset = &get_rasterizer_camera()->window_offset;
++        xr_game_set_window(sky_window->x0 + sky_offset->x, sky_window->y0 + sky_offset->y, sky_window->x1 + sky_offset->x,
++            sky_window->y1 + sky_offset->y, c_rasterizer::render_globals.width, c_rasterizer::render_globals.height);
++        xr_game_sky_gradient(rasterizer_camera.forward.k);
++    }
++#endif
++    // KEPT: the albedo stage. It submits the first person models, the objects and the structure at the albedo entry
++    // point (where the NV2A renderer draws every opaque surface), then the objects' decal-like parts at the default
++    // entry point.
+     bool albedo = render_albedo();
+     if (albedo)
+     {
+         c_rasterizer::set_using_albedo_sampler(true);
++#ifndef PORT_XBOX_RENDER
++        // DROPPED: the distortion pass (refraction offsets into its own buffer), the occlusion tests the lens flares
++        // read (their answers come from the GPU)
+         if (!c_rasterizer::get_is_tiling_enabled())
+         {
+             player_view_render_distortion(this);
+             render_objects_set_render_water_flag(render_objects_get_render_water_flag() || water || g_water_camera_in_water != 0);
+         }
+         submit_occlusion_tests(false, true);
++#endif
+         if (last_view)
+         {
+             if (g_main_render_fence_active && !(D3DDevice_GetDeviceState(render_objects_get_device()) & 1) && g_main_render_gpu_fence_inserted)
+                 D3DDevice_BlockOnFence(g_main_render_gpu_fence);
+             last_view = false;
+         }
++        // KEPT: the static lighting stage. It submits the same geometry again at the lighting entry points, which the
++        // NV2A renderer leaves out for the surfaces it drew at their albedo; what has no albedo shader is drawn here.
++        // (Its particles and decals go to the shadow device.)
+         render_static_lighting();
++#ifndef PORT_XBOX_RENDER
++        // DROPPED: the lightmap shadows (NO SHADOWS for now), and the dynamic lights' passes over the lit buffers
+         player_view_render_lightmap_shadows(this);
+         D3DSurface *surface0 = render_objects_get_hdr_surface();
+         D3DSurface *surface1 = render_objects_get_hdr_surface();
+         D3DSurface *surface2 = g_rasterizer_surface_groups[3].get_specialized_surface((c_rasterizer::e_surface)3)->surface;
+         render_objects_build_lighting(&lights_view,
+             view_index, user_index, surface0, surface1, surface2);
++#endif
+     }
+     if (albedo)
+     {
++#ifndef PORT_XBOX_RENDER
++        // DROPPED: the two-exposure render targets, here and wherever they are set below (NO HDR)
+         c_rasterizer::setup_targets_static_lighting(exposure, exposure_multiplier, render_objects_use_second_target(),
+             c_camera_fx_values::g_HDR_target_stops, false);
++#endif
+         if (g_depth_render_mode == 0)
+             player_view_render_first_person_effects(this, false);
+     }
++#ifndef PORT_XBOX_RENDER
+     if (c_rasterizer::get_is_tiling_enabled())
+         c_screen_postprocess::resolve_frame_buffers(&get_rasterizer_camera()->window_pixel_bounds);
++#endif
+     end_tiling_if_enabled();
++#ifndef PORT_XBOX_RENDER
+     if (c_rasterizer::get_is_tiling_enabled())
+     {
+         player_view_render_distortion(this);
+         render_objects_set_render_water_flag(render_objects_get_render_water_flag() || water || g_water_camera_in_water != 0);
+         player_view_draw_static_lighting_composite(this);
+     }
++#endif
+     if (albedo)
+     {
++#ifndef PORT_XBOX_RENDER
+         if (c_rasterizer::get_is_tiling_enabled())
+             player_view_resolve_depth_of_field_source(user_index, &get_rasterizer_camera()->window_pixel_bounds, 0);
+         bool use_second_target = render_objects_use_second_target();
+         c_rasterizer::setup_targets_static_lighting(exposure, exposure_multiplier, use_second_target, c_camera_fx_values::g_HDR_target_stops, false);
++        // DROPPED: the water (its tessellation and shading read the frame and the depth buffer back as textures; to be
++        // drawn as a plain semi-transparent surface) and the patchy fog (a full-screen volume effect)
+         if (water || g_water_camera_in_water != 0)
+         {
+             render_objects_set_hdr_alpha_blend(false);
+@@ -2380,35 +2490,91 @@
+         }
+         if (g_effect_render_globals->patchy_fog)
+             render_objects_submit_patchy_fog(this);
++#endif
++#ifdef PORT_XBOX_RENDER
++        // the level's water, the console's own (port/xbox/render/xr_water.c through render_water.cpp's hook), where the
++        // Xbox 360 drew its water: over the opaque surfaces, under the transparents
++        if (water)
++            port_xbox_render_water();
++#endif
++        // KEPT: the transparents, sorted back to front, and the game engine's own 3D (through other draw paths)
+         render_objects_render_transparent_pass(this);
++#ifdef PORT_XBOX_RENDER
++        // the particles, the console's own (port/xbox/render/xr_particles.c: the game's emitters hand them over in
++        // particle_block.cpp's hook), over the view's transparents
++        {
++            const render_camera *particle_camera = get_rasterizer_camera();
++            real_vector3d particle_left;
++            particle_left.i = particle_camera->up.j * particle_camera->forward.k - particle_camera->up.k * particle_camera->forward.j;
++            particle_left.j = particle_camera->up.k * particle_camera->forward.i - particle_camera->up.i * particle_camera->forward.k;
++            particle_left.k = particle_camera->up.i * particle_camera->forward.j - particle_camera->up.j * particle_camera->forward.i;
++            xr_game_set_window(particle_camera->window_pixel_bounds.x0 + particle_camera->window_offset.x,
++                particle_camera->window_pixel_bounds.y0 + particle_camera->window_offset.y,
++                particle_camera->window_pixel_bounds.x1 + particle_camera->window_offset.x,
++                particle_camera->window_pixel_bounds.y1 + particle_camera->window_offset.y,
++                c_rasterizer::render_globals.width, c_rasterizer::render_globals.height);
++            xr_game_particles_draw(&particle_camera->position.x, &particle_camera->forward.i, &particle_left.i,
++                &particle_camera->up.i, game_time_get_safe_in_seconds());
++        }
++#endif
+         const long render_user_index = view_index;
+         render_objects_render_game_engine(render_user_index);
++#ifndef PORT_XBOX_RENDER
++        // DROPPED: the view's post-processing (bloom, the exposures' combination and the tone curve: NO HDR)
+         c_screen_postprocess::postprocess_player_view(this);
++#endif
+         if (g_depth_render_mode == 0)
+         {
++#ifndef PORT_XBOX_RENDER
+             rasterizer_main_setup_hdr_render_targets(render_objects_use_second_target(), true);
++#endif
+             player_view_render_first_person_effects(this, true);
+         }
++#ifndef PORT_XBOX_RENDER
+         rasterizer_main_setup_hdr_render_targets(use_second_target, false);
++        // DROPPED: the lens flares and their occlusion tests (the tests' answers come from the GPU)
+         render_lens_flares();
+         submit_occlusion_tests(true, false);
++#endif
+         long hud_user_index = view_index;
+         if (chud_draw_damage_indicators(hud_user_index))
+         {
++#ifndef PORT_XBOX_RENDER
+             rasterizer_main_setup_hdr_render_targets(false, true);
+             render_player_view_set_exposure_constants(1.0f, 1.0f, 1.0f, true);
+             c_rasterizer::set_render_target(1, (c_rasterizer::e_surface)0);
++#endif
+             render_objects_render_hud_damage(hud_user_index);
+         }
+         render_setup_window(get_rasterizer_camera(), get_rasterizer_projection());
++#ifndef PORT_XBOX_RENDER
+         c_rasterizer::setup_targets_static_lighting(exposure, exposure_multiplier, true, c_camera_fx_values::g_HDR_target_stops, false);
+         c_screen_postprocess::resolve_frame_buffers(&get_rasterizer_camera()->window_pixel_bounds);
+         rasterizer_set_global_shader_parameter(45);
++#endif
+         effect_update_camera(this);
++#ifdef PORT_XBOX_RENDER
++        // The last full-screen pass, reduced to what the NV2A renderer can do to a frame it has already drawn into the
++        // back buffer: the screen effect's colour filter and floor, as blended rectangles over the view
++        // (xr_game_screen_filter). DROPPED of that pass: saturation and hue (they need the frame as a texture), depth
++        // of field, motion blur, the antialiasing resolve.
++        if (render_objects_allow_ui())
++        {
++            const rectangle2d *view_window = &get_rasterizer_camera()->window_pixel_bounds;
++            const point2d *view_offset = &get_rasterizer_camera()->window_offset;
++            xr_game_set_window(view_window->x0 + view_offset->x, view_window->y0 + view_offset->y,
++                view_window->x1 + view_offset->x, view_window->y1 + view_offset->y, c_rasterizer::render_globals.width,
++                c_rasterizer::render_globals.height);
++            xr_game_screen_filter(screen_effect.channels, &screen_effect.color_filter.red, &screen_effect.color_floor.red);
++        }
++#else
+         if (render_objects_allow_ui())
+             screen_postprocess_render_view(&camera_settings->values, get_rasterizer_camera(), &screen_effect, antialiasing_mode,
+                 &observer_flags, view_index);
++#endif
+     }
++    // KEPT, as it was: the HUD, the game engine's and the interface's 2D on top (the screen quads and text reach the
++    // NV2A renderer through rasterizer_dx9_dynamic_geometry.cpp's hooks; the HUD's own geometry not yet)
+     if (render_objects_allow_ui())
+     {
+         long user = view_index;

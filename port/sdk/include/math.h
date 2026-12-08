@@ -9,9 +9,69 @@
  * - __builtin_fabs / __builtin_fabsf clear the sign bit (andpd/andps): fabs(-0.0) == +0.0, NaN preserved.
  * - __builtin_elementwise_sqrt lowers to sqrtsd/sqrtss: sqrt(-0.0) == -0.0, sqrt(NaN) == NaN, sqrt(-1.0) == NaN.
  *
+ * The original Xbox (HALO3_VMX_INLINE, port/xbox/build/xbox.cmake; its processor has SSE1 only) inlines fabs, fabsf
+ * and sqrtf, the three the game calls most (2 to 4% of each of its threads went to calls of them in nxdk's library):
+ * fabs and fabsf clear the sign bit, as the library does; sqrtf is sqrtss, the correctly rounded single square root,
+ * which is what the XDK's sqrtf, (float)sqrt((double)x) on the x87, always gave (a square root rounded first to 53
+ * or 64 bits and then to 24 is rounded correctly: 53 >= 2 * 24 + 2). sqrt, floor and ceil stay the library's.
+ *
  * On 32-bit (build-pc/lin) and Xbox 360, this header is a pure #include_next pass-through.
  */
 #include_next <math.h>
+
+#if defined(HALO3_VMX_INLINE) && !defined(HALO3_64BIT) && !defined(PORT_SDK_MATH_H)
+#define PORT_SDK_MATH_H
+#ifdef __cplusplus
+extern "C" {
+__attribute__((always_inline)) inline double __cdecl fabs(double _X)
+{
+    return __builtin_fabs(_X);
+}
+}
+#else
+static __attribute__((always_inline)) inline double port_math_fabs(double _X)
+{
+    return __builtin_fabs(_X);
+}
+#define fabs(x) port_math_fabs((x))
+#endif
+/* (fabsf of any argument: rounding to a float and taking the magnitude give the same in either order) */
+static __attribute__((always_inline)) inline float port_math_fabsf(float _X)
+{
+    return __builtin_fabsf(_X);
+}
+/* sqrtf of a float is sqrtss; of anything else (a double expression, which a float would round first) it stays the
+XDK's (float)sqrt((double)x) */
+#ifdef __cplusplus
+extern "C++" {
+static __attribute__((always_inline)) inline float port_math_sqrtf(float _X)
+{
+    return __builtin_elementwise_sqrt(_X);
+}
+static __attribute__((always_inline)) inline float port_math_sqrtf(double _X)
+{
+    return (float)sqrt(_X);
+}
+template <typename port_math_type>
+static __attribute__((always_inline)) inline float port_math_sqrtf(port_math_type _X)
+{
+    return (float)sqrt((double)_X);
+}
+}
+#else
+static __attribute__((always_inline)) inline float port_math_sqrtf(double _X)
+{
+    const float single = (float)_X;
+    if ((double)single == _X)
+        return __builtin_elementwise_sqrt(single);
+    return (float)sqrt(_X);
+}
+#endif
+#undef fabsf
+#undef sqrtf
+#define fabsf(x) port_math_fabsf((x))
+#define sqrtf(x) port_math_sqrtf((x))
+#endif /* HALO3_VMX_INLINE && !HALO3_64BIT && !PORT_SDK_MATH_H */
 
 #if defined(HALO3_64BIT) && !defined(PORT_SDK_MATH_H)
 #define PORT_SDK_MATH_H

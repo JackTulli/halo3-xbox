@@ -480,6 +480,10 @@ static __forceinline bool pregame_setup_controller_in_use(const c_controller_int
 // XDK C++03 unions cannot contain game_options or c_game_variant constructors.
 // These overlapping buffers are filled by the storage and setup APIs.
 
+extern "C" bool port_campaign_unlock_all(void);                         // port (night camp 01): tu/blamlibxbox/levels.cpp
+extern "C" bool port_campaign_map_on_disc(long map_id);
+extern "C" long port_campaign_first_map_on_disc(long campaign_id); // port (night camp 01)
+
 // @address 0x4a2f48 gui_pregame_setup_manager_apply_pending_setup
 extern "C" void gui_pregame_setup_manager_apply_pending_setup(c_gui_pregame_setup_manager *manager, s_pregame_setup_params *setup)
 {
@@ -500,7 +504,7 @@ extern "C" void gui_pregame_setup_manager_apply_pending_setup(c_gui_pregame_setu
     case _gui_game_mode_campaign: {
         s_campaign_setup_data *campaign = &setup->data.campaign;
         long campaign_id = 1;
-        long map_id = 0xbbd;
+        long map_id = port_campaign_first_map_on_disc(1); // port (night camp 01): retail 0xbbd (005_intro)
         long difficulty = -1;
         long primary_skulls = 0;
         long secondary_skulls = 0;
@@ -569,6 +573,12 @@ extern "C" void gui_pregame_setup_manager_apply_pending_setup(c_gui_pregame_setu
                 }
             }
         }
+        if (setup_valid && !port_campaign_map_on_disc(map_id)) { // port (night camp 01): a saved game of a level not on this disc
+            setup_valid = false;
+            campaign_id = 1;
+            map_id = port_campaign_first_map_on_disc(1);
+            insertion_point = 0;
+        }
         if (!setup_valid) {
             if (!(campaign->valid && campaign->campaign_id >= 0
                 && campaign->difficulty >= 0 && campaign->difficulty < 4 && campaign->map_id >= 0)) {
@@ -580,7 +590,7 @@ extern "C" void gui_pregame_setup_manager_apply_pending_setup(c_gui_pregame_setu
                 campaign = &request_setup.campaign;
             }
             difficulty = campaign->difficulty;
-            if (campaign->campaign_id == 1 && campaign->map_id == 0xbbd) {
+            if (campaign->campaign_id == 1 && campaign->map_id == 0xbbd && port_campaign_map_on_disc(0xbbd)) {
                 campaign_id = 1;
                 map_id = 0xbbd;
             }
@@ -592,7 +602,9 @@ extern "C" void gui_pregame_setup_manager_apply_pending_setup(c_gui_pregame_setu
                         short insertion = levels_get_campaign_map_index(campaign->campaign_id, campaign->map_id);
                         bool usable = false;
                         if (insertion >= 0 && insertion < 32)
-                            usable = (((1 << (insertion & 31)) & ((unsigned long *)controller)[(insertion >> 5) + 41]) != 0);
+                            usable = port_campaign_unlock_all() // port (night camp 01)
+                                || campaign->map_id == port_campaign_first_map_on_disc(campaign->campaign_id)
+                                || (((1 << (insertion & 31)) & ((unsigned long *)controller)[(insertion >> 5) + 41]) != 0);
                         if (usable) {
                             campaign_id = campaign->campaign_id;
                             map_id = campaign->map_id;
@@ -608,9 +620,10 @@ extern "C" void gui_pregame_setup_manager_apply_pending_setup(c_gui_pregame_setu
         if (map_name[0])
             map_set = network_squad_session_set_map((e_campaign_id)campaign_id, (e_map_id)map_id, map_name);
         if (!map_set) {
-            levels_get_map_scenario_path(_campaign_id_pre_game_fallback, _map_id_pre_game_fallback, map_name, 256);
+            long fallback_map_id = port_campaign_first_map_on_disc(_campaign_id_pre_game_fallback); // port (night camp 01)
+            levels_get_map_scenario_path(_campaign_id_pre_game_fallback, fallback_map_id, map_name, 256);
             if (map_name[0])
-                network_squad_session_set_map(_campaign_id_pre_game_fallback, _map_id_pre_game_fallback, map_name);
+                network_squad_session_set_map(_campaign_id_pre_game_fallback, (e_map_id)fallback_map_id, map_name);
         }
         network_squad_session_set_campaign_difficulty((e_campaign_difficulty_level)difficulty);
         network_squad_session_set_campaign_metagame_scoring(metagame_scoring);

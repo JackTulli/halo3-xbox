@@ -1,0 +1,42 @@
+!!VP1.1
+# XR_WATER.VP
+#
+# A level's water, the full way (xr_water.c): a moving normal map over the
+# surface, and through it the reflection of a cube map of the sky, a pixel at a
+# time (the NV2A's dot-product reflection: Direct3D 8's texm3x3vspec).
+#
+# The vertex is a world position (three floats) and a colour whose alpha is
+# how much of the water's own colour covers what lies under it there.
+#
+# Stage 0 reads the normal map at the world position's x and y, turned so that
+# the map's x lies along the wind, scaled and moved. Stages 1 to 3 get the rows
+# of the matrix that turns the map's normal into a world direction (the water
+# lies flat: the map's x and y turned back and scaled by the waves' height, z
+# as it is) with the vector from the vertex to the eye in their fourth
+# components, as that reflection wants them.
+#
+# c[76] to c[79]  world to clip space, a row each (the game's view and projection)
+# c[80]           clip space to the frame buffer: the x, y and depth scales (w 0)
+# c[81]           the frame buffer's offsets (w 0)
+# c[82]           the normal map's u: the world position's x, y, z scales, and the offset
+# c[83]           the eye's position (w 0)
+# c[84] to c[86]  the matrix's rows (w 0)
+# c[87]           (0, 0, 0, 1) (an instruction reads one constant: it is copied to a register first)
+# c[88]           the normal map's v, as c[82]
+DPH R3.x, v[OPOS], c[76];
+DPH R3.y, v[OPOS], c[77];
+DPH R3.z, v[OPOS], c[78];
+DPH R3.w, v[OPOS], c[79];
+MUL R3.xyz, R3, c[80];
+RCC R1.x, R3.w;
+MAD o[HPOS].xyz, R3, R1.x, c[81];
+MOV o[HPOS].w, R3.w;
+DPH o[TEX0].x, v[OPOS], c[82];
+DPH o[TEX0].y, v[OPOS], c[88];
+ADD R0, c[83], -v[OPOS];
+MOV R4, c[87];
+MAD o[TEX1], R0.x, R4, c[84];
+MAD o[TEX2], R0.y, R4, c[85];
+MAD o[TEX3], R0.z, R4, c[86];
+MOV o[COL0], v[COL0];
+END

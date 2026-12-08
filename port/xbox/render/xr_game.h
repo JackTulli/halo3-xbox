@@ -1,0 +1,355 @@
+/*
+XR_GAME.H
+
+What the game's hooked units call (port/xbox/render/hooks): the renderer as
+the game's seams see it. Plain C types and the game's own numbers (its
+primitive types, blend modes, sampler modes), so a hooked unit needs no
+header of ours: each declares the few functions it calls, as below, and
+passes what it has in hand. xr_game.c turns that into the renderer's draws.
+
+The hooked units are compiled as the game is (the Xbox 360 SDK's headers);
+xr_game.c as the console layer is. Nothing here names a type of either.
+*/
+
+#ifndef __HALO3_XBOX_XR_GAME_H
+#define __HALO3_XBOX_XR_GAME_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---------- the frame (c_rasterizer::begin_frame and end_frame) */
+
+/* begins the frame and clears it (black; the depth buffer to far) */
+void xr_game_frame_begin(void);
+/* the frame to the display */
+void xr_game_frame_end(void);
+
+/* ---------- textures
+
+A texture is named by the address of the game's texture header (the Xbox
+360 D3DBaseTexture a c_rasterizer_texture_ref holds; NULL, 0 or -1 for
+none). Headers the map's tags carry are converted from the Xbox 360's
+layout at their first draw. A texture the game makes and fills itself (the
+font cache's glyph texture) is told here first: its texels are in the
+processor's byte order, and where its rows are plain the GPU reads them in
+place. */
+
+/* the game made this texture and writes its texels itself */
+void xr_game_host_texture(const void *texture_header);
+/* it wrote into it since the last draw */
+void xr_game_host_texture_changed(const void *texture_header);
+/* the game freed it */
+void xr_game_host_texture_gone(const void *texture_header);
+
+/* ---------- screen geometry
+
+vertices: the game's rasterizer_vertex_screen (x, y, u, v as floats, then a
+0xAARRGGBB colour: 20 bytes), positions in clip space as the game's screen
+code leaves them. primitive: the Xbox 360's D3DPRIMITIVETYPE (4 a triangle
+list, 5 a fan, 6 a strip, 13 a quad list). blend_mode: the game's
+c_rasterizer::e_alpha_blend_mode. filter_mode: its e_sampler_filter_mode (0
+trilinear, 1 point, 2 bilinear, 3 to 6 anisotropic). address_mode: its
+e_sampler_address_mode (0 wrap, 1 clamp, 2 mirror, 3 border), or -1 for the
+default (clamp). shader: the explicit shader's index in the rasterizer
+globals the game would have drawn with (2 the default screen shader, 63
+emblems, 88 custom bitmaps), or -1 for the default. */
+
+enum
+{
+	XR_GAME_TRIANGLE_LIST = 4,
+	XR_GAME_TRIANGLE_FAN = 5,
+	XR_GAME_TRIANGLE_STRIP = 6,
+	XR_GAME_QUAD_LIST = 13
+};
+
+/* The window the game's clip space spans for the screen draws that follow:
+a rectangle of the game's screen in the game's pixels (the player view's
+window_pixel_bounds moved by its window_offset, or the whole screen), and
+that screen's size (c_rasterizer::render_globals), from which it is scaled
+to the frame buffer. The game normalised its vertices against this
+rectangle; on the Xbox 360 the Direct3D viewport was set to it. A player
+view's window_pixel_bounds start at its own surface's corner (0, 0): the
+Xbox 360 drew each view of a split screen into a surface of its own and
+copied it to its place on the screen afterwards, at window_offset
+(c_player_view::setup_camera, screen_postprocess_blit_player_view). Here
+every view is drawn straight into the one back buffer, so the caller adds
+the offset. Draws are also cut to the window (the scissor). Lasts until set
+again; a frame starts with the whole screen. */
+void xr_game_set_window(long x0, long y0, long x1, long y1, long screen_width, long screen_height);
+
+void xr_game_draw_screen(long primitive, const void *vertices, long vertex_count, const void *texture_header,
+	long blend_mode, long filter_mode, long address_mode, long shader);
+/* (not one of the game's explicit shaders: the vertices' colour alone, its alpha times the texture's alpha) */
+#define XR_GAME_SHADER_TEXTURE_ALPHA 1000
+
+/* ---------- meshes (render_mesh_part)
+
+One part of a mesh, as render_mesh_part has it in hand: where its vertices
+and indices are, what the game set for the Xbox 360's vertex shaders (which
+this renderer's own programs take over: the view and projection, the
+compression, the nodes), and the few things of the material this renderer
+draws with. The game's own numbers throughout; xr_game.c turns them into
+the renderer's.
+
+The hooked unit declares this structure itself (it has no include path to
+this header): the two declarations must match, field for field. */
+
+struct xr_game_mesh
+{
+	/* the first vertex stream: the memory of its D3DVertexBuffer */
+	const void *vertices;
+	long vertex_stride;
+	long vertex_count;
+	long vertex_type;              /* the mesh's e_vertex_type: 0 world, 1 rigid, 2 skinned */
+	/* the part's indices in its D3DIndexBuffer's memory (16 bits each) */
+	const unsigned short *indices;
+	long index_count;
+	long primitive_type;           /* c_rasterizer_index_buffer::e_primitive_type: 3 a triangle list, 5 a triangle strip */
+	/* the Xbox 360 vertex shader constants the game set */
+	const float *view_projection;  /* constants 0 to 3: world to clip space, the near plane at depth 1; NULL: the one last given to xr_game_set_view_projection */
+	const float *compression;      /* constants 12 to 14 (render_mesh_submit_compression); NULL for world vertices */
+	const float *nodes;            /* constants from 16: three rows of four floats a node; NULL for world vertices */
+	long node_count;
+	unsigned long nodes_serial;    /* changes with every submission of nodes */
+	/* the material (s_render_method_postprocess_definition) */
+	const void *texture_header;    /* its diffuse map's texture header; NULL for none */
+	float texture_transform[4];    /* that map's scale (u, v) and offset (u, v) */
+	long address_mode;             /* s_render_method_texture's: u in the low four bits, v in the next four */
+	long filter_mode;              /* its e_sampler_filter_mode */
+	long blend_mode;               /* alpha_blend_mode */
+	long alpha_test;               /* nonzero: the alpha test flag is set */
+	/* the pass's state on the game's device */
+	long cull_mode;                /* D3DCULL: 0 none, 2 clockwise, 6 counterclockwise */
+	long depth_test, depth_write;
+	/* for the count of surfaces drawn without a texture */
+	long material;                 /* the material's tag ('rm  ') */
+	long texture_state;            /* 0 a header was found; else how far the hook's search for the diffuse map got */
+	/* the material's diffuse colour (red, green, blue as the display shows them), which multiplies its diffuse
+	map and is all there is of a material without one; color_set 0: it has none */
+	float color[3];
+	long color_set;
+	/* baked light: 0 none; 1 a lightmap: its texture header, the vertices' coordinates in it (another vertex buffer
+	of light_stride bytes a vertex: two unsigned 16-bit numbers, 0 to 65535 across the texture) and the factor the
+	product is multiplied by */
+	long light_kind;
+	const void *light_texture_header;
+	const void *light_vertices;
+	long light_stride;
+	float light_scale;
+	/* (light_kind 2: a colour a vertex in light_vertices, four bytes (blue, green, red, alpha) at byte 4 of every
+	light_stride bytes; 3: one colour for the whole part, light_color; both times light_scale) */
+	float light_color[3];
+	/* with light_kind 1: a terrain's colour map (NULL: none): the diffuse map is then a detail map, and the
+	surface is four times their product */
+	const void *tint_texture_header;
+	/* (mpvis: h3_tintgain.py) how many times brighter that colour map is stored (1, 2 or 4; 0: 1) */
+	float tint_gain;
+	/* The Xbox 360 shader's change colours (a common shader's albedo "two change colour" or "four change colour"):
+	its change colour map (NULL: none), whose red, green, blue and alpha weigh the object's colours in, how many (2
+	or 4) and the colours (red, green, blue, 0 to 1): the surface is its map times the product of (1 - w + w * colour)
+	for each */
+	const void *change_texture_header;
+	long change_count;
+	float change_colors[4][3];
+	float change_transform[4];     /* the change colour map's scale (u, v) and offset (u, v) */
+	/* a surface that only glows (a common shader with a constant albedo and self-illumination, such as the weapons'
+	screens): texture_header is its self-illumination map, color its colour times its intensity; 1 the map's colour,
+	2 the map's colour times its alpha, 3 a meter (texture_header its map, color its "on" colour) */
+	long illum_kind;
+	float illum_off_color[3];      /* a meter's "off" colour */
+	float illum_meter_value;       /* and its value, 0 to 1 */
+	/* (h3_terrain.py) with tint_texture_header, the terrain material's layers (xr_game.c, "a terrain's layers";
+	NULL blend_texture_header: none): its blend map with its scale and offset and address mode; which layers
+	(material_0 to material_3, the blend map's red to alpha) are on (a bit each); the layer the diffuse map is a map
+	of (-1: none); and each layer's base map and detail map ([n][0], [n][1]; NULL: none, or the base map's entry
+	holds the colour map now), with their scales (u, v) and offsets (u, v), address and filter modes */
+	const void *blend_texture_header;
+	float blend_transform[4];
+	long blend_address_mode;
+	long terrain_layer_mask;
+	long terrain_grain_layer;
+	const void *layer_texture_header[4][2];
+	float layer_transform[4][2][4];
+	long layer_address_mode[4][2];
+	long layer_filter_mode[4][2];
+	/* (mpvis: h3_objlight.py) a part of an object (object_light_set nonzero): the level's light where the object
+	stands, as a lightmap texel there would hold it times the lightmap's factor (red, green, blue; the sun's about 1) */
+	long object_light_set;
+	float object_light[3];
+	/* (h3_fpshade) with object_light_set: the light's spherical harmonics (the game's order 3, s_geometry_sample's
+	first nine coefficients of red, green and blue), from which the renderer shades the object's surfaces by the way
+	they face (xr_game.c, "shading"); what the game's minimum (light_scale) multiplied the light by (1: nothing); and
+	whether the part is drawn in the first-person pass (the player's weapon and arms) */
+	long object_shade;
+	float object_sh[3][9];
+	float object_light_boost;
+	long first_person;
+};
+
+void xr_game_draw_mesh(const struct xr_game_mesh *mesh);
+
+/* ---------- water (render_water.cpp's hook; xr_water.c, WATER.md)
+
+One water part of a level's mesh, as the game's water renderer has it in hand. The Xbox 360 drew it as triangles
+whose corners its vertex shader fetched by number from two streams; the renderer gathers them once a mesh.
+The hooked unit declares this structure itself: the two declarations must match, field for field. */
+
+struct xr_game_water
+{
+	/* the mesh's first vertex stream (world vertices: the position, three floats, first) */
+	const void *vertices;
+	long vertex_stride;
+	long vertex_count;
+	/* its water streams: a triangle each (twelve bytes: for each corner a vertex of the first stream and a water
+	vertex, two 16-bit numbers), and a water vertex each (nine floats, the second the water's depth there) */
+	const void *triangles;
+	long triangle_count;
+	const void *water_vertices;
+	long water_vertex_count;
+	/* this part's run of those triangles */
+	long first_triangle;
+	long part_triangles;
+	const float *view_projection;  /* NULL: the one last given to xr_game_set_view_projection */
+	float eye[3];                  /* the camera's position */
+	float seconds;                 /* the game's clock */
+	/* the material ('rmw ') */
+	long material;                 /* its tag */
+	float color[3];                /* the water's own colour (water_diffuse) */
+	float fresnel;                 /* the mirror's share seen straight down (fresnel_coefficient) */
+	float murkiness;               /* how fast the bed fades with depth (water_murkiness) */
+	float bank_depth;              /* the depth at which the banks' fade ends (bankalpha_infuence_depth) */
+	float tile[2];                 /* its wave texture's scale (wave_slope_array) */
+	float scroll[2];               /* and drift, repeats a second */
+	float period;                  /* the seconds its wave animation took to repeat (time_warp) */
+	/* the level's sun, from the game's atmosphere: the direction to it (sun_set 0: none given) */
+	float sun[3];
+	long sun_set;
+};
+
+/* 0 off, 1 cheap, 2 full: HALO3_XBOX_WATER, or by the console's memory */
+long xr_game_water_mode(void);
+/* that mode from now on, whatever the setting says (for a settings page); -1: the setting's again */
+void xr_game_water_set_mode(long mode);
+/* nonzero: the hook asks the game's atmosphere for the level's sun and gives it with each part
+(HALO3_XBOX_WATER_LEVEL_SUN, 1 unless set; not when the settings place the sun themselves) */
+long xr_game_water_wants_sun(void);
+void xr_game_water_set_level_sun(long wanted);
+void xr_game_draw_water(const struct xr_game_water *water);
+
+/* ---------- particles (particle_block.cpp's hook; xr_particles.c, PARTICLES.md)
+
+The game's emitters decide what is born; the renderer keeps, moves and draws it. A particle is handed over at the
+seam where the Xbox 360 wrote it to its GPU; with the first particle of an emitter comes the emitter's look. The
+hooked unit declares these structures itself: the declarations must match, field for field. */
+
+#define XR_GAME_PARTICLE_SAMPLES 9
+#define XR_GAME_PARTICLE_FRAMES 16
+
+/* what an emitter's particles look like */
+struct xr_game_particle_look
+{
+	const void *texture_header;    /* the particle material's first texture; NULL: none */
+	long particle_tag;             /* the particle definition ('prt3') and its bitmap, for the log */
+	long bitmap_tag;
+	long blend_mode;               /* the material's alpha_blend_mode */
+	long billboard;                /* the definition's billboard style: 0 and 1 face the screen, 2 and 3 lie along the
+	                               particle's flight, 5 and 7 lie flat on the ground */
+	float sprite[4];               /* the sprite in units of the particle's size: a corner (x, y), then its size */
+	float frames[XR_GAME_PARTICLE_FRAMES][4];   /* its frames in the texture: a corner (u, v), then the size */
+	long frame_count;
+	float gravity, drag, spin_drag;   /* world units a second squared; shares of the speed and the spin lost a second */
+	/* over a particle's life, at XR_GAME_PARTICLE_SAMPLES ages from 0 to 1: the size's scale, the alpha, the colour
+	(red, green and blue, each its own row), the frame (0 to 1 across the frames, or a frame's number) and the
+	sprite's width against its height */
+	float scale[XR_GAME_PARTICLE_SAMPLES];
+	float alpha[XR_GAME_PARTICLE_SAMPLES];
+	float color[3][XR_GAME_PARTICLE_SAMPLES];
+	float frame[XR_GAME_PARTICLE_SAMPLES];
+	float aspect[XR_GAME_PARTICLE_SAMPLES];
+	/* (mpvis: h3_particle_alpha.py) a material whose albedo has an alpha map of its own: its base map and alpha map
+	(NULL: none), whether the base map's alpha multiplies too (the palettized ones: their index stands in for the
+	palette's alpha) and whether the alpha map covers the whole sprite (a billboard's) rather than each frame */
+	const void *base_header;
+	const void *alpha_header;
+	long alpha_product;
+	long alpha_billboard;
+};
+
+struct xr_game_particle
+{
+	unsigned long key;             /* its emitter: particles of one key share a look */
+	float position[3], velocity[3];
+	float age, inverse_lifespan;   /* 0 to 1; one over its seconds */
+	float rotation, spin;          /* radians; radians a second */
+	float size;                    /* world units */
+	float frame;                   /* its own frame for life, as the look's frame values; negative: the look's */
+	float color[4];                /* red, green, blue, alpha: multiplies the look's */
+	long transient;                /* nonzero: the game moves it itself and hands it over again every frame */
+};
+
+/* how many particles the renderer keeps (HALO3_XBOX_PARTICLES; 0: none) */
+long xr_game_particle_limit(void);
+/* nonzero: one of the last frame's views could see a sprite of that half size there. xr_game_particle_spawn asks
+itself; the hook asks first, with a size no sprite exceeds, before it works anything out for a particle. */
+int xr_game_particle_in_view(const float *position, float size);
+/* a point and a direction of the camera's own space (forward, left, up) into the world, with the last frame's first
+view's camera: for a first person effect's particles. 0: no view has been drawn yet. */
+int xr_game_particle_from_camera(float *position, float *velocity);
+/* nonzero: the renderer has no look for this key, and xr_game_particle_spawn must be given one */
+int xr_game_particle_wants_look(unsigned long key);
+void xr_game_particle_spawn(const struct xr_game_particle *particle, const struct xr_game_particle_look *look);
+/* moves the particles (once a frame) and draws them for a view: the camera's position, forward, left and up, and the
+game's clock in seconds. After the view's transparents; the window as the meshes' (xr_game_set_window). */
+void xr_game_particles_draw(const float *eye, const float *forward, const float *left, const float *up, float seconds);
+
+/* The view's screen effect, over what has been drawn of the view so far and before its interface: the game's
+render_objects_screen_effect_settings (eight channels: light intensity, primary and secondary hue, saturation,
+desaturation, brightness, exposure offset and bias; then the colour filter and the colour floor, three floats
+each). The Xbox 360 applied them in its last full-screen pass as one colour matrix
+(rasterizer_set_hue_saturation_constants): this renderer multiplies the frame by the filter (with the exposure and
+brightness scales) and takes the floor off it, as two blended rectangles over the window last given to
+xr_game_set_window. Saturation and hue are not applied. */
+void xr_game_screen_filter(const float *channels, const float *filter, const float *floor);
+
+/* A level's sky as a gradient (HALO3_XBOX_SKY=gradient, the console's default; "model" draws the map's sky object,
+which the converted maps no longer carry): from the horizon's colour up to the zenith's, behind everything else of
+the view; forward_up is the camera's forward vector's vertical part (-1 looking straight down to 1 straight up),
+which moves the horizon on the screen. Colours: HALO3_XBOX_SKY_ZENITH and HALO3_XBOX_SKY_HORIZON, RRGGBB. */
+int xr_game_sky_is_gradient(void);
+void xr_game_sky_gradient(float forward_up);
+
+/* The view and projection for the meshes that follow (render_setup_window):
+sixteen floats, world to clip space, clip x the first four times (x, y, z,
+1) and so on down to w; the near plane at clip depth 1. The Xbox 360 device
+took them as vertex shader constants 0 to 3; the console's shadow device
+does not keep those (its setter of several constants at once does nothing
+without a renderer behind it), so the game's function hands them over here. */
+void xr_game_set_view_projection(const float *matrix);
+
+/* How bright each family of materials is drawn: the texture's colour times
+this (1 by default, up to 2). The Xbox 360's frame went through an exposure
+and a tone curve that this renderer does not have; these are the plain
+constants in their place, one a family, to be set from a screenshot. */
+enum
+{
+	XR_GAME_MATERIALS_OPAQUE,      /* no blending (with or without the alpha test) */
+	XR_GAME_MATERIALS_BLENDED,     /* alpha blended over the frame */
+	XR_GAME_MATERIALS_ADDED,       /* added to the frame */
+	XR_GAME_MATERIALS_COUNT
+};
+void xr_game_set_material_scale(long family, float scale);
+
+/* ---------- memory the game's pager rewrote
+
+A page of a map's resources was read in or moved: [base, base + size) no
+longer holds what was converted from it. Any thread. (The game reports this
+to the PC renderer as port_vk_memory_streamed; the console's stub for that
+name, port/xbox/src/xbox_zero.c, should call this instead of doing nothing.) */
+void xr_game_memory_streamed(const void *base, unsigned long size);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

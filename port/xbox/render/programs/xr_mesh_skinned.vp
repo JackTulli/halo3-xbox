@@ -1,0 +1,70 @@
+!!VP1.1
+# XR_MESH_SKINNED.VP
+#
+# The game's skinned meshes (xr_mesh.c).
+#
+# As xr_mesh.vp, with the model to world step blended from four nodes: the
+# vertex carries four node numbers (v[NRML]: bytes, which the NV2A hands over
+# as 0 to 1) and four weights that add up to one (v[WGHT], likewise).
+#
+# The nodes are in the constant table from its entry 0, three rows a node. A
+# program reaches the table's entry A0 + n + 96 as c[A0.x + n], with n no
+# lower than -64: so the address register is given 3 * node - 32, and a
+# node's rows are c[A0.x - 64] to c[A0.x - 62].
+#
+# c[92]  x: 765, which turns a node number's byte as 0 to 1 into three times
+#        the node; y: -31.5, the -32 above and a half, so that the address
+#        register's rounding down lands on the whole number; z: 1
+#
+# The weights are divided by their sum first, as the game's own shader does.
+# A third of the vertices carry four bytes that add up to 256, not 255: used
+# as they are, they scale the blended WORLD position by 1.004, which 80 world
+# units from the map's origin is a third of a unit (a metre): the first
+# person arms' and legs' triangles pulled away from their bones.
+# (the others are xr_mesh.vp's; c[89] to c[91] are not read)
+SLT R1, v[OPOS], c[80].w;
+MAD R0, R1, c[82], v[OPOS];
+MUL R0, R0, c[83];
+ADD R0, R0, c[84];
+MAD R4, v[NRML], c[92].x, c[92].y;
+MOV R5, v[WGHT];
+DP4 R7.x, R5, c[92].z;
+RCP R7.x, R7.x;
+MUL R5, R5, R7.x;
+ARL A0.x, R4.x;
+DP4 R6.x, R0, c[A0.x - 64];
+DP4 R6.y, R0, c[A0.x - 63];
+DP4 R6.z, R0, c[A0.x - 62];
+MUL R2.xyz, R6, R5.x;
+ARL A0.x, R4.y;
+DP4 R6.x, R0, c[A0.x - 64];
+DP4 R6.y, R0, c[A0.x - 63];
+DP4 R6.z, R0, c[A0.x - 62];
+MAD R2.xyz, R6, R5.y, R2;
+ARL A0.x, R4.z;
+DP4 R6.x, R0, c[A0.x - 64];
+DP4 R6.y, R0, c[A0.x - 63];
+DP4 R6.z, R0, c[A0.x - 62];
+MAD R2.xyz, R6, R5.z, R2;
+ARL A0.x, R4.w;
+DP4 R6.x, R0, c[A0.x - 64];
+DP4 R6.y, R0, c[A0.x - 63];
+DP4 R6.z, R0, c[A0.x - 62];
+MAD R2.xyz, R6, R5.w, R2;
+MOV R2.w, R0.w;
+DP4 R3.x, R2, c[76];
+DP4 R3.y, R2, c[77];
+DP4 R3.z, R2, c[78];
+DP4 R3.w, R2, c[79];
+MUL R3.xyz, R3, c[80];
+RCC R1.x, R3.w;
+MAD o[HPOS].xyz, R3, R1.x, c[81];
+MOV o[HPOS].w, R3.w;
+SLT R1, v[TEX0], c[80].w;
+MAD R0, R1, c[85], v[TEX0];
+MUL R2, R0, c[94];
+ADD o[TEX1], R2, c[95];
+MUL R0, R0, c[86];
+ADD o[TEX0], R0, c[87];
+MOV o[COL0], c[88];
+END

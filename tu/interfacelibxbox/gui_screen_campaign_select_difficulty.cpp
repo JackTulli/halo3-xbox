@@ -112,6 +112,8 @@ extern "C" void gui_screen_campaign_select_difficulty_check_blocked(bool *blocke
     }
 }
 
+extern "C" long port_campaign_first_map_on_disc(long campaign_id); // port (night camp 01): tu/blamlibxbox/levels.cpp
+
 // @address 0x4c3660 ?difficulty_chosen_immediate@c_gui_screen_campaign_select_difficulty@@AAAXW4e_controller_index@@@Z
 void c_gui_screen_campaign_select_difficulty::difficulty_chosen_immediate(e_controller_index controller)
 {
@@ -131,7 +133,7 @@ void c_gui_screen_campaign_select_difficulty::difficulty_chosen_immediate(e_cont
                 GUI_SCREEN_CAMPAIGN_SELECT_DIFFICULTY_GET_LAST_SETUP(setup);
                 campaign_settings.difficulty_level = difficulty;
                 campaign_settings.campaign_id = (e_campaign_id)(1);
-                campaign_settings.map_id = (e_map_id)(3005);
+                campaign_settings.map_id = (e_map_id)port_campaign_first_map_on_disc(1); // port (night camp 01): retail 3005
                 campaign_settings.valid = true;
                 global_preferences_set_last_game_setup(&setup);
                 if (gui_pregame_setup_manager_initialize_squad_for_mode(0))

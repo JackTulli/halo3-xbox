@@ -1,3 +1,159 @@
+# Halo 3 for the original Xbox
+
+> **This branch is the build for stock 64 MB consoles** (multiplayer). The 128 MB build with the campaign is on
+> the [`xbox`](https://github.com/JackTulli/halo3-xbox) branch.
+
+A port of retail **Halo 3** (Xbox 360, 2007) back to the **original Xbox** (2001). It is built from
+[Aaron Summers' Halo 3 decompilation and PC port](https://github.com/summers-aaron/halo-3), with
+[nxdk](https://github.com/XboxDev/nxdk) and no Microsoft XDK. The game's code is the decompiled game, compiled for
+a 733 MHz Pentium III. The console layer and the NV2A renderer are new.
+
+**No game data is in this repository.** You need your own retail Halo 3 disc. The tools here convert its maps
+offline into something a console with 64 or 128 MB can load, and pack a disc image from your copy.
+
+This is a work in progress. The builds are tested in [xemu](https://xemu.app) and on a real 128 MB console.
+
+| | |
+|---|---|
+| ![Title menu](port/xbox/screenshots/title-menu.jpg) | ![Campaign lobby](port/xbox/screenshots/campaign-lobby.jpg) |
+| Title menu | Campaign lobby: every level on the disc can be picked |
+| ![Sierra 117](port/xbox/screenshots/sierra-117.jpg) | ![Crow's Nest](port/xbox/screenshots/crows-nest.jpg) |
+| Sierra 117 | Crow's Nest |
+| ![Crow's Nest cutscene](port/xbox/screenshots/crows-nest-cutscene.jpg) | ![Crow's Nest hangar](port/xbox/screenshots/crows-nest-hangar.jpg) |
+| Crow's Nest cutscene | Crow's Nest hangar |
+
+## What works
+
+- **128 MB consoles** (upgraded memory, or xemu set to 128 MB): the main menu, the multiplayer maps and every
+  campaign level, from Arrival to the Epilogue. The campaign runs, but it is CPU-bound: fights with many AI drop
+  the frame rate. Optional AI throttling and distance level of detail settings help.
+- **Stock 64 MB consoles**: the main menu and multiplayer maps (Valhalla, Epitaph, Last Resort, Snowbound...) with
+  smaller textures. A few features are cut to fit. The campaign needs 128 MB.
+  [port/xbox/SMALL_CONSOLE.md](port/xbox/SMALL_CONSOLE.md) has the details. This build lives on the
+  [`xbox-64mb`](https://github.com/JackTulli/halo3-xbox/tree/xbox-64mb) branch.
+- **Rendering**: the renderer in [port/xbox/render](port/xbox/render) is an NV2A renderer fed from the game's own
+  data. It uses baked lightmaps, simplified shaders, Halo CE-sized textures, particles, water and skies. It renders
+  at 640x480 with 480p and 16:9, and has a field-of-view setting.
+- **Sound**: XMA is transcoded offline into sound banks (`.h3s`) that the console streams.
+- **Network**: System Link, also with the PC port on the same network. A SlopBox Live account screen opens with
+  BACK+START. It is off unless `HALO3_LIVE_SERVER` names a server.
+- **Saves**: profiles and settings are kept on the console's hard disk.
+
+Multiplayer on a 128 MB console:
+
+| | |
+|---|---|
+| ![Isolation](port/xbox/screenshots/isolation.jpg) | ![Sandtrap](port/xbox/screenshots/sandtrap.jpg) |
+| Isolation | Sandtrap |
+| ![High Ground](port/xbox/screenshots/high-ground.jpg) | ![Narrows](port/xbox/screenshots/narrows.jpg) |
+| High Ground | Narrows |
+| ![The Pit](port/xbox/screenshots/the-pit.jpg) | ![Construct](port/xbox/screenshots/construct.jpg) |
+| The Pit | Construct |
+| ![Snowbound](port/xbox/screenshots/snowbound.jpg) | ![Guardian](port/xbox/screenshots/guardian.jpg) |
+| Snowbound | Guardian |
+
+On a stock 64 MB console:
+
+| | |
+|---|---|
+| ![Last Resort at 64 MB](port/xbox/screenshots/64mb-last-resort.jpg) | ![Snowbound at 64 MB](port/xbox/screenshots/64mb-snowbound.jpg) |
+| Last Resort | Snowbound |
+
+## The two machines
+
+|                | Xbox 360 (Halo 3's target)       | Original Xbox (this port)                 |
+|----------------|----------------------------------|-------------------------------------------|
+| CPU            | 3 PowerPC cores, 3.2 GHz, VMX128 | 1 Pentium III-class core, 733 MHz, SSE1   |
+| Memory         | 512 MB shared                    | 64 MB shared (128 MB on upgraded consoles) |
+| GPU            | Xenos, unified shaders, EDRAM    | NV2A: vertex programs, register combiners |
+
+The 34,725 Xenos shader permutations cannot run on the NV2A, so the renderer draws the game's meshes, terrain,
+water, particles, skies and HUD with its own programs. Maps are too big to convert at load time on the console:
+textures are cut down and re-tiled for the NV2A, sounds banked, geometry stripped and resources repacked offline.
+The game pages its streamed resources in and out of a fixed block. [port/xbox/PLAN.md](port/xbox/PLAN.md) and
+[port/xbox/RENDERER.md](port/xbox/RENDERER.md) describe the design.
+
+## Building
+
+You need Linux (or WSL2) with Docker, and the retail disc image (`.iso`). Extract `default.xex` from it into a
+folder such as `~/halo3-disc`.
+
+```bash
+# 1. The upstream build image, then the Xbox image (nxdk pinned, with the Halo CE Xbox port's patches)
+docker build -t localhost/halo3-pc-build:debian11-llvm22 -f port/build/container/Containerfile port/build/container
+docker build -t localhost/halo3-xbox-build -f port/xbox/container/Containerfile port/xbox/container
+
+# 2. default.pe from the disc's default.xex
+docker run --rm -v "$PWD:/src" -v ~/halo3-disc:/retail -w /src localhost/halo3-xbox-build bash -c '
+  odin build port/tools/xex2pe -out:/tmp/xex2pe -o:speed && /tmp/xex2pe /retail/default.xex /retail/default.pe'
+
+# 3. Configure, build the libraries and link build-xbox/xbe/default.xbe
+docker run --rm -v "$PWD:/src" -v ~/halo3-disc:/retail -w /src localhost/halo3-xbox-build bash -c '
+  cmake -S port/build -B build-xbox -G Ninja --toolchain port/build/toolchains/i686-xbox-nxdk.cmake \
+        -DCMAKE_BUILD_TYPE=Release -DHALO3_RETAIL_PE=/retail/default.pe &&
+  ninja -C build-xbox halo3_game halo3_runtime halo3_sdk halo3_data halo3_xbox &&
+  port/xbox/build/link-xbox.sh build-xbox /retail/default.pe'
+```
+
+### Converting maps
+
+Copy the retail maps you want out of the disc image into a folder (`python3 port/xbox/tools/iso_get.py get
+halo3.iso <folder> maps/010_jungle.map`, or any xISO tool). Then run the converter on each map, and the sound
+banker on each map whose sounds you want. Both read `HALO3_DISC` for `default.xex`, which holds the maps'
+checksum salt. For example, a campaign level for a 128 MB console, with the options the campaign discs use:
+
+```bash
+cd port/xbox/tools
+export HALO3_DISC=~/halo3-disc
+R=~/halo3-maps        # the retail maps
+python3 h3x_resources.py $R/010_jungle.map ../../../local/h3x/010_jungle.map --jobs 3 \
+  --sound=none --ui-side=128 --ui-halve=1 --policy=bump=none \
+  "--side=ui\halox\common\common_bitmaps\emblems=32" \
+  "--side=ui\halox\start_menu\panes\common\start_menu_emblems_ui=32" \
+  --drop-flocks "--drop=objects\characters\dervish\fp\*" \
+  @look/tier_a.args --geometry-strip all --geometry-light-words 0,1 --half-pairs none
+python3 h3x_sound.py $R/010_jungle.map ../../../local/h3x/010_jungle.h3s
+```
+
+[port/xbox/tools/H3X_RESOURCES.md](port/xbox/tools/H3X_RESOURCES.md) explains the converter and its checkers
+(`h3x_verify.py`, `h3x_swapcheck.py`, `h3x_nativecheck.py`, `h3x_geometry_check.py`).
+[port/xbox/tools/look](port/xbox/tools/look) has the option sets for the main menu and the multiplayer maps on
+128 MB. A 64 MB console's maps are converted without them ([SMALL_CONSOLE.md](port/xbox/SMALL_CONSOLE.md)).
+
+### Packing a disc
+
+Run this inside the Xbox image, which has nxdk's `extract-xiso`:
+
+```bash
+python3 port/xbox/tools/xbox_disc.py --xbe build-xbox/xbe/default.xbe --retail halo3.iso --out halo3-xbox.iso \
+  --replace maps/mainmenu.map=local/h3x/mainmenu.map     --replace maps/mainmenu.h3s=local/h3x/mainmenu.h3s \
+  --replace maps/riverworld.map=local/h3x/riverworld.map --replace maps/riverworld.h3s=local/h3x/riverworld.h3s \
+  --replace maps/010_jungle.map=local/h3x/010_jungle.map --replace maps/010_jungle.h3s=local/h3x/010_jungle.h3s
+```
+
+Each `--replace` puts a converted file on the disc in place of the retail one. A map outside the default list
+(main menu, Valhalla) is added together with its `.mapinfo`. Everything else (`shared.map`, the fonts, the map
+pictures) comes straight from your retail image. `--setting NAME=VALUE` writes console settings into the disc's
+`halo3-xbox.txt` (for example `HALO3_XBOX_FPS_COUNTER=1`, `HALO3_XBOX_FOV=90`, `HALO3_XBOX_AI_THROTTLE=1`). A
+`halo3.ini` beside `default.xbe` works too, as on the PC port. To run from the hard disk, copy the disc's files
+to a folder such as `E:\Games\Halo3`.
+
+## Credits
+
+- [Aaron Summers](https://github.com/summers-aaron/halo-3): the decompilation and the PC port this is built on.
+  The rest of this file is that project's README.
+- [nxdk](https://github.com/XboxDev/nxdk) and pbkit: the original Xbox toolchain and GPU push buffer library.
+- The console layer follows [halo-ce-universal](https://github.com/JackTulli/halo-ce-universal)'s port of Halo CE
+  back to the Xbox.
+- [xemu](https://xemu.app): the emulator used for most of the testing.
+- The UI lettering is the Ubuntu font, under the Ubuntu Font Licence
+  ([port/xbox/render/UIFONT_LICENCE.txt](port/xbox/render/UIFONT_LICENCE.txt)).
+
+Halo is a trademark of Microsoft. This project is not affiliated with or endorsed by Microsoft, Bungie or 343
+Industries.
+
+---
+
 # Halo 3 PC Port
 
 Native 64-bit (`x86_64`) PC port of retail **Halo 3 (Xbox 360, 2007)** built from a **100% byte-matching decompilation** of the original Xbox 360 retail image (`default.xex`, Title ID `4D5307E6`, SHA-256 `98743335129649210f5ef8b1c11b20e9d68beb441e563b7f7369842a5a140899`) and a clean-room implementation of the Xbox 360 runtime.

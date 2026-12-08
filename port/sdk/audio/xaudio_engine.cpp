@@ -47,19 +47,29 @@
 #include <math.h>
 #include "port_audio.h"
 #include "xma_decoder.h"
+#if defined(PORT_XBOX)
+#include "../../xbox/include/xbox_sound.h"
+#endif
 
 namespace {
 
 enum e_voice_type { k_voice_source, k_voice_submix, k_voice_master };
 
 const DWORD k_voice_magic = 0x58415644; // 'XAVD'
+#if defined(PORT_XBOX)
+// the console: the game's source voices queue two packets and its largest channel map is 6 x 6 (every voice carries
+// these arrays: smaller ones are most of its size)
+const DWORD k_max_packets = 4;
+const DWORD k_max_map_entries = 36;
+#else
 const DWORD k_max_packets = 64;
+const DWORD k_max_map_entries = 64;
+#endif
 const DWORD k_frame_samples = 256;
 const DWORD k_frame_rate = 48000;
 const DWORD k_max_channels = 8;
 const DWORD k_master_channels = 6;
 const DWORD k_max_outputs = 8;
-const DWORD k_max_map_entries = 64;
 const DWORD k_max_effects = 8;
 const DWORD k_max_streams = XAUDIOXMASTREAMCOUNT_MAX;
 
@@ -74,7 +84,13 @@ struct s_route_entry {
 struct s_route {
     s_voice *destination;
     DWORD count;
+#if defined(PORT_XBOX)
+    // (as many entries as the route's channel map has: most of a voice's size was 8 routes of 36 entries each)
+    s_route_entry *entries;
+    DWORD capacity;
+#else
     s_route_entry entries[k_max_map_entries];
+#endif
 };
 
 struct s_frame_buffer {
@@ -117,6 +133,10 @@ struct s_packet {
     DWORD loops_left;   // XAUDIOLOOPCOUNT_INFINITE for ever
     DWORD position;     // the next sample to read
     bool prepared;      // the voice's XMA streams are on this packet's data
+#if defined(PORT_XBOX)
+    bool is_token;      // the console's sound bank plays it (xs_token_packet)
+    xbox_sound_token token;
+#endif
 };
 
 struct s_voice {
@@ -165,6 +185,17 @@ struct s_voice {
     double trace_energy;
     float trace_out_peak[k_max_outputs], trace_out_gain[k_max_outputs];
     double trace_out_energy[k_max_outputs];
+#if defined(PORT_XBOX)
+    // the console's sound (xs_render): what each input channel reaches the two speakers with this frame (xs_stamp:
+    // the frame they are of, plus one), and the voice's two decoded blocks of the bank's stream xs_stream from block
+    // xs_block (-1: none; xs_next: whether the second block was there when the window was made)
+    DWORD xs_stamp;
+    float xs_gain[k_max_channels][2];
+    DWORD xs_stream;
+    long xs_block;
+    bool xs_next;
+    short *xs_window; // (2 blocks of 64 frames, 2 channels: made at a source voice's first token)
+#endif
 };
 
 struct s_engine_callback {
@@ -188,6 +219,55 @@ s_effect_type g_effect_types[256];
 HANDLE g_thread;
 volatile LONG g_stop;
 float g_output[k_frame_samples * k_master_channels];
+
+// The original Xbox, until its sound output exists (the console layer's sink discards what it is given): the engine
+// keeps time and nothing else. Every voice still takes its buffers at the rate it would play them, loops them, and
+// makes the game's callbacks (a buffer's end, a loop, each frame's start and end), so the game's sound system sees
+// its sounds start, run and finish on time; but no XMA is decoded, nothing is resampled, no effect runs, nothing is
+// mixed and no output device is opened. Decoding and mixing sound nobody heard took a quarter of the processor in
+// the main menu (port/xbox/src/nx_profile.c). HALO3_XBOX_SOUND=1 runs the whole engine.
+// With the console's sound on (port/xbox/src/xbox_sound.c) the engine still only keeps time, but the voices that play
+// a token of the map's sound bank are also mixed (xs_render), and the output's thread runs the frames instead of the
+// clock. Its voices then have nothing the full engine needs: no XMA decoders, resampler buffers, effects or mix buffers.
+#if defined(PORT_XBOX)
+bool g_keep_time_only = true;
+bool g_xbox_sound;            // the console's output runs the frames (xs_fill)
+int g_xs_mix[2 * 256] __attribute__((aligned(16))); // the frame's stereo mix, 16-bit full scale << 4 (whole numbers: cheap)
+DWORD g_xs_mixed;             // the voices mixed into it
+DWORD g_xs_sources[9];        // source voices made, by channel count
+DWORD g_xs_voices, g_xs_bytes; // voices and their memory
+// what the mix costs, for the five-second line (xbox_sound_frame_end): the processor's cycles in the voices' sample
+// loops and in their blocks (fetched and decoded), the voices' frames of 48 kHz mixed and left silent (their stream's
+// block not read yet), the calls that mixed nothing as too quiet to hear or under the voice budget, and all calls
+unsigned long long g_xs_loop_cycles, g_xs_window_cycles;
+unsigned long g_xs_samples, g_xs_skipped_samples, g_xs_skipped, g_xs_over_budget, g_xs_calls;
+// the calls loud enough to mix by their loudness: from -12 dB up, -24, -36, -48 and -60 dB
+unsigned long g_xs_bands[5];
+// the voice budget (xbox_sound_voice_budget): the loudness (gain x volume) of each voice the last frame would have
+// mixed, and the loudness a voice needs in this one to be mixed -- the budget-th loudest of the last frame's
+float g_xs_levels[64], g_xs_threshold;
+DWORD g_xs_level_count;
+extern "C" void xaudio_xs_statistics(unsigned long long *loop_cycles, unsigned long long *window_cycles,
+    unsigned long *samples, unsigned long *skipped_samples, unsigned long *skipped, unsigned long *over_budget,
+    unsigned long *calls, unsigned long *bands)
+{
+    *loop_cycles = g_xs_loop_cycles;
+    *window_cycles = g_xs_window_cycles;
+    *samples = g_xs_samples;
+    *skipped_samples = g_xs_skipped_samples;
+    *skipped = g_xs_skipped;
+    *over_budget = g_xs_over_budget;
+    *calls = g_xs_calls;
+    for (int i = 0; i < 5; i++) {
+        bands[i] = g_xs_bands[i];
+        g_xs_bands[i] = 0;
+    }
+    g_xs_loop_cycles = g_xs_window_cycles = 0;
+    g_xs_samples = g_xs_skipped_samples = g_xs_skipped = g_xs_over_budget = g_xs_calls = 0;
+}
+#else
+const bool g_keep_time_only = false;
+#endif
 
 // ---- HALO3_AUDIO_TRACE=1: a diagnostic log of what each voice plays (stderr, "audio: " lines) -----------------------
 //
@@ -601,8 +681,8 @@ void create_effects(s_voice *voice, LPCXAUDIOVOICEFXCHAIN chain)
         s_effect &slot = voice->effects[voice->effect_count++];
         slot.effect = 0;
         slot.enabled = true;
-        if (init == 0)
-            continue;
+        if (init == 0 || g_keep_time_only)
+            continue; // (an engine that only keeps time runs no effect: the slot keeps its index, takes any parameter)
         const s_effect_type &type = g_effect_types[init->EffectId];
         if (type.create == 0)
             continue; // not registered: the slot keeps its index and does nothing
@@ -656,6 +736,22 @@ void destroy_effects(s_voice *voice)
 
 // ---- routing ------------------------------------------------------------------------------------------------------
 
+#if defined(PORT_XBOX)
+// room for `count` entries in a route (its old ones dropped)
+bool route_room(s_route &route, DWORD count)
+{
+    if (count > k_max_map_entries)
+        count = k_max_map_entries;
+    if (route.capacity >= count)
+        return true;
+    release(route.entries);
+    route.entries = (s_route_entry *)allocate(count * sizeof(s_route_entry));
+    route.capacity = route.entries != 0 ? count : 0;
+    g_xs_bytes += route.capacity * sizeof(s_route_entry);
+    return route.entries != 0;
+}
+#endif
+
 void set_outputs(s_voice *voice, LPCXAUDIOVOICEOUTPUT output)
 {
     voice->output_count = 0;
@@ -664,6 +760,12 @@ void set_outputs(s_voice *voice, LPCXAUDIOVOICEOUTPUT output)
         s_route &route = voice->outputs[voice->output_count++];
         route.destination = g_master;
         route.count = 0;
+#if defined(PORT_XBOX)
+        if (!route_room(route, voice->channels == 1 ? 2 : voice->channels)) {
+            voice->output_count--;
+            return;
+        }
+#endif
         if (voice->channels == 1) {
             s_route_entry left = {0, 0, 0.70710678f, 0.70710678f}, right = {0, 1, 0.70710678f, 0.70710678f};
             route.entries[route.count++] = left;
@@ -684,6 +786,10 @@ void set_outputs(s_voice *voice, LPCXAUDIOVOICEOUTPUT output)
         route.count = 0;
         if (entry.pChannelMap == 0 || entry.pChannelMap->paEntries == 0)
             continue;
+#if defined(PORT_XBOX)
+        if (!route_room(route, entry.pChannelMap->EntryCount))
+            continue;
+#endif
         for (DWORD k = 0; k < entry.pChannelMap->EntryCount && k < k_max_map_entries; k++) {
             const XAUDIOCHANNELMAPENTRY &map = entry.pChannelMap->paEntries[k];
             s_route_entry routed = {map.InputChannel, map.OutputChannel, map.Volume, map.Volume};
@@ -920,6 +1026,12 @@ HRESULT queue_packet(s_voice *voice, const s_packet &packet, XAUDIOSUBMITPACKET 
 
 void reset_fifo(s_voice *voice)
 {
+    if (voice->fifo == 0) {
+        // (a voice of the engine that only keeps time: position is the fraction of a sample its packet is past)
+        voice->fifo_frames = 0;
+        voice->position = 0.0;
+        return;
+    }
     for (DWORD c = 0; c < voice->channels; c++)
         voice->fifo[c] = 0.0f;
     voice->fifo_frames = 1;
@@ -937,7 +1049,7 @@ void flush_packets(s_voice *voice)
         call_packet_callback(voice, voice->on_complete, context, XAUDIOPACKETSTATUS_FLUSHED);
     }
     reset_fifo(voice);
-    for (DWORD s = 0; s < voice->stream_count; s++) {
+    for (DWORD s = 0; s < voice->stream_count && voice->streams != 0; s++) {
         // whatever comes next starts its data over
         voice->streams[s].carried_data = 0;
         voice->streams[s].carried_bytes = 0;
@@ -1063,7 +1175,7 @@ void read_xma(s_voice *voice, const s_packet &packet, DWORD from, DWORD count, f
 void prepare_packet(s_voice *voice, s_packet &packet)
 {
     packet.prepared = true;
-    if (!is_xma(voice))
+    if (!is_xma(voice) || voice->streams == 0)
         return;
     for (DWORD s = 0; s < voice->stream_count; s++) {
         s_xma_stream &stream = voice->streams[s];
@@ -1111,7 +1223,9 @@ DWORD pull(s_voice *voice, float *out, DWORD count)
         if (take > count - produced)
             take = count - produced;
         float *at = out + produced * voice->channels;
-        if (is_xma(voice))
+        if (g_keep_time_only)
+            ; // nothing reads the samples (render_source): the buffer's position moves on without them
+        else if (is_xma(voice))
             read_xma(voice, packet, packet.position, take, at);
         else
             read_pcm(voice, packet, packet.position, take, at);
@@ -1121,6 +1235,367 @@ DWORD pull(s_voice *voice, float *out, DWORD count)
     }
     return produced;
 }
+
+#if defined(PORT_XBOX)
+// ---- the console's sound (port/xbox/src/xbox_sound.c) -------------------------------------------------------------
+
+// Source voices a light engine makes, by channel count: enough for what the console's sound banks hold (mono and
+// stereo sounds) and few, since every voice is processed every frame and costs memory (a console of 64 MB, whose
+// small set is footsteps, gunfire and clicks, has about a third as many)
+bool xs_source_allowed(DWORD channels)
+{
+    static const DWORD full[9] = {0, 24, 12, 2, 2, 2, 2, 2, 2}, small[9] = {0, 6, 4, 1, 1, 1, 1, 1, 1};
+    const DWORD *caps = xbox_sound_small() ? small : full;
+    if (channels > 8 || g_xs_sources[channels] >= caps[channels])
+        return false;
+    g_xs_sources[channels]++;
+    xbox_sound_engine_memory(g_xs_voices + 1, g_xs_bytes + sizeof(s_voice));
+    return true;
+}
+
+// The speakers' gains (front left, front right) of each input channel of a voice this frame, after the volumes the
+// game set: a source voice's direct path only (its outputs 0, the speakers, and 4, the direct path's low-pass;
+// sound_xaudio_xenon_mix_master.cpp: 1, 2 and 5 are the reverbs' sends, 3 and 6 special effects'), on through the
+// submix voices and their volumes to the master's six channels, folded to two (the centre and rear at -3 dB each
+// side, the LFE left out).
+void xs_voice_gains(s_voice *voice)
+{
+    if (voice->xs_stamp == g_engine_frames + 1)
+        return;
+    voice->xs_stamp = g_engine_frames + 1;
+    for (DWORD c = 0; c < k_max_channels; c++)
+        voice->xs_gain[c][0] = voice->xs_gain[c][1] = 0.0f;
+    if (voice->type == k_voice_master) {
+        static const float fold[6][2] = {{1, 0}, {0, 1}, {0.7071f, 0.7071f}, {0, 0}, {0.7071f, 0}, {0, 0.7071f}};
+        for (DWORD c = 0; c < voice->channels && c < 6; c++) {
+            voice->xs_gain[c][0] = fold[c][0] * voice->volume;
+            voice->xs_gain[c][1] = fold[c][1] * voice->volume;
+        }
+        return;
+    }
+    for (DWORD r = 0; r < voice->output_count; r++) {
+        if (voice->type == k_voice_source && r != 0 && r != 4)
+            continue;
+        const s_route &route = voice->outputs[r];
+        s_voice *destination = route.destination != 0 ? route.destination : g_master;
+        xs_voice_gains(destination);
+        for (DWORD k = 0; k < route.count; k++) {
+            const s_route_entry &entry = route.entries[k];
+            if (entry.input >= voice->channels || entry.output >= destination->channels)
+                continue;
+            voice->xs_gain[entry.input][0] += entry.volume * destination->xs_gain[entry.output][0];
+            voice->xs_gain[entry.input][1] += entry.volume * destination->xs_gain[entry.output][1];
+        }
+    }
+    if (voice->type == k_voice_submix)
+        for (DWORD c = 0; c < voice->channels; c++) {
+            voice->xs_gain[c][0] *= voice->volume;
+            voice->xs_gain[c][1] *= voice->volume;
+        }
+}
+
+// A packet whose data is a token of the sound bank (xbox_sound_cache.cpp put it where the chunk's XMA would be): it
+// plays the token's samples, from the chunk's PlayBegin; its length is theirs, in the chunk's own sample timeline.
+bool xs_token_packet(s_voice *voice, s_packet &packet, DWORD play_begin)
+{
+    const xbox_sound_token *token = (const xbox_sound_token *)packet.data;
+    if (!g_keep_time_only || token == 0 || packet.bytes < sizeof(xbox_sound_token) ||
+        token->magic != XBOX_SOUND_TOKEN_MAGIC || token->check != ~XBOX_SOUND_TOKEN_MAGIC || token->data_rate == 0)
+        return false;
+    packet.token = *token;
+    packet.is_token = true;
+    packet.prepared = true;
+    packet.bytes = sizeof(xbox_sound_token); // (nothing looks past the token for XMA frames)
+    packet.end = token->begin + (DWORD)(((unsigned long long)token->count * token->native_rate + token->data_rate - 1) /
+                                         token->data_rate);
+    packet.position = play_begin > token->begin ? play_begin : token->begin;
+    if (packet.position > packet.end)
+        packet.position = packet.end;
+    packet.loop_begin = packet.loop_end = 0;
+    // (a streamed stream's ring: the voice's from where it starts, or, behind a packet the voice still plays, a ring
+    // claimed ahead of it)
+    if (g_xbox_sound) {
+        const unsigned long long into = (unsigned long long)(packet.position - token->begin) * token->data_rate /
+                                        (token->native_rate != 0 ? token->native_rate : token->data_rate);
+        xbox_sound_prefetch(voice, token->stream, (unsigned long)((token->first + into) / XBOX_SOUND_BLOCK_FRAMES),
+            voice->packet_count != 0);
+    }
+    return true;
+}
+
+// The voice's two decoded blocks from `block` on (the next one decoded alone when the voice moves on by one). Returns
+// whether the first is there (a streamed block the reader has not brought yet is silence until it is).
+bool xs_window(s_voice *voice, DWORD stream, long block, DWORD channels)
+{
+    const DWORD half = XBOX_SOUND_BLOCK_FRAMES * channels;
+    if (voice->xs_stream == stream && voice->xs_block == block)
+        return true;
+    const unsigned long long started = __builtin_ia32_rdtsc();
+    bool whole = true;
+    // (the second block moves down only if it was there: one the reader had not brought when the window was made is
+    // fetched again, not played as the silence it was then)
+    if (voice->xs_stream == stream && voice->xs_block >= 0 && voice->xs_block + 1 == block && voice->xs_next) {
+        memcpy(voice->xs_window, voice->xs_window + half, half * sizeof(short));
+    } else if (!xbox_sound_block(voice, stream, (unsigned long)block, voice->xs_window)) {
+        memset(voice->xs_window, 0, half * sizeof(short));
+        whole = false;
+    }
+    voice->xs_next = xbox_sound_block(voice, stream, (unsigned long)block + 1, voice->xs_window + half) != 0;
+    if (!voice->xs_next)
+        memset(voice->xs_window + half, 0, half * sizeof(short));
+    voice->xs_stream = stream;
+    // (a block the streams' reader has not brought yet plays as silence and is asked for again at the next call)
+    voice->xs_block = whole ? block : -1;
+    xbox_sound_prefetch(voice, stream, (unsigned long)block, 0);
+    g_xs_window_cycles += __builtin_ia32_rdtsc() - started;
+    return whole;
+}
+
+// `count` output frames of a voice's window into the mix, all from its first block: `p` is the place in the window in
+// 6.26 (its frame, then 26 bits of fraction), moving `p_step` a frame; linear interpolation in 15 bits; the gains in
+// 12.20 (left 0, right 0, left 1, right 1), ramped by `g_step` a frame or constant. The sums of one frame at a time in
+// 32.32 in fewer instructions and registers (a Pentium III has seven); the step's last 6 bits are dropped within a
+// block, which moves the interpolation by at most 1/32768 of a frame (checked against the frame-at-a-time loop on
+// random full-scale noise: 0.3% of the mix's values differ, the most by -69 dB).
+template <int k_channels, bool k_ramp>
+static inline void xs_run(const short *window, DWORD p, DWORD p_step, int *mix, DWORD count, const int *g,
+    const int *g_step)
+{
+    int g0 = g[0], g1 = g[1], g2 = g[2], g3 = g[3];
+    const int d0 = g_step[0], d1 = g_step[1], d2 = g_step[2], d3 = g_step[3];
+    for (int *end = mix + 2 * count; mix < end; mix += 2, p += p_step) {
+        const short *x = window + (p >> 26) * k_channels;
+        const int t = (int)((p >> 11) & 0x7FFF);
+        const int a = x[0] + (((x[k_channels] - x[0]) * t) >> 15);
+        int l = a * (g0 >> 8), r = a * (g1 >> 8);
+        if (k_channels == 2) {
+            const int b = x[1] + (((x[3] - x[1]) * t) >> 15);
+            l += b * (g2 >> 8);
+            r += b * (g3 >> 8);
+        }
+        mix[0] += l >> 8;
+        mix[1] += r >> 8;
+        if (k_ramp) {
+            g0 += d0;
+            g1 += d1;
+            if (k_channels == 2) {
+                g2 += d2;
+                g3 += d3;
+            }
+        }
+    }
+}
+
+// n frames of a token's stream into g_xs_mix from frame j0, the voice's timeline at `position` moving `step` a frame.
+void xs_mix(s_voice *voice, const s_packet &packet, double position, double step, DWORD j0, DWORD n, float volume_from,
+    float volume_to, float fade)
+{
+    const xbox_sound_token &token = packet.token;
+    if (voice->xs_window == 0)
+        return;
+    g_xs_calls++;
+    const double ratio = (double)token.data_rate / (double)token.native_rate;
+    const DWORD channels = token.channels == 2 ? 2 : 1;
+    const double end = (double)(token.first + token.count) - 1.0;
+    double at = (double)token.first + (position - (double)token.begin) * ratio, at_step = step * ratio;
+    // the stream's channels to the speakers
+    float left[2], right[2];
+    if (channels == 1) {
+        float scale = voice->channels >= 2 ? 0.7071f : 1.0f;
+        left[0] = right[0] = 0.0f;
+        for (DWORD c = 0; c < voice->channels && c < 2; c++) {
+            left[0] += voice->xs_gain[c][0] * scale;
+            right[0] += voice->xs_gain[c][1] * scale;
+        }
+    } else {
+        for (DWORD c = 0; c < 2; c++) {
+            DWORD from = voice->channels >= 2 ? c : 0;
+            left[c] = voice->xs_gain[from][0] * (voice->channels >= 2 ? 1.0f : 0.5f);
+            right[c] = voice->xs_gain[from][1] * (voice->channels >= 2 ? 1.0f : 0.5f);
+        }
+    }
+    // (a voice too quiet to hear, under -60 dB at its loudest this frame -- a far ambience, a faded loop -- is not
+    // mixed; its streamed ring then idles, and another sound may take it)
+    {
+        float loudest = fabsf(left[0]) + fabsf(right[0]);
+        if (channels == 2)
+            loudest += fabsf(left[1]) + fabsf(right[1]);
+        const float volume = (volume_from > volume_to ? volume_from : volume_to) * (fade < 0.0f ? 1.0f : fade);
+        const float level = loudest * volume;
+        if (level < 0.001f) {
+            g_xs_skipped++;
+            return;
+        }
+        // (and one quieter than the voice budget's last of the frame before: under that many louder ones it is not
+        // heard, and each voice mixed costs the processor; its packets move on as if it played)
+        if (g_xs_level_count < sizeof(g_xs_levels) / sizeof(g_xs_levels[0]))
+            g_xs_levels[g_xs_level_count++] = level;
+        g_xs_bands[level >= 0.25f ? 0 : level >= 0.063f ? 1 : level >= 0.016f ? 2 : level >= 0.004f ? 3 : 4]++;
+        if (level < g_xs_threshold) {
+            g_xs_over_budget++;
+            return;
+        }
+    }
+    // Whole numbers from here (the Pentium III's x87 is slow per sample and xemu's is slower still): the stream's
+    // place in 32.32, the gains in 12.20 ramped linearly over the stretch (the volume's ramp and a stop's fade),
+    // linear interpolation in 15 bits, the sum at 16-bit full scale << 4.
+    DWORD j = 0;
+    if (at < (double)token.first)
+        j = (DWORD)ceil(((double)token.first - at) / at_step);
+    if (j >= n)
+        return;
+    at += (double)j * at_step;
+    if (at >= end)
+        return;
+    unsigned long long pos = (unsigned long long)(at * 4294967296.0);
+    const unsigned long long pos_step = (unsigned long long)(at_step * 4294967296.0);
+    const unsigned long long pos_end = (unsigned long long)(end * 4294967296.0);
+    float gain_at[2];
+    for (DWORD e = 0; e < 2; e++) {
+        DWORD frame = j0 + (e == 0 ? j : n - 1);
+        gain_at[e] = (volume_from + (volume_to - volume_from) * (float)(frame + 1) / (float)k_frame_samples) *
+                     (fade < 0.0f ? 1.0f : fade * (1.0f - (float)frame / (float)k_frame_samples));
+    }
+    int g[4], g_step[4]; // left 0, right 0, left 1, right 1
+    const DWORD span = n - 1 - j;
+    for (DWORD c = 0; c < 4; c++) {
+        const float speaker = (c & 1) ? right[c >> 1] : left[c >> 1];
+        float from = (c >> 1) < channels ? gain_at[0] * speaker : 0.0f, to = (c >> 1) < channels ? gain_at[1] * speaker : 0.0f;
+        from = from > 3.9f ? 3.9f : from < -3.9f ? -3.9f : from; // (two full-scale channels x 4 still fit 31 bits)
+        to = to > 3.9f ? 3.9f : to < -3.9f ? -3.9f : to;
+        g[c] = (int)(from * 1048576.0f);
+        g_step[c] = span != 0 ? (int)((to - from) * 1048576.0f / (float)span) : 0;
+    }
+    // Block by block: the run of output frames whose source frames lie in one block of the stream is mixed from the
+    // voice's window by a loop of its own (xs_run), in 32 bits; a block the reader has not brought yet is silence
+    // to its end, without the sums (a voice whose ring has not caught up costs only this).
+    const short *window = voice->xs_window;
+    int *mix = g_xs_mix + (j0 + j) * 2;
+    const bool ramp = (g_step[0] | g_step[1] | g_step[2] | g_step[3]) != 0;
+    const unsigned long long loop_started = __builtin_ia32_rdtsc();
+    const DWORD j_first = j;
+    while (j < n && pos < pos_end) {
+        const long block = (long)((DWORD)(pos >> 32) / XBOX_SOUND_BLOCK_FRAMES);
+        const unsigned long long base = (unsigned long long)block * XBOX_SOUND_BLOCK_FRAMES << 32;
+        const unsigned long long block_end = base + ((unsigned long long)XBOX_SOUND_BLOCK_FRAMES << 32);
+        const unsigned long long until = block_end < pos_end ? block_end : pos_end;
+        DWORD run = (DWORD)((until - pos + pos_step - 1) / pos_step);
+        if (run > n - j)
+            run = n - j;
+        if (run < 1)
+            run = 1;
+        if (xs_window(voice, token.stream, block, channels)) {
+            // (the place in the window in 6.26: the run stays in its first block's 64 frames)
+            const DWORD p = (DWORD)((pos - base) >> 6), p_step = (DWORD)(pos_step >> 6);
+            if (channels == 2) {
+                if (ramp)
+                    xs_run<2, true>(window, p, p_step, mix, run, g, g_step);
+                else
+                    xs_run<2, false>(window, p, p_step, mix, run, g, g_step);
+            } else {
+                if (ramp)
+                    xs_run<1, true>(window, p, p_step, mix, run, g, g_step);
+                else
+                    xs_run<1, false>(window, p, p_step, mix, run, g, g_step);
+            }
+        } else {
+            g_xs_skipped_samples += run;
+        }
+        if (ramp)
+            for (DWORD c = 0; c < 4; c++)
+                g[c] += g_step[c] * (int)run;
+        j += run;
+        pos += (unsigned long long)run * pos_step;
+        mix += 2 * run;
+    }
+    g_xs_samples += j - j_first;
+    g_xs_loop_cycles += __builtin_ia32_rdtsc() - loop_started;
+}
+
+// One frame of a source voice of the light engine: its packets move on as they would play (callbacks and all, as
+// render_source + pull do while keeping time), and the stretches that are tokens are mixed.
+void xs_render(s_voice *voice, float fade)
+{
+    double step = (double)voice->rate / (double)k_frame_rate * voice->pitch_scale *
+                  (voice->frequency_scale > 0.0f ? voice->frequency_scale : 1.0f);
+    if (step > voice->max_step)
+        step = voice->max_step;
+    if (step < 1.0 / 4096.0)
+        step = 1.0 / 4096.0;
+    const float volume_from = voice->applied_volume, volume_to = voice->volume;
+    double fraction = voice->position;
+    bool mixed = false, gains = false;
+    DWORD done = 0;
+    while (done < k_frame_samples && voice->packet_count != 0) {
+        s_packet &packet = voice->packets[voice->packet_head];
+        bool looping = packet.loops_left != 0 && packet.loop_end > packet.loop_begin && packet.position <= packet.loop_end;
+        DWORD limit = looping ? packet.loop_end : packet.end;
+        if (packet.position >= limit) {
+            if (looping) {
+                if (packet.loops_left != XAUDIOLOOPCOUNT_INFINITE)
+                    packet.loops_left--;
+                packet.position = packet.loop_begin;
+                call_packet_callback(voice, voice->on_loop, packet.context, XAUDIOPACKETSTATUS_SUCCESS);
+                continue;
+            }
+            void *context = packet.context;
+            voice->packet_head = (voice->packet_head + 1) % k_max_packets;
+            voice->packet_count--;
+            call_packet_callback(voice, voice->on_complete, context, XAUDIOPACKETSTATUS_SUCCESS);
+            continue;
+        }
+        double room = (double)(limit - packet.position) - fraction;
+        DWORD n = room <= step ? 1 : (DWORD)ceil(room / step);
+        if (n > k_frame_samples - done)
+            n = k_frame_samples - done;
+        if (g_xbox_sound && packet.is_token && xbox_sound_token_current(&packet.token)) {
+            if (!gains) {
+                xs_voice_gains(voice);
+                gains = true;
+            }
+            xs_mix(voice, packet, (double)packet.position + fraction, step, done, n, volume_from, volume_to, fade);
+            mixed = true;
+        }
+        double moved = fraction + (double)n * step;
+        DWORD whole = (DWORD)moved;
+        if (whole >= limit - packet.position) {
+            whole = limit - packet.position;
+            moved = (double)whole;
+        }
+        packet.position += whole;
+        voice->stream_position += whole;
+        fraction = moved - (double)whole;
+        done += n;
+    }
+    voice->position = fraction;
+    voice->applied_volume = volume_to;
+    if (mixed)
+        g_xs_mixed++;
+}
+
+void process_frame();
+
+// The output's thread (nx_audio.c, nx_apu.c): frames of 48 kHz 16-bit stereo, a frame of the engine for each 256.
+void xs_fill(short *out, unsigned long frames)
+{
+    // the mix (16-bit full scale << 4) x the volume (256 = whole) x 0.8 (headroom for many voices at once), in 16 bits
+    const int scale = xbox_sound_volume() * 4096 * 4 / 5; // (>> 24 below: / 16 / 256 x 0.8)
+    xbox_sound_engine_memory(g_xs_voices, g_xs_bytes);
+    for (unsigned long done = 0; done < frames; done += k_frame_samples, out += 2 * k_frame_samples) {
+        if (g_stop) {
+            memset(out, 0, 2 * k_frame_samples * sizeof(short));
+            continue;
+        }
+        EnterCriticalSection(&g_api_lock);
+        process_frame();
+        LeaveCriticalSection(&g_api_lock);
+        for (DWORD i = 0; i < 2 * k_frame_samples; i++) {
+            const long long value = ((long long)g_xs_mix[i] * scale) >> 24;
+            out[i] = (short)(value > 32767 ? 32767 : value < -32768 ? -32768 : (int)value);
+        }
+    }
+}
+#endif
 
 // ---- source voices ------------------------------------------------------------------------------------------------
 
@@ -1146,6 +1621,9 @@ void render_source(s_voice *voice, float fade)
 
     double position = voice->position;
     float volume_from = voice->applied_volume, volume_to = voice->volume;
+    if (g_keep_time_only)
+        position += (double)k_frame_samples * step; // the frame's worth of the voice's data, unheard
+    else
     for (DWORD j = 0; j < k_frame_samples; j++, position += step) {
         DWORD i = (DWORD)position;
         if (i + 2 >= need)
@@ -1194,11 +1672,18 @@ void process_source(s_voice *voice)
     if (!(voice->state & XAUDIOSOURCESTATE_STARTED))
         return;
     bool stopping = (voice->state & XAUDIOSOURCESTATE_STOPPING) != 0;
+#if defined(PORT_XBOX)
+    if (g_keep_time_only)
+        xs_render(voice, stopping ? 1.0f : -1.0f);
+    else
+#endif
     render_source(voice, stopping ? 1.0f : -1.0f);
-    run_effects(voice);
-    if (g_trace)
-        trace_frame(voice);
-    route(voice);
+    if (!g_keep_time_only) {
+        run_effects(voice);
+        if (g_trace)
+            trace_frame(voice);
+        route(voice);
+    }
     if (stopping) {
         voice->state &= ~(XAUDIOSOURCESTATE_STOPPING | XAUDIOSOURCESTATE_STARTED);
         if (g_trace)
@@ -1220,6 +1705,31 @@ void process_source(s_voice *voice)
 
 // ---- the frame ----------------------------------------------------------------------------------------------------
 
+#if defined(PORT_XBOX)
+// The voice budget for this frame from the last one's levels: with more voices than the budget, the loudness of the
+// budget-th loudest (a voice quieter than that is not mixed in this frame: xs_mix); else none.
+void xs_budget()
+{
+    const DWORD budget = (DWORD)xbox_sound_voice_budget(), count = g_xs_level_count;
+    g_xs_threshold = 0.0f;
+    if (budget != 0 && count > budget) {
+        float levels[sizeof(g_xs_levels) / sizeof(g_xs_levels[0])];
+        memcpy(levels, g_xs_levels, count * sizeof(float));
+        for (DWORD k = 0; k < budget; k++) {
+            DWORD loudest = k;
+            for (DWORD i = k + 1; i < count; i++)
+                if (levels[i] > levels[loudest])
+                    loudest = i;
+            const float level = levels[loudest];
+            levels[loudest] = levels[k];
+            levels[k] = level;
+        }
+        g_xs_threshold = levels[budget - 1];
+    }
+    g_xs_level_count = 0;
+}
+#endif
+
 void run_engine_callbacks(XAUDIOENGINECALLBACKTYPE type)
 {
     for (DWORD i = 0; i < sizeof(g_engine_callbacks) / sizeof(g_engine_callbacks[0]); i++)
@@ -1240,6 +1750,30 @@ void call_process_callback(s_voice *voice)
 void process_frame()
 {
     run_engine_callbacks(XAUDIOENGINECALLBACKTYPE_FRAMESTART);
+    if (g_keep_time_only) {
+        // the source voices' buffers and callbacks, and the game's own callbacks on the other voices; no samples
+#if defined(PORT_XBOX)
+        // (but for the console's sound: the voices that play the map's sound bank, into g_xs_mix)
+        memset(g_xs_mix, 0, sizeof(g_xs_mix));
+        g_xs_mixed = 0;
+        xs_budget();
+        if (g_xbox_sound)
+            xbox_sound_frame_begin();
+#endif
+        for (s_voice *voice = g_voices; voice != 0; voice = voice->next) {
+            call_process_callback(voice);
+            if (voice->type == k_voice_source)
+                process_source(voice);
+        }
+        call_process_callback(g_master);
+#if defined(PORT_XBOX)
+        if (g_xbox_sound)
+            xbox_sound_frame_end(g_xs_mixed);
+#endif
+        g_engine_frames++;
+        run_engine_callbacks(XAUDIOENGINECALLBACKTYPE_FRAMEEND);
+        return;
+    }
     memset(g_master->mix, 0, k_master_channels * k_frame_samples * sizeof(float));
     DWORD last_stage = 0;
     for (s_voice *voice = g_voices; voice != 0; voice = voice->next) {
@@ -1283,6 +1817,26 @@ void process_frame()
 DWORD WINAPI engine_thread(LPVOID parameter)
 {
     (void)parameter;
+    if (g_keep_time_only) {
+        // by the clock: 187.5 frames a second (3 in 16 ms), two or so at a wake; after a stall the frames missed
+        // are dropped but for a few, not run in a burst
+        const DWORD started = GetTickCount();
+        unsigned long long done = 0;
+        while (!g_stop) {
+            const unsigned long long due = (unsigned long long)(DWORD)(GetTickCount() - started) * 3 / 16;
+            if (done >= due) {
+                Sleep(10);
+                continue;
+            }
+            if (due - done > 8)
+                done = due - 8;
+            EnterCriticalSection(&g_api_lock);
+            process_frame();
+            LeaveCriticalSection(&g_api_lock);
+            done++;
+        }
+        return 0;
+    }
     void *boost = port_audio_thread_boost();
     port_audio_open();
     while (!g_stop) {
@@ -1308,11 +1862,18 @@ s_voice *new_voice(e_voice_type type, DWORD channels, void *context, LPFNXAUDIOV
         channels = 1;
     if (channels > k_max_channels)
         channels = k_max_channels;
-    voice->mix = (float *)allocate(channels * k_frame_samples * sizeof(float));
-    if (voice->mix == 0) {
-        release(voice);
-        return 0;
+    if (!g_keep_time_only) {
+        voice->mix = (float *)allocate(channels * k_frame_samples * sizeof(float));
+        if (voice->mix == 0) {
+            release(voice);
+            return 0;
+        }
     }
+#if defined(PORT_XBOX)
+    voice->xs_block = -1;
+    g_xs_voices++;
+    g_xs_bytes += sizeof(s_voice);
+#endif
     voice->magic = k_voice_magic;
     voice->type = type;
     voice->references = 1;
@@ -1333,6 +1894,11 @@ s_voice *new_voice(e_voice_type type, DWORD channels, void *context, LPFNXAUDIOV
 void free_voice(s_voice *voice)
 {
     destroy_effects(voice);
+#if defined(PORT_XBOX)
+    for (DWORD r = 0; r < k_max_outputs; r++)
+        release(voice->outputs[r].entries);
+    release(voice->xs_window);
+#endif
     if (voice->streams != 0) {
         for (DWORD s = 0; s < voice->stream_count; s++)
             release(voice->streams[s].decoder);
@@ -1353,9 +1919,17 @@ void ensure_initialized()
         InitializeCriticalSectionAndSpinCount(&g_spin_lock, 4000);
         char trace[8];
         g_trace = port_audio_getenv("HALO3_AUDIO_TRACE", trace, sizeof(trace)) && trace[0] == '1';
+#if defined(PORT_XBOX)
+        g_keep_time_only = !(port_audio_getenv("HALO3_XBOX_SOUND", trace, sizeof(trace)) && trace[0] == '1');
+#endif
         g_master = new_voice(k_voice_master, k_master_channels, 0, 0);
         g_master->stage = 0xff;
         g_stop = 0;
+#if defined(PORT_XBOX)
+        // the console's sound: its output's thread runs the frames (xs_fill), paced by what the hardware played
+        g_xbox_sound = g_keep_time_only && xbox_sound_output_start(xs_fill) != 0;
+        if (!g_xbox_sound)
+#endif
         g_thread = CreateThread(0, 0, engine_thread, 0, 0, 0);
         InterlockedExchange(&g_initialized, 2);
     }
@@ -1401,6 +1975,11 @@ HRESULT XAudioInitialize(LPCXAUDIOENGINEINIT pInit)
 {
     if (port_audio_disabled())
         return E_FAIL;
+#if defined(PORT_XBOX)
+    // HALO3_XBOX_AUDIO=0: no sound, and the game makes no voices at all (as before the console had sound)
+    if (!xbox_sound_wanted())
+        return E_FAIL;
+#endif
     s_api_lock lock;
     register_effects(k_builtin_effects, sizeof(k_builtin_effects) / sizeof(k_builtin_effects[0]), 0);
     if (pInit != 0 && pInit->pEffectTable != 0 && pInit->pEffectTable->paEffects != 0)
@@ -1420,8 +1999,10 @@ ULONG XAudioShutDown(void)
         return 0;
     InterlockedExchange(&g_stop, 1);
     port_audio_wake_writer();
-    WaitForSingleObject(g_thread, INFINITE);
-    CloseHandle(g_thread);
+    if (g_thread != 0) { // (the console's sound has no engine thread: its output's thread stops filling at g_stop)
+        WaitForSingleObject(g_thread, INFINITE);
+        CloseHandle(g_thread);
+    }
     g_thread = 0;
     port_audio_close();
     EnterCriticalSection(&g_api_lock);
@@ -1552,7 +2133,8 @@ HRESULT XAudioGetSpeakerConfig(LPXAUDIOSPEAKERCONFIG pConfig)
 {
     if (pConfig == 0)
         return E_INVALIDARG;
-    unsigned channels = port_audio_disabled() ? 2 : port_audio_open();
+    // (an engine that only keeps time opens no output: plain stereo, as with no sound at all)
+    unsigned channels = port_audio_disabled() || g_keep_time_only ? 2 : port_audio_open();
     *pConfig = channels == 6 ? (XAUDIOSPEAKERCONFIG_ANALOG_SURROUND | XAUDIOSPEAKERCONFIG_DIGITAL_DOLBYDIGITAL)
                              : XAUDIOSPEAKERCONFIG_ANALOG_STEREOBYPASS;
     return S_OK;
@@ -1603,6 +2185,10 @@ HRESULT XAudioCreateSourceVoice(LPCXAUDIOSOURCEVOICEINIT pInit, IXAudioSourceVoi
     if (rate == 0)
         rate = k_frame_rate;
     s_api_lock lock;
+#if defined(PORT_XBOX)
+    if (g_keep_time_only && !xs_source_allowed(channels))
+        return E_OUTOFMEMORY;
+#endif
     s_voice *voice = new_voice(k_voice_source, channels, pInit->pContext, pInit->pfnProcessCallback);
     if (voice == 0)
         return E_OUTOFMEMORY;
@@ -1621,14 +2207,25 @@ HRESULT XAudioCreateSourceVoice(LPCXAUDIOSOURCEVOICEINIT pInit, IXAudioSourceVoi
     voice->max_pitch = octaves;
     voice->pitch_scale = 1.0;
     voice->max_step = (double)rate / (double)k_frame_rate * pow(2.0, (double)octaves) * 2.0;
+    if (!g_keep_time_only) {
     voice->fifo_capacity = (DWORD)(voice->max_step * k_frame_samples) + 8;
     voice->fifo = (float *)allocate(voice->fifo_capacity * channels * sizeof(float));
     if (voice->fifo == 0) {
         XAudioVoice_Release((IXAudioVoice *)voice);
         return E_OUTOFMEMORY;
     }
+    }
+#if defined(PORT_XBOX)
+    else {
+        // the two decoded blocks it mixes a token from (without them it is silent: xs_mix)
+        voice->xs_window = (short *)allocate(2 * XBOX_SOUND_BLOCK_FRAMES * 2 * sizeof(short));
+        g_xs_bytes += voice->xs_window != 0 ? 2 * XBOX_SOUND_BLOCK_FRAMES * 2 * sizeof(short) : 0;
+    }
+#endif
     reset_fifo(voice);
-    if (streams != 0) {
+    // (an engine that only keeps time decodes nothing: it counts an XMA buffer's frames by its streams alone)
+    voice->stream_count = streams;
+    if (streams != 0 && !g_keep_time_only) {
         voice->streams = (s_xma_stream *)allocate(streams * sizeof(s_xma_stream));
         if (voice->streams == 0) {
             XAudioVoice_Release((IXAudioVoice *)voice);
@@ -1881,6 +2478,10 @@ HRESULT XAudioSourceVoice_SubmitPacket(IXAudioSourceVoice *pVoice, LPCXAUDIOPACK
     packet.context = pPacket->pContext;
     packet.data = (const BYTE *)pPacket->pBuffer;
     packet.bytes = pPacket->BufferSize;
+#if defined(PORT_XBOX)
+    if (xs_token_packet(voice, packet, 0))
+        return queue_packet(voice, packet, Flags);
+#endif
     packet.end = packet_samples(voice, pPacket->pBuffer, pPacket->BufferSize);
     packet.loops_left = pPacket->LoopCount;
     if (is_xma(voice)) {
@@ -1920,6 +2521,10 @@ HRESULT XAudioSourceVoice_SubmitSourceBuffer(IXAudioSourceVoice *pVoice, LPCXAUD
     packet.context = pSourceBuffer->pContext;
     packet.data = (const BYTE *)pSourceBuffer->pBuffer;
     packet.bytes = pSourceBuffer->BufferSize;
+#if defined(PORT_XBOX)
+    if (xs_token_packet(voice, packet, pSourceBuffer->PlayBegin))
+        return queue_packet(voice, packet, Flags);
+#endif
     DWORD total = packet_samples(voice, pSourceBuffer->pBuffer, pSourceBuffer->BufferSize);
     packet.end = pSourceBuffer->PlayEnd != 0 && pSourceBuffer->PlayEnd < total ? pSourceBuffer->PlayEnd : total;
     packet.position = pSourceBuffer->PlayBegin < packet.end ? pSourceBuffer->PlayBegin : packet.end;

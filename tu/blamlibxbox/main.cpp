@@ -940,10 +940,21 @@ void main_set_active_zone_set(int actor_index)
 }
 
 
+extern "C" void nx_log_quiet(const char *text);
+extern "C" unsigned long __stdcall GetTickCount();
+
 // @address 0x1aa1d0 ?main_switch_zone_set_private@@YAXXZ
 void main_switch_zone_set_private()
 {
+    const long switch_from = global_zone_set_index;
+    const unsigned long switch_start = GetTickCount();
     bool success = scenario_switch_zone_set(main_globals.secondary_index, true);
+    {
+        char switch_text[160];
+        csnzprintf(switch_text, sizeof(switch_text), "halo3-xbox: zone set switch %ld -> %ld: %s in %lu ms\n", switch_from,
+            main_globals.secondary_index, success ? "done" : "FAILED", GetTickCount() - switch_start);
+        nx_log_quiet(switch_text);
+    }
     chud_messaging_special_load(false);
     if (!success)
         main_game_load_panic();
@@ -3106,6 +3117,294 @@ extern "C" {
 
 }
 
+// tmp/probe_tour: HALO3_PROBE_TOUR=<seconds> tours a campaign level for testing, one step every <seconds> of real time
+// that the game runs (a load's time does not count, nothing happens while a cinematic plays): for each zone-set switch
+// trigger volume in turn player 0 is put inside the volume (as a player walking in: the game switches to its commit zone
+// set when the volume is enabled), then a checkpoint is saved (as game_save_update's main_save_map) and reverted (as
+// main_revert_map); after the volumes every zone set in turn is switched to directly (main_switch_zone_set, the
+// switch_zone_set script command), again with a save and a revert. Each step is logged ("tour: ...").
+#include <stdlib.h>
+#include "cseries/cseries.h"
+#include "cutscene/cinematic_globals_types.h"
+#include "scenario/scenario_trigger_volume.h"
+#include "scenario/scenario_trigger_volumes.h"
+extern "C" void nx_log_quiet(const char *text);
+extern "C" unsigned long __stdcall GetTickCount();
+extern "C" void hs_object_teleport_to_position(long object_index, const real_point3d *position, const real_vector3d *forward,
+    const real_vector3d *up, bool update_player, bool);
+long tag_resources_lock_game(void);
+void tag_resources_unlock_game(long &locked);
+
+static long main_probe_tour_player_unit()
+{
+    c_data_iterator<player_datum> iterator;
+    iterator.begin(tls_player_data());
+    while (iterator.next()) {
+        if (iterator.get_datum()->unit_index != -1)
+            return iterator.get_datum()->unit_index;
+    }
+    return -1;
+}
+
+static long main_probe_tour_volume_for(long zone_set)
+{
+    // a volume that commits the zone set, else one that begins it
+    long begin = -1;
+    for (long index = 0; index < global_scenario->zone_set_switch_trigger_volumes.count; index++) {
+        const s_scenario_zone_set_switch_trigger_volume *entry =
+            &((const s_scenario_zone_set_switch_trigger_volume *)global_scenario->zone_set_switch_trigger_volumes.address)[index];
+        if (entry->trigger_volume < 0 || entry->trigger_volume >= global_scenario->trigger_volumes.count)
+            continue;
+        if (entry->commit_zone_set == zone_set)
+            return index;
+        if (entry->begin_zone_set == zone_set && begin == -1)
+            begin = index;
+    }
+    return begin;
+}
+
+// tour v2: one stop per zone set (teleport into its volume + switch, save, revert)
+#include "objects/object_iterator.h"
+#include "objects/object_header_access.h"
+#include "units/biped_types.h"
+#include "game/game_allegiance.h"
+
+// face probe: HALO3_PROBE_FACE=1, the player immune and looking at the nearest enemy AI biped (screenshots)
+static void main_probe_face_update()
+{
+    static int enabled = -1;
+    static unsigned long next_ms, next_line_ms, next_teleport_ms; // (face_probe2)
+    static long teleports;
+    if (enabled == -1) {
+        const char *setting = getenv("HALO3_PROBE_FACE");
+        enabled = setting != 0 ? (int)atol(setting) : 0; // 1 face, 2 face and go to the fight
+    }
+    if (!enabled || global_scenario == 0 || !game_in_progress())
+        return;
+    const unsigned long now = GetTickCount();
+    if ((long)(now - next_ms) < 0)
+        return;
+    next_ms = now + 1000;
+    const long unit = main_probe_tour_player_unit();
+    if (unit == -1)
+        return;
+    long resource_lock = tag_resources_lock_game();
+    unit_datum *player = (unit_datum *)object_header_get(unit)->datum;
+    player->object.damage_flags |= 0x100; // cannot take damage (object_cannot_take_damage)
+    real_point3d eye;
+    object_get_origin(unit, &eye);
+    eye.z += 0.6f;
+    long nearest = -1, enemies = 0, all_ai = 0;
+    float nearest_distance = 1.0e12f;
+    real_point3d target = eye;
+    c_object_iterator<biped_datum> iterator;
+    iterator.begin(1, 0);
+    while (iterator.next()) {
+        const biped_datum *biped = iterator.get_datum();
+        if (iterator.get_index() != unit && biped->unit.actor_index != -1)
+            all_ai++;
+        if (iterator.get_index() == unit || biped->unit.actor_index == -1 ||
+            !game_team_is_enemy(player->unit.team, biped->unit.team))
+            continue;
+        real_point3d origin;
+        object_get_origin(iterator.get_index(), &origin);
+        const float dx = origin.x - eye.x, dy = origin.y - eye.y, dz = origin.z - eye.z;
+        const float distance = dx * dx + dy * dy + dz * dz;
+        if (distance < 60.0f * 60.0f)
+            enemies++;
+        if (distance < nearest_distance) {
+            nearest_distance = distance;
+            nearest = iterator.get_index();
+            target = origin;
+        }
+    }
+    if (nearest != -1 && enabled == 2 && nearest_distance > 15.0f * 15.0f && (long)(now - next_teleport_ms) >= 0) {
+        const float dx = target.x - eye.x, dy = target.y - eye.y;
+        const float flat = __builtin_sqrtf(dx * dx + dy * dy);
+        if (flat > 1.0f) {
+            real_point3d position;
+            real_vector3d forward, up;
+            forward.i = dx / flat; forward.j = dy / flat; forward.k = 0.0f;
+            up.i = 0.0f; up.j = 0.0f; up.k = 1.0f;
+            position.x = target.x - forward.i * 10.0f;
+            position.y = target.y - forward.j * 10.0f;
+            position.z = target.z + 0.5f;
+            hs_object_teleport_to_position(unit, &position, &forward, &up, true, true);
+            eye = position;
+            eye.z += 0.6f;
+            teleports++;
+            next_teleport_ms = now + 20000;
+        }
+    }
+    if (nearest != -1) {
+        real_vector3d facing;
+        facing.i = target.x - eye.x;
+        facing.j = target.y - eye.y;
+        facing.k = target.z + 0.4f - eye.z;
+        player_control_set_facing(0, &facing);
+    }
+    tag_resources_unlock_game(resource_lock);
+    if ((long)(now - next_line_ms) >= 0) {
+        char text[200];
+        next_line_ms = now + 10000;
+        csnzprintf(text, sizeof(text), "halo3-xbox: probe face: %ld enemy AI bipeds within 60 m (%ld AI bipeds in all), "
+            "the nearest enemy %08lx at %ld cm, %ld teleports\n",
+            enemies, all_ai, nearest, nearest != -1 ? (long)(__builtin_sqrtf(nearest_distance) * 100.0f) : -1L, teleports);
+        nx_log_quiet(text);
+    }
+}
+
+static void main_probe_tour_update()
+{
+    static long period_ms = -2;
+    static unsigned long next_ms;
+    static unsigned long last_ms;
+    static long stop;
+    static long step;
+    static bool started;
+    char text[320];
+    if (period_ms == -2) {
+        const char *setting = getenv("HALO3_PROBE_TOUR");
+        period_ms = setting != 0 ? atol(setting) * 1000 : -1;
+        if (period_ms <= 0)
+            period_ms = -1;
+        if (const char *first = getenv("HALO3_PROBE_TOUR_FIRST"))
+            stop = atol(first) > 0 ? atol(first) : 0;
+    }
+    if (period_ms < 0 || global_scenario == 0 || !game_in_progress())
+        return;
+    const unsigned long now = GetTickCount();
+    const long stops = global_scenario->zone_sets.count;
+    if (!started) {
+        started = true;
+        last_ms = now;
+        next_ms = now + (unsigned long)period_ms;
+        csnzprintf(text, sizeof(text), "halo3-xbox: tour: v2, %ld zone sets, %ld zone-set switch volumes, a step every %ld s, from zone set %ld (zone set now %ld)\n",
+            stops, global_scenario->zone_set_switch_trigger_volumes.count, period_ms / 1000, stop, global_zone_set_index);
+        nx_log_quiet(text);
+        return;
+    }
+    if (now - last_ms > 1000)
+        next_ms += now - last_ms;
+    last_ms = now;
+    s_cinematic_globals_definition *cinematic = tls_cinematic_globals();
+    if (cinematic != 0 && cinematic->in_progress) {
+        next_ms = now + (unsigned long)period_ms;
+        return;
+    }
+    if ((long)(now - next_ms) < 0)
+        return;
+    next_ms = now + (unsigned long)period_ms;
+    if (stop >= stops) {
+        if (stop == stops) {
+            nx_log_quiet("halo3-xbox: tour: done\n");
+            stop++;
+        }
+        return;
+    }
+    if (step == 0) {
+        const long volume_index = main_probe_tour_volume_for(stop);
+        const long unit = main_probe_tour_player_unit();
+        long x_cm = 0, y_cm = 0, z_cm = 0;
+        bool placed = false;
+        if (volume_index != -1 && unit != -1) {
+            const s_scenario_zone_set_switch_trigger_volume *entry =
+                &((const s_scenario_zone_set_switch_trigger_volume *)global_scenario->zone_set_switch_trigger_volumes.address)[volume_index];
+            const scenario_trigger_volume *volume = &((const scenario_trigger_volume *)global_scenario->trigger_volumes.address)[entry->trigger_volume];
+            real_matrix4x3 matrix;
+            if (trigger_volume_get_matrix(volume, &matrix)) {
+                const float x = volume->extents.x * 0.5f;
+                const float y = volume->extents.y * 0.5f;
+                const float z = volume->extents.z * 0.5f < 1.0f ? volume->extents.z * 0.5f : 1.0f;
+                real_point3d position;
+                position.x = matrix.position.x + matrix.forward.i * x + matrix.left.i * y + matrix.up.i * z;
+                position.y = matrix.position.y + matrix.forward.j * x + matrix.left.j * y + matrix.up.j * z;
+                position.z = matrix.position.z + matrix.forward.k * x + matrix.left.k * y + matrix.up.k * z;
+                // outside the game tick the main thread holds no tag-resource access (the animation code then reads a
+                // null per-thread resource table): take it as game_update and the checkpoint code do
+                long resource_lock = tag_resources_lock_game();
+                hs_object_teleport_to_position(unit, &position, &matrix.forward, &matrix.up, true, true);
+                tag_resources_unlock_game(resource_lock);
+                x_cm = (long)(position.x * 100.0f);
+                y_cm = (long)(position.y * 100.0f);
+                z_cm = (long)(position.z * 100.0f);
+                placed = true;
+            }
+        }
+        if (placed)
+            csnzprintf(text, sizeof(text), "halo3-xbox: tour: stop %ld of %ld: zone set %ld, into volume %ld at %ld %ld %ld cm (zone set was %ld)\n",
+                stop + 1, stops, stop, volume_index, x_cm, y_cm, z_cm, global_zone_set_index);
+        else
+            csnzprintf(text, sizeof(text), "halo3-xbox: tour: stop %ld of %ld: zone set %ld, no volume (player stays; zone set was %ld)\n",
+                stop + 1, stops, stop, global_zone_set_index);
+        main_switch_zone_set(stop);
+    } else if (step == 1) {
+        main_globals.reset_requested = true;
+        csnzprintf(text, sizeof(text), "halo3-xbox: tour: stop %ld of %ld: checkpoint save requested (zone set %ld)\n", stop + 1, stops,
+            global_zone_set_index);
+    } else {
+        main_globals.revert_requested = true;
+        csnzprintf(text, sizeof(text), "halo3-xbox: tour: stop %ld of %ld: checkpoint revert requested (zone set %ld)\n", stop + 1,
+            stops, global_zone_set_index);
+    }
+    nx_log_quiet(text);
+    if (++step == 3) {
+        step = 0;
+        stop++;
+    }
+}
+
+// game-won probe, port (night camp 01): HALO3_PROBE_GAME_WON=<seconds> ends a campaign level as its end script does
+// (game_won) that many seconds of play after it starts, on HALO3_PROBE_GAME_WON_COUNT levels (default 1): a test of the
+// move to the next level. Off by default.
+void game_won(void);
+static void main_probe_game_won_update()
+{
+    static long seconds = -2;
+    static long count;
+    static long done;
+    static long level_map_id = -1;
+    static unsigned long level_start_ms;
+    static unsigned long last_ms;
+    static long fired_map = -1; // port (night camp 03): the map the probe ended, until another is in progress
+    char text[200];
+    if (seconds == -2) {
+        const char *setting = getenv("HALO3_PROBE_GAME_WON");
+        seconds = setting != 0 ? atol(setting) : -1;
+        if (seconds <= 0)
+            seconds = -1;
+        const char *count_setting = getenv("HALO3_PROBE_GAME_WON_COUNT");
+        count = count_setting != 0 && atol(count_setting) > 0 ? atol(count_setting) : 1;
+    }
+    if (seconds < 0 || done >= count || global_scenario == 0 || !game_in_progress())
+        return;
+    game_globals_storage *globals = tls_game_globals();
+    if (globals == 0 || globals->options.game_mode != 1 || main_game_globals.game_won)
+        return;
+    if (globals->options.map_id == fired_map)
+        return;
+    const unsigned long now = GetTickCount();
+    if (globals->options.map_id != level_map_id) {
+        level_map_id = globals->options.map_id;
+        fired_map = -1;
+        level_start_ms = now;
+        last_ms = now;
+        csnzprintf(text, sizeof(text), "halo3-xbox: probe: game_won in %ld s on map %ld\n", seconds, level_map_id);
+        nx_log_quiet(text);
+        return;
+    }
+    if (now - last_ms > 2000) // a pause (a stall, the game not running): not counted
+        level_start_ms += now - last_ms;
+    last_ms = now;
+    if (now - level_start_ms < (unsigned long)seconds * 1000UL)
+        return;
+    done++;
+    fired_map = level_map_id;
+    csnzprintf(text, sizeof(text), "halo3-xbox: probe: game_won on map %ld (%ld of %ld)\n", level_map_id, done, count);
+    nx_log_quiet(text);
+    game_won();
+}
+
 // @address 0x1a8a08 ?main_loop_process_global_state_changes@@YAXXZ
 void main_loop_process_global_state_changes()
 {
@@ -3113,6 +3412,9 @@ void main_loop_process_global_state_changes()
 
     bool finished_seek;
 
+    main_probe_tour_update();
+    main_probe_face_update();
+    main_probe_game_won_update(); // port (night camp 01)
     if (main_globals.request3 != 0)
         main_globals.request3 = 0;
     main_update_startup_menu_launch();
@@ -3134,8 +3436,15 @@ void main_loop_process_global_state_changes()
         unsigned long flags = 0;
         SET_BIT(flags, 0, main_globals.game_change_requested);
         SET_BIT(flags, 1, main_globals.zone_change_requested);
+        const unsigned long revert_start = GetTickCount();
         campaign_metagame_update_scores_before_revert();
         game_state_revert(flags);
+        {
+            char revert_text[160];
+            csnzprintf(revert_text, sizeof(revert_text), "halo3-xbox: checkpoint revert (flags %lx): %lu ms, zone set %ld\n", flags,
+                GetTickCount() - revert_start, global_zone_set_index);
+            nx_log_quiet(revert_text);
+        }
         campaign_metagame_update_scores_after_revert();
         c_datamine event(0, "checkpoint load", 1, "main");
         main_globals.game_change_requested = 0;
@@ -3186,7 +3495,14 @@ void main_loop_process_global_state_changes()
         if (game_in_progress())
         {
             game_state_set_checkpoint_autosave_armed(main_globals.shutdown_requested == 0);
+            const unsigned long save_start = GetTickCount();
             game_state_save();
+            {
+                char save_text[160];
+                csnzprintf(save_text, sizeof(save_text), "halo3-xbox: checkpoint save: %lu ms, zone set %ld\n",
+                    GetTickCount() - save_start, global_zone_set_index);
+                nx_log_quiet(save_text);
+            }
             c_datamine event(0, "checkpoint save", 1, "main");
         }
         main_globals.reset_requested = 0;

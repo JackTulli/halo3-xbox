@@ -80,6 +80,11 @@ struct s_port_resource_swap_stats {
     uint32_t first_error_resource;
     uint32_t first_error_kind;       /* e_port_resource_swap_error */
     uint32_t first_error_value;
+    /* (swap_trace.py) paged blocks whose data another block had claimed (left as they are), and references into a
+       part not supplied: the first of each (resource, element struct, offset in its part, count) */
+    uint32_t claim_conflicts;
+    uint32_t first_conflict_resource, first_conflict_struct, first_conflict_offset, first_conflict_count;
+    uint32_t first_absent_resource, first_absent_struct, first_absent_offset, first_absent_count;
 };
 
 enum e_port_resource_swap_error {
@@ -131,6 +136,16 @@ int PORT_MS_ABI port_resource_paged_data_is_host_order(void);
  */
 void port_resource_page_mark_host_order(const void *page_data, uint32_t page_size);
 int PORT_MS_ABI port_resource_page_is_host_order(const void *page_data, uint32_t page_size);
+
+/* FIT64 SWAP SCRATCH: where the visited bits of a page's walk (page size / 8 bytes) come from when they are large. A
+ * platform whose heap is small (the original Xbox of 64 MB) gives a scratch: take(bytes) returns zeroed memory or NULL
+ * (busy, too large), give(memory, bytes) hands it back; failed(bytes) hears of bits nothing could give (that page is
+ * left in its old order). Requests of 32 KB and more ask take first, the others calloc, then take. NULLs: calloc alone. */
+typedef void *(*port_resource_swap_scratch_take_fn)(size_t bytes);
+typedef void (*port_resource_swap_scratch_give_fn)(void *memory, size_t bytes);
+typedef void (*port_resource_swap_scratch_failed_fn)(size_t bytes);
+void port_resource_swap_set_scratch(port_resource_swap_scratch_take_fn take, port_resource_swap_scratch_give_fn give,
+                                    port_resource_swap_scratch_failed_fn failed);
 
 #ifdef __cplusplus
 }

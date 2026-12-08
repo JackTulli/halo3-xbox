@@ -1,0 +1,50 @@
+!!VP1.1
+# XR_MESH.VP
+#
+# The game's world and rigid meshes (xr_mesh.c).
+#
+# The vertex as the game's buffers hold it: a position of three floats (world
+# vertices) or of four unsigned 16-bit numbers (rigid ones, packed into the
+# model's bounding box), and texture coordinates of two floats or two unsigned
+# 16-bit numbers. The NV2A reads 16-bit numbers only as signed, so a component
+# that was 32768 or more arrives negative: 65536 is added to those (c[82] and
+# c[85]; zero for floats), and the scale and offset constants then unpack the
+# number (one, and nothing, for floats).
+#
+# c[76] to c[79]  world to clip space, a row each (the game's view and projection)
+# c[80]           clip space to the frame buffer: the x, y and depth scales; its
+#                 w is 0, the program's zero
+# c[81]           the frame buffer's offsets (w 0)
+# c[82] to c[84]  the position's sign repair, scale (w 0) and offset (w 1)
+# c[85] to c[87]  the texture coordinates' sign repair, scale and offset
+# c[88]           the vertex colour: the material's
+# c[89] to c[91]  the mesh's node: model to world space, a row each
+#
+# The position leaves as Direct3D's programs left it on this GPU: scaled to the
+# frame buffer, divided by w (RCC: clamped, so a vertex on the eye's plane
+# divides by a small number, not by zero), offset, with w itself passed on for
+# the clipping and the textures' perspective.
+SLT R1, v[OPOS], c[80].w;
+MAD R0, R1, c[82], v[OPOS];
+MUL R0, R0, c[83];
+ADD R0, R0, c[84];
+DP4 R2.x, R0, c[89];
+DP4 R2.y, R0, c[90];
+DP4 R2.z, R0, c[91];
+MOV R2.w, R0.w;
+DP4 R3.x, R2, c[76];
+DP4 R3.y, R2, c[77];
+DP4 R3.z, R2, c[78];
+DP4 R3.w, R2, c[79];
+MUL R3.xyz, R3, c[80];
+RCC R1.x, R3.w;
+MAD o[HPOS].xyz, R3, R1.x, c[81];
+MOV o[HPOS].w, R3.w;
+SLT R1, v[TEX0], c[80].w;
+MAD R0, R1, c[85], v[TEX0];
+MUL R2, R0, c[94];
+ADD o[TEX1], R2, c[95];
+MUL R0, R0, c[86];
+ADD o[TEX0], R0, c[87];
+MOV o[COL0], c[88];
+END

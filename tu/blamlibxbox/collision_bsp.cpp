@@ -202,6 +202,140 @@ void bsp2d_test_sphere_recursive(test_sphere_data *data, long bsp2d_node_index, 
     collision_surface_test_sphere(data, bsp2d_node_index & 0x7fff, leaf_index);
 }
 
+extern "C" void nx_log_quiet(const char *text);
+extern "C" void xbox_pager_describe(unsigned long address, char *text, unsigned long size);
+extern "C" void xbox_page_swap_describe(unsigned long address, char *text, unsigned long size);
+
+// halo3-xbox: a surface whose edge ring never comes back to its first edge spun the walks below forever (Sierra 117,
+// zone set 3). They stop after as many steps as the BSP has edges; the first three such surfaces are reported.
+static long collision_bad_ring_reports;
+
+static bool collision_edge_bad(const collision_bsp *bsp, const collision_edge *edge)
+{
+    return edge->vertices[0] >= bsp->vertices.count || edge->vertices[1] >= bsp->vertices.count ||
+        edge->edges[0] >= bsp->edges.count || edge->edges[1] >= bsp->edges.count ||
+        edge->surfaces[0] < -1 || edge->surfaces[0] >= bsp->surfaces.count ||
+        edge->surfaces[1] < -1 || edge->surfaces[1] >= bsp->surfaces.count;
+}
+
+static void collision_bsp_report_bad_ring(const collision_bsp *bsp, long surface_index, long plane_index, const char *where)
+{
+    char text[640];
+    char part[200];
+    if (collision_bad_ring_reports >= 3)
+        return;
+    collision_bad_ring_reports++;
+    const collision_surface *surfaces = (const collision_surface *)bsp->surfaces.address;
+    const collision_edge *edges = (const collision_edge *)bsp->edges.address;
+    const collision_surface *surface = &surfaces[surface_index];
+    csnzprintf(text, sizeof(text), "halo3-xbox: collision: %s: surface %ld's edge ring does not close (bsp %p, plane %ld: "
+        "bsp3d nodes %ld at %p, planes %ld at %p, leaves %ld at %p, references %ld at %p, bsp2d nodes %ld at %p, "
+        "surfaces %ld at %p, edges %ld at %p, vertices %ld at %p); the surface at %p: plane %d, first edge %u, "
+        "material %d, breakable %d/%d, flags %02x\n",
+        where, surface_index, bsp, plane_index, bsp->bsp3d_nodes.count, bsp->bsp3d_nodes.address, bsp->planes.count,
+        bsp->planes.address, bsp->leaves.count, bsp->leaves.address, bsp->bsp2d_references.count,
+        bsp->bsp2d_references.address, bsp->bsp2d_nodes.count, bsp->bsp2d_nodes.address, bsp->surfaces.count,
+        bsp->surfaces.address, bsp->edges.count, bsp->edges.address, bsp->vertices.count, bsp->vertices.address,
+        surface, surface->plane, surface->first_edge, surface->material, surface->breakable_surface,
+        surface->breakable_surface_bit, surface->flags);
+    nx_log_quiet(text);
+
+    // the ring's first twelve steps: edge (vertices; next edges; surfaces)
+    csnzprintf(text, sizeof(text), "halo3-xbox: collision:   the ring:");
+    long edge_index = surface->first_edge;
+    for (long step = 0; step < 12; step++)
+    {
+        if (edge_index < 0 || edge_index >= bsp->edges.count)
+        {
+            csnzprintf(part, sizeof(part), " %ld (out of range)", edge_index);
+            csstrnzcat(text, part, sizeof(text));
+            break;
+        }
+        const collision_edge *edge = &edges[edge_index];
+        csnzprintf(part, sizeof(part), " %ld@%p(v %u %u; e %u %u; s %d %d)", edge_index, edge, edge->vertices[0],
+            edge->vertices[1], edge->edges[0], edge->edges[1], edge->surfaces[0], edge->surfaces[1]);
+        csstrnzcat(text, part, sizeof(text));
+        edge_index = edge->edges[edge->surfaces[1] == surface_index];
+    }
+    csstrnzcat(text, "\n", sizeof(text));
+    nx_log_quiet(text);
+
+    // how much of the BSP is bad: edges with an index out of range, by their 4 KB page; surfaces whose ring does not
+    // close within 512 steps or passes an edge not of that surface
+    long bad_edges = 0, pages_listed = 0, last_page = -1, bad_rings = 0, foreign_rings = 0, first_bad_ring = -1;
+    unsigned long page_bad = 0, page_base = 0;
+    csnzprintf(text, sizeof(text), "halo3-xbox: collision:   bad edges by page:");
+    for (long index = 0; index <= bsp->edges.count; index++)
+    {
+        const unsigned long address = index < bsp->edges.count ? (unsigned long)&edges[index] : 0;
+        if (index == bsp->edges.count || (address & ~0xFFFUL) != page_base)
+        {
+            if (page_bad && pages_listed < 8)
+            {
+                csnzprintf(part, sizeof(part), " %08lx:%lu", page_base, page_bad);
+                csstrnzcat(text, part, sizeof(text));
+                pages_listed++;
+            }
+            page_base = address & ~0xFFFUL;
+            page_bad = 0;
+            if (index == bsp->edges.count)
+                break;
+        }
+        if (collision_edge_bad(bsp, &edges[index]))
+        {
+            bad_edges++;
+            page_bad++;
+        }
+    }
+    for (long index = 0; index < bsp->surfaces.count; index++)
+    {
+        long at = surfaces[index].first_edge, steps = 0;
+        bool closed = false, foreign = false;
+        while (at >= 0 && at < bsp->edges.count && steps < 512)
+        {
+            const collision_edge *edge = &edges[at];
+            if (edge->surfaces[0] != index && edge->surfaces[1] != index)
+                foreign = true;
+            at = edge->edges[edge->surfaces[1] == index];
+            steps++;
+            if (at == surfaces[index].first_edge)
+            {
+                closed = true;
+                break;
+            }
+        }
+        if (!closed)
+        {
+            bad_rings++;
+            if (first_bad_ring == -1)
+                first_bad_ring = index;
+        }
+        if (foreign)
+            foreign_rings++;
+    }
+    csnzprintf(part, sizeof(part), "; %ld of %ld edges bad, %ld of %ld surfaces' rings do not close (the first %ld), %ld pass "
+        "another surface's edge\n", bad_edges, bsp->edges.count, bad_rings, bsp->surfaces.count, first_bad_ring, foreign_rings);
+    csstrnzcat(text, part, sizeof(text));
+    nx_log_quiet(text);
+
+    // the pager on the surface's page, its first edge's page and the blocks' first pages
+    const void *addresses[4] = { surface, &edges[surface->first_edge < bsp->edges.count ? surface->first_edge : 0],
+        bsp->edges.address, bsp->vertices.address };
+    const char *names[4] = { "the surface", "its first edge", "the edges' start", "the vertices' start" };
+    for (long index = 0; index < 4; index++)
+    {
+        xbox_pager_describe((unsigned long)addresses[index], part, sizeof(part));
+        csnzprintf(text, sizeof(text), "halo3-xbox: collision:   %s: %s\n", names[index], part);
+        nx_log_quiet(text);
+    }
+    {
+        char swap[400];
+        xbox_page_swap_describe((unsigned long)surfaces, swap, sizeof(swap));
+        csnzprintf(text, sizeof(text), "halo3-xbox: collision:   the surfaces' resource page: %s\n", swap);
+        nx_log_quiet(text);
+    }
+}
+
 // @address 0x2b2a88 ?collision_surface_test_sphere@@YAXPAUtest_sphere_data@@JJ@Z
 void collision_surface_test_sphere(test_sphere_data *data, long surface_index, long plane_index)
 {
@@ -213,9 +347,15 @@ void collision_surface_test_sphere(test_sphere_data *data, long surface_index, l
         data->breakable_surface_set[surface->breakable_surface].surface_flags.test(surface->breakable_surface_bit))
     {
         bool hit = false;
+        long ring_steps = 0;
         long edge_index = surface->first_edge;
         do
         {
+            if (++ring_steps > data->bsp->edges.count)
+            {
+                collision_bsp_report_bad_ring(data->bsp, surface_index, plane_index, "test sphere");
+                return;
+            }
             const collision_edge *edge = &((const collision_edge *)data->bsp->edges.address)[edge_index];
             bool right = edge->surfaces[1] == surface_index;
             long vertex_index = edge->vertices[right];
@@ -230,8 +370,11 @@ void collision_surface_test_sphere(test_sphere_data *data, long surface_index, l
         } while (edge_index != surface->first_edge);
 
         edge_index = surface->first_edge;
+        ring_steps = 0;
         do
         {
+            if (++ring_steps > data->bsp->edges.count)
+                return;
             const collision_edge *edge = &((const collision_edge *)data->bsp->edges.address)[edge_index];
             bool right = edge->surfaces[1] == surface_index;
             const collision_vertex *vertex0 = &((const collision_vertex *)data->bsp->vertices.address)[edge->vertices[right]];
@@ -250,8 +393,11 @@ void collision_surface_test_sphere(test_sphere_data *data, long surface_index, l
         if (!hit)
         {
             edge_index = surface->first_edge;
+            ring_steps = 0;
             do
             {
+                if (++ring_steps > data->bsp->edges.count)
+                    return;
                 const collision_edge *edge = &((const collision_edge *)data->bsp->edges.address)[edge_index];
                 bool right = edge->surfaces[1] == surface_index;
                 const collision_vertex *vertex0 = &((const collision_vertex *)data->bsp->vertices.address)[edge->vertices[right]];

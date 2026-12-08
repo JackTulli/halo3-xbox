@@ -1,0 +1,33 @@
+!!VP1.1
+# XR_MESH_TERRAIN.VP
+#
+# A terrain's second pass (xr_mesh.c, h3_terrain.py): the world mesh drawn
+# again over its first pass (xr_mesh_lit.vp), with four textures at the
+# vertex's own texture coordinate, each times its own scale: the layer weights
+# (o[TEX0]) and up to three layers' maps (o[TEX1] to o[TEX3]).
+#
+# The position is xr_mesh_lit.vp's to the bit, so that the second pass's
+# depth equals the first's and the depth test (less or equal) lets it through:
+# for a world mesh that program's sign repair adds 0, its scale and offset
+# give (x, y, z, 1) and its node is the identity, so the vertex as it is
+# (three floats; the GPU makes w 1) goes into the same four dot products.
+#
+# c[76] to c[81]   xr_mesh.vp's: world to clip space, the frame buffer's
+#                  scales and offsets
+# c[86], c[87]     the weights' and the first layer's scale: (u, v, 0, 1)
+# c[94], c[95]     the second and third layers' scales, likewise
+# (a world vertex's texture coordinate is (u, v, 0, 1): each product is the
+# scaled coordinate with q 1; no offsets)
+DP4 R3.x, v[OPOS], c[76];
+DP4 R3.y, v[OPOS], c[77];
+DP4 R3.z, v[OPOS], c[78];
+DP4 R3.w, v[OPOS], c[79];
+MUL R3.xyz, R3, c[80];
+RCC R1.x, R3.w;
+MAD o[HPOS].xyz, R3, R1.x, c[81];
+MOV o[HPOS].w, R3.w;
+MUL o[TEX0], v[TEX0], c[86];
+MUL o[TEX1], v[TEX0], c[87];
+MUL o[TEX2], v[TEX0], c[94];
+MUL o[TEX3], v[TEX0], c[95];
+END

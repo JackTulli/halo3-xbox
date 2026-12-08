@@ -1,0 +1,112 @@
+--- base/graphicslibxbox/rasterizer_dx9_dynamic_geometry.cpp	2026-11-27 19:40:06.821147755 -0700
++++ tu/graphicslibxbox/rasterizer_dx9_dynamic_geometry.cpp	2026-11-30 20:12:19.630442199 -0700
+@@ -85,6 +85,19 @@
+ #include "saved_games/game_state_procs_externs.h"
+ #endif
+ 
++// port/xbox/render (the original Xbox's renderer; port/xbox/render/xr_game.h). This file is upstream's unit
++// (tu/graphicslibxbox/rasterizer_dx9_dynamic_geometry.cpp) with the screen draws the menus and text make handed to
++// that renderer: rasterizer_draw_dynamic_screen_quad (the GUI's bitmaps, screen fades, letterbox bars) and
++// c_rasterizer::draw_textured_screen_triangle_list (text). Each change is under PORT_XBOX_RENDER. The other draws
++// here (full-screen passes of the Xbox 360's post-processing, lens flare bitmaps, debug lines) still go to the
++// shadow device, which draws nothing.
++#define PORT_XBOX_RENDER 1
++extern "C" void xr_game_set_window(long x0, long y0, long x1, long y1, long screen_width, long screen_height);
++extern "C" void xr_game_draw_screen(long primitive, const void *vertices, long vertex_count, const void *texture_header,
++    long blend_mode, long filter_mode, long address_mode, long shader);
++// (rasterizer_states.cpp's record of each sampler's address modes: u, v and w, four bits each; -1 not set yet)
++extern "C" long g_rasterizer_sampler_address_modes[26];
++
+ struct rasterizer_vertex_debug
+ {
+     real_point3d position;
+@@ -354,6 +367,35 @@
+ // @address 0x459950 ?draw_textured_screen_triangle_list@c_rasterizer@@SAXPBUrasterizer_vertex_screen@@J@Z
+ void c_rasterizer::draw_textured_screen_triangle_list(const rasterizer_vertex_screen *vertices, long triangle_count)
+ {
++#ifdef PORT_XBOX_RENDER
++    // Text (rasterizer_text.cpp, render_glyphs_with_color_and_offset; its only caller): the glyph quads as triangles,
++    // already in clip space against the current player view's window or the whole screen, drawn with what
++    // c_rasterizer_draw_string::begin_rendering left set: the glyph cache's texture on sampler 0 (the game's own
++    // record of it, x_last_sampler_textures), its blend mode (alpha), filter (bilinear) and addressing (clamp).
++    {
++        // (a player view's window at its place on the screen: window_offset, xr_game.h)
++        rectangle2d window;
++        long offset_x = 0, offset_y = 0;
++        if (c_player_view::get_current())
++        {
++            const render_camera *camera = c_player_view::get_current()->get_rasterizer_camera();
++            window = camera->window_pixel_bounds;
++            offset_x = camera->window_offset.x;
++            offset_y = camera->window_offset.y;
++        }
++        else
++        {
++            window.x0 = window.y0 = 0;
++            window.x1 = (short)c_rasterizer::render_globals.width;
++            window.y1 = (short)c_rasterizer::render_globals.height;
++        }
++        xr_game_set_window(window.x0 + offset_x, window.y0 + offset_y, window.x1 + offset_x, window.y1 + offset_y,
++            c_rasterizer::render_globals.width, c_rasterizer::render_globals.height);
++        xr_game_draw_screen(4 /* a triangle list */, vertices, triangle_count * 3, (const void *)x_last_sampler_textures[0],
++            g_current_alpha_blend_mode, g_rasterizer_sampler_filter_modes[0],
++            g_rasterizer_sampler_address_modes[0] < 0 ? -1 : g_rasterizer_sampler_address_modes[0] >> 8, NONE);
++    }
++#endif
+     D3DDevice_SetRenderState_CullMode(g_device, 0);
+     rasterizer_dx9_dynamic_geometry_set_z_buffer_off();
+     D3DDevice_SetIndices(g_device, 0);
+@@ -1054,6 +1096,45 @@
+ // @address 0x1902a0 rasterizer_draw_dynamic_screen_quad
+ extern "C" void rasterizer_draw_dynamic_screen_quad(const rasterizer_dynamic_screen_geometry_parameters *parameters, rasterizer_vertex_screen *vertices)
+ {
++#ifdef PORT_XBOX_RENDER
++    // The GUI's bitmap widgets (c_gui_bitmap_widget_render) and rasterizer_quad_screenspace's fades and bars: four
++    // screen vertices in the game's pixels, turned to clip space against the window exactly as the code below does,
++    // then drawn by the NV2A renderer with what the caller asked for: its first texture, its blend mode, whether the
++    // texture repeats (texture_address), point or bilinear filtering, and the explicit shader's index (2 unless the
++    // caller named one: 63 emblems, 88 custom bitmaps). The Xbox 360's shader pair is not looked up (a converted map
++    // need not carry it), and nothing is set on the shadow device, so the game's record of that device's state
++    // (g_current_alpha_blend_mode, x_last_sampler_textures) stays true.
++    if (parameters->textures[0].valid())
++    {
++        // (the vertices are the view's own pixels; the window goes to the view's place on the screen: window_offset,
++        // xr_game.h)
++        rectangle2d window;
++        long offset_x = 0, offset_y = 0;
++        if (c_player_view::get_current())
++        {
++            const render_camera *camera = c_player_view::get_current()->get_rasterizer_camera();
++            window = camera->window_pixel_bounds;
++            offset_x = camera->window_offset.x;
++            offset_y = camera->window_offset.y;
++        }
++        else
++        {
++            window.x0 = window.y0 = 0;
++            window.x1 = (short)c_rasterizer::render_globals.width;
++            window.y1 = (short)c_rasterizer::render_globals.height;
++        }
++        float window_inverse_width = 1.0f / (float)(window.x1 - window.x0);
++        float window_inverse_height = 1.0f / (float)(window.y1 - window.y0);
++        rasterizer_dx9_dynamic_geometry_screen_normalize(window_inverse_width, window_inverse_height, vertices, 4,
++            (float)window.x0 * window_inverse_width * k_rasterizer_screen_x_offset_scale,
++            (float)window.y0 * window_inverse_height * 2.0f);
++        xr_game_set_window(window.x0 + offset_x, window.y0 + offset_y, window.x1 + offset_x, window.y1 + offset_y,
++            c_rasterizer::render_globals.width, c_rasterizer::render_globals.height);
++        xr_game_draw_screen(5 /* a triangle fan */, vertices, 4, (const void *)parameters->textures[0].get_d3d_texture(),
++            parameters->alpha_blend_mode, !parameters->point_sampled + 1, !parameters->texture_address[0],
++            parameters->explicit_shader_index == NONE ? 2 : parameters->explicit_shader_index);
++    }
++#else
+     s_game_globals *globals = ((s_game_globals *)global_game_globals);
+     c_rasterizer_globals *rasterizer_globals = globals->rasterizer_globals_ref.index != NONE
+         ? (c_rasterizer_globals *)tag_get('rasg', globals->rasterizer_globals_ref.index) : NULL;
+@@ -1109,6 +1190,7 @@
+             c_rasterizer::draw_textured_screen_quad(vertices, false);
+         }
+     }
++#endif // PORT_XBOX_RENDER
+ }
+ 
+ // @address 0x4595b0 rasterizer_render_displacement_pass
