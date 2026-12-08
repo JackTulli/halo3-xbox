@@ -458,6 +458,30 @@ public final class Halo3LauncherActivity extends Activity implements LauncherMod
             }
             String original = selected;
             Spinner shader = choice(form, "Shader pack", selected, packs.keySet().toArray(new String[0]));
+            String mapsDirCfg = snapshot.get("paths", "maps_dir", "");
+            File discDir = mapsDirCfg.isEmpty() ? model.root : resolve(mapsDirCfg);
+            if (!mapsDirCfg.isEmpty() && new File(discDir, "mainmenu.map").isFile() && !new File(discDir, "maps").isDirectory())
+                discDir = discDir.getParentFile();
+            int langMask = DiscImport.scanMapLanguages(new File(discDir, "maps/mainmenu.map"));
+            Map<String, String> langMap = new LinkedHashMap<>();
+            langMap.put("Auto (System)", "auto");
+            String[][] allLangs = {
+                {"0", "en", "English"}, {"3", "fr", "French"}, {"2", "de", "German"},
+                {"4", "es", "Spanish"}, {"5", "es-mx", "Spanish (MX)"}, {"6", "it", "Italian"},
+                {"10", "pt", "Portuguese"}, {"1", "ja", "Japanese"}, {"7", "ko", "Korean"},
+                {"8", "zh-tw", "Chinese (Trad.)"}, {"9", "zh-cn", "Chinese (Simp.)"}, {"11", "pl", "Polish"}
+            };
+            String curLangCode = snapshot.get("display", "language", "auto").trim().toLowerCase(Locale.ROOT);
+            String curLangLabel = "Auto (System)";
+            for (String[] entry : allLangs) {
+                int bit = Integer.parseInt(entry[0]);
+                if ((langMask & (1 << bit)) != 0 || entry[1].equals(curLangCode)) {
+                    langMap.put(entry[2], entry[1]);
+                    if (entry[1].equals(curLangCode)) curLangLabel = entry[2];
+                }
+            }
+            String originalLang = curLangLabel;
+            Spinner language = choice(form, "Language", curLangLabel, langMap.keySet().toArray(new String[0]));
             Switch auto = new Switch(this);
             auto.setText("Auto-launch when ready");
             auto.setMinHeight(dp(56));
@@ -498,6 +522,14 @@ public final class Halo3LauncherActivity extends Activity implements LauncherMod
                     if (!chosen.equals(original)) {
                         ini.set("paths", "shaders_pack", packs.get(chosen));
                         edited = true;
+                    }
+                    String chosenLang = language.getSelectedItem().toString();
+                    if (!chosenLang.equals(originalLang)) {
+                        String code = langMap.get(chosenLang);
+                        if (code != null) {
+                            ini.set("display", "language", code);
+                            edited = true;
+                        }
                     }
                     if (edited) ini.save();
                     boolean newFeed = !feed.equals(model.updates.endpoint());

@@ -34,8 +34,34 @@ static int port_same(const char *a, const char *b)
     return a[0] == b[0] && a[1] == b[1];
 }
 
+static int port_str_eq(const char *a, const char *b)
+{
+    while (*a && *b) {
+        if (*a != *b)
+            return 0;
+        a++;
+        b++;
+    }
+    return *a == 0 && *b == 0;
+}
+
 PORT_MS_ABI port_dword XTLGetLanguage(void)
 {
+    char cfg[32];
+    if (port_config_language(cfg, sizeof(cfg)) > 0 && !port_str_eq(cfg, "auto")) {
+        static const struct { const char *code; port_dword xbox; } k_overrides[] = {
+            {"en", PORT_XC_LANGUAGE_ENGLISH},   {"ja", PORT_XC_LANGUAGE_JAPANESE},
+            {"de", PORT_XC_LANGUAGE_GERMAN},    {"fr", PORT_XC_LANGUAGE_FRENCH},
+            {"es", PORT_XC_LANGUAGE_SPANISH},   {"es-mx", PORT_XC_LANGUAGE_SPANISH},
+            {"it", PORT_XC_LANGUAGE_ITALIAN},   {"ko", PORT_XC_LANGUAGE_KOREAN},
+            {"zh-tw", PORT_XC_LANGUAGE_TCHINESE}, {"zh-cn", PORT_XC_LANGUAGE_SCHINESE},
+            {"pt", PORT_XC_LANGUAGE_PORTUGUESE}, {"pl", PORT_XC_LANGUAGE_POLISH},
+        };
+        for (unsigned int i = 0; i < sizeof(k_overrides) / sizeof(k_overrides[0]); i++) {
+            if (port_str_eq(cfg, k_overrides[i].code))
+                return k_overrides[i].xbox;
+        }
+    }
     char language[3] = {0}, region[3] = {0};
     port_host_language(language, region);
     static const struct { char code[3]; port_dword xbox; } k_languages[] = {
@@ -79,6 +105,13 @@ PORT_MS_ABI void XGetVideoMode(port_video_mode *mode)
 // not list, or none, reads as the United States, the Xbox's own default.
 PORT_MS_ABI port_dword XGetLocale(void)
 {
+    char cfg[32];
+    if (port_config_language(cfg, sizeof(cfg)) > 0) {
+        if (port_str_eq(cfg, "es-mx"))
+            return 22; // XC_LOCALE_MEXICO -> _language_mexican
+        if (port_str_eq(cfg, "es"))
+            return 31; // XC_LOCALE_SPAIN  -> _language_spanish
+    }
     char language[3] = {0}, region[3] = {0};
     port_host_language(language, region);
     // XC_LOCALE_* (xbox.h), in their order: 1 AUSTRALIA ... 37 RUSSIAN_FEDERATION.

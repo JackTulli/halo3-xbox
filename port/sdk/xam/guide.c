@@ -48,6 +48,7 @@ char *getenv(const char *name);
 #include "../online/keyboard_ui_host.h"
 #include "../online/live.h"
 #include "../runtime/port_config.h"
+#include "../runtime/port_l10n.h"
 #include "../runtime/port_runtime.h"
 #include "../runtime/port_window.h"
 #include "../xhv/xhv_voice.h"
@@ -148,6 +149,13 @@ typedef struct {
     int signin_user;                           // player slot (0..3) being edited by GUIDE_PAGE_SIGNIN/CREATE/LIVE_CONNECT, -1 own
 } guide_pane;
 
+static const int k_review_choice_ids[] = {
+    PORT_L10N_GUIDE_REVIEW_PREFER,
+    PORT_L10N_GUIDE_REVIEW_ATTITUDE,
+    PORT_L10N_GUIDE_REVIEW_NAME,
+    PORT_L10N_GUIDE_REVIEW_CHEATING,
+    PORT_L10N_GUIDE_REVIEW_QUITTING,
+};
 static const char *const k_review_choices[] = {
     "Prefer This Player", "Avoid: Bad Attitude", "Avoid: Offensive Name", "Avoid: Cheating", "Avoid: Quitting Early",
 };
@@ -156,14 +164,16 @@ static const char *const k_review_choices[] = {
 // Live's friends list (g_guide.friends_state).
 enum { k_friends_none, k_friends_reading, k_friends_read, k_friends_unsupported, k_friends_failed };
 
-static const char *const k_blade_titles[GUIDE_BLADE_COUNT] = {
-    "Achievements", "Friends", "Recent Players", "Messages", "Compose Message", "Invite to Game", "Friend Request",
-    "Gamer Card", "Player Review",
+static const int k_blade_title_ids[GUIDE_BLADE_COUNT] = {
+    PORT_L10N_GUIDE_ACHIEVEMENTS, PORT_L10N_GUIDE_FRIENDS, PORT_L10N_GUIDE_RECENT_PLAYERS, PORT_L10N_GUIDE_MESSAGES,
+    PORT_L10N_GUIDE_COMPOSE_MESSAGE, PORT_L10N_GUIDE_INVITE_TO_GAME, PORT_L10N_GUIDE_FRIEND_REQUEST,
+    PORT_L10N_GUIDE_GAMER_CARD, PORT_L10N_GUIDE_PLAYER_REVIEW,
 };
 // ... as LB / RB's tabs name them: the four social tabs fit a single card
-static const char *const k_blade_tabs[GUIDE_BLADE_COUNT] = {
-    "Achievements", "Friends", "Players", "Messages", "Compose Message", "Invite to Game", "Friend Request",
-    "Gamer Card", "Player Review",
+static const int k_blade_tab_ids[GUIDE_BLADE_COUNT] = {
+    PORT_L10N_GUIDE_ACHIEVEMENTS, PORT_L10N_GUIDE_FRIENDS, PORT_L10N_GUIDE_PLAYERS_TAB, PORT_L10N_GUIDE_MESSAGES,
+    PORT_L10N_GUIDE_COMPOSE_MESSAGE, PORT_L10N_GUIDE_INVITE_TO_GAME, PORT_L10N_GUIDE_FRIEND_REQUEST,
+    PORT_L10N_GUIDE_GAMER_CARD, PORT_L10N_GUIDE_PLAYER_REVIEW,
 };
 
 static struct {
@@ -186,6 +196,7 @@ static struct {
     unsigned long achievement_count;
     int achievements_user;              // whose achievements those are; -1 none
     unsigned long achievements_serial;  // ... as signed in then (port_profile_user_serial)
+    unsigned int achievements_lang_rev; // ... and in this language (port_config_language_revision)
     // Live's friends list, read once per opening of the guide (the friends page)
     port_live_friend friends[GUIDE_ITEMS];
     unsigned long friend_count;
@@ -243,6 +254,7 @@ typedef struct {
     guide_request finished; // the request that ended
     int accepted;           // the request ended to accept `accept` for `accept_user`: done after XN_SYS_UI (0)
     unsigned long accept_user;
+    int save_config;        // flush halo3.ini outside guide_lock()
     int changed;            // something shown changed: trace, wake the window
 } guide_effects;
 
@@ -260,11 +272,12 @@ static void effects_init(guide_effects *fx)
 // that the next holder of the lock ends.
 static void signin_changed(unsigned long bits) { port_xam_signin_changed(bits); }
 
-// Whether the achievements loaded are user `user`'s as signed in now.
+// Whether the achievements loaded are user `user`'s as signed in now and in the current language.
 static int achievements_current(long user)
 {
     return user >= 0 && g_guide.achievements_user == user &&
-           g_guide.achievements_serial == port_profile_user_serial((unsigned long)user);
+           g_guide.achievements_serial == port_profile_user_serial((unsigned long)user) &&
+           g_guide.achievements_lang_rev == port_config_language_revision();
 }
 
 // ---- text ----
@@ -607,11 +620,17 @@ static int signin_user_on_live(unsigned long user)
             user_on_live(info.sponsor, &sponsor));
 }
 
+static void num_text(unsigned long v, char out[24])
+{
+    out[0] = 0;
+    append_number(out, 24, v);
+}
+
 static void user_name(unsigned long user, char name[GUIDE_LABEL])
 {
     port_profile_user_info info;
     if (!port_profile_user(user, &info)) {
-        copy(name, GUIDE_LABEL, "Not signed in");
+        copy(name, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_NOT_SIGNED_IN));
         return;
     }
     if (info.kind == PORT_SIGNIN_PROFILE && port_live_profile_identity((unsigned int)user, info.name, 0, name, GUIDE_LABEL))
@@ -661,11 +680,11 @@ static const char *osk_grid(const guide_pane *pane)
 const char *guide_osk_label(char key, int compact, char literal[2])
 {
     switch (key) {
-    case '^': return compact ? "Aa" : "Shift";
-    case ' ': return compact ? "Sp" : "Space";
-    case '\t': return compact ? "^V" : "Paste";
-    case '\b': return compact ? "<-" : "Del";
-    case '\r': return compact ? "OK" : "Done";
+    case '^': return compact ? "Aa" : port_l10n_get(PORT_L10N_GUIDE_SHIFT);
+    case ' ': return compact ? "Sp" : port_l10n_get(PORT_L10N_GUIDE_SPACE);
+    case '\t': return compact ? "^V" : port_l10n_get(PORT_L10N_GUIDE_PASTE);
+    case '\b': return compact ? "<-" : port_l10n_get(PORT_L10N_GUIDE_DEL_SHORT);
+    case '\r': return compact ? "OK" : port_l10n_get(PORT_L10N_GUIDE_DONE);
     default:
         literal[0] = key;
         literal[1] = 0;
@@ -702,11 +721,11 @@ static void add_live_signin(unsigned long user, const port_profile_user_info *in
         return;
     guide_item *item = &items[(*count)++];
     item->id = GUIDE_ITEM_CONNECT_LIVE;
-    copy(item->text, GUIDE_LABEL, "Sign in to SlopBox Live");
+    copy(item->text, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_SIGN_IN_LIVE));
     item->enabled = !port_live_user_connecting((unsigned int)user);
-    copy(item->detail, GUIDE_LABEL, item->enabled ? "Play online with this profile" : "Signing in...");
-    item->why = "Signing in to SlopBox Live...";
-    copy(item->about, sizeof(item->about), "Link this profile to SlopBox Live to play online with your gamertag.");
+    copy(item->detail, GUIDE_LABEL, port_l10n_get(item->enabled ? PORT_L10N_GUIDE_PLAY_ONLINE_DETAIL : PORT_L10N_GUIDE_SIGNING_IN));
+    item->why = port_l10n_get(PORT_L10N_GUIDE_SIGNING_IN_LIVE);
+    copy(item->about, sizeof(item->about), port_l10n_get(PORT_L10N_GUIDE_LINK_LIVE_ABOUT));
 }
 
 static void signin_items(unsigned long user, guide_item *items, int *count)
@@ -729,89 +748,129 @@ static void signin_items(unsigned long user, guide_item *items, int *count)
         item->checked = on == (long)user;
         item->enabled = 1;
         if (item->checked) {
-            copy(item->detail, GUIDE_LABEL, live ? "Signed in (Live)" : "Signed in");
+            copy(item->detail, GUIDE_LABEL, port_l10n_get(live ? PORT_L10N_GUIDE_SIGNED_IN_LIVE : PORT_L10N_GUIDE_SIGNED_IN));
         } else if (on >= 0) {
-            copy(item->detail, GUIDE_LABEL, "Controller ");
-            append_number(item->detail, GUIDE_LABEL, (unsigned long)on + 1);
-            if (live)
-                append(item->detail, GUIDE_LABEL, " (Live)");
+            char num[24];
+            num_text((unsigned long)on + 1, num);
+            port_l10n_fmt(item->detail, GUIDE_LABEL,
+                          live ? PORT_L10N_GUIDE_CONTROLLER_LIVE_FMT : PORT_L10N_GUIDE_CONTROLLER_FMT, num, 0);
             item->enabled = 0;
-            item->why = "That profile is signed in on another controller.";
+            item->why = port_l10n_get(PORT_L10N_GUIDE_WHY_OTHER_CTRL);
         }
         if (item->enabled && online_only && !live && !port_live_enabled()) {
             item->enabled = 0;
-            item->why = "A Live server is required to sign in here.";
+            item->why = port_l10n_get(PORT_L10N_GUIDE_WHY_LIVE_REQUIRED);
         }
         if (item->enabled && !item->checked && !signin_room()) {
             item->enabled = 0;
-            item->why = "No more players can sign in now.";
+            item->why = port_l10n_get(PORT_L10N_GUIDE_WHY_NO_MORE_PLAYERS);
         }
     }
     if (!guest_only && (!online_only || port_live_enabled())) {
         guide_item *item = &items[(*count)++];
         item->id = GUIDE_ITEM_CREATE;
-        copy(item->text, GUIDE_LABEL, "Create Profile");
+        copy(item->text, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_CREATE_PROFILE));
         item->enabled = port_profile_count() < PORT_PROFILE_CATALOG_MAX;
-        item->why = "There is no room for another profile.";
+        item->why = port_l10n_get(PORT_L10N_GUIDE_WHY_NO_ROOM_PROFILE);
     }
     if (guests_offered()) {
         guide_item *item = &items[(*count)++];
         item->id = GUIDE_ITEM_GUEST;
-        copy(item->text, GUIDE_LABEL, "Sign in as Guest");
+        copy(item->text, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_SIGN_IN_AS_GUEST));
         const long sponsor = port_profile_guest_sponsor(user);
         item->enabled = sponsor >= 0;
         if (sponsor >= 0) {
             char name[GUIDE_LABEL];
             user_name((unsigned long)sponsor, name);
-            copy(item->detail, GUIDE_LABEL, "of ");
-            append(item->detail, GUIDE_LABEL, name);
-            copy(item->about, sizeof(item->about), "Plays as a guest of ");
-            append(item->about, sizeof(item->about), name);
-            append(item->about, sizeof(item->about), ". Nothing a guest does is saved.");
+            port_l10n_fmt(item->detail, GUIDE_LABEL, PORT_L10N_GUIDE_OF_FMT, name, 0);
+            port_l10n_fmt(item->about, sizeof(item->about), PORT_L10N_GUIDE_GUEST_ABOUT_FMT, name, 0);
         } else {
-            item->why = "A guest needs a profile signed in on another controller.";
+            item->why = port_l10n_get(PORT_L10N_GUIDE_WHY_GUEST_SPONSOR);
         }
         if (item->enabled && online_only && !signin_user_on_live((unsigned long)sponsor)) {
             item->enabled = 0;
-            item->why = "A Live guest needs a sponsor signed in to SlopBox Live.";
+            item->why = port_l10n_get(PORT_L10N_GUIDE_WHY_LIVE_GUEST_SPONSOR);
         }
         if (item->enabled && info.kind == PORT_SIGNIN_GUEST && info.sponsor == (unsigned long)sponsor) {
             item->checked = 1;
-            copy(item->detail, GUIDE_LABEL, "Signed in");
+            copy(item->detail, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_SIGNED_IN));
         } else if (item->enabled && !signin_room()) {
             item->enabled = 0;
-            item->why = "No more players can sign in now.";
+            item->why = port_l10n_get(PORT_L10N_GUIDE_WHY_NO_MORE_PLAYERS);
         }
     }
     if (info.kind != PORT_SIGNIN_NONE) {
         guide_item *item = &items[(*count)++];
         item->id = GUIDE_ITEM_SIGN_OUT;
-        copy(item->text, GUIDE_LABEL, "Sign Out");
+        copy(item->text, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_SIGN_OUT));
         item->enabled = 1;
     }
 }
 
 // The menu's lobby items: Copy Lobby Code (while the players are in a lobby another console can join), Join by Lobby
 // Code (a profile signed in to join with).
+typedef struct {
+    int bit; // -1 for auto, else e_language bit 0..11
+    const char *code;
+    int l10n_id;
+} guide_lang_choice;
+
+static const guide_lang_choice k_guide_languages[] = {
+    { -1, "auto",  PORT_L10N_AUTO_SYSTEM },
+    {  0, "en",    PORT_L10N_LANG_EN },
+    {  3, "fr",    PORT_L10N_LANG_FR },
+    {  2, "de",    PORT_L10N_LANG_DE },
+    {  4, "es",    PORT_L10N_LANG_ES },
+    {  5, "es-mx", PORT_L10N_LANG_ES_MX },
+    {  6, "it",    PORT_L10N_LANG_IT },
+    { 10, "pt",    PORT_L10N_LANG_PT },
+    {  1, "ja",    PORT_L10N_LANG_JA },
+    {  7, "ko",    PORT_L10N_LANG_KO },
+    {  8, "zh-tw", PORT_L10N_LANG_ZH_TW },
+    {  9, "zh-cn", PORT_L10N_LANG_ZH_CN },
+    { 11, "pl",    PORT_L10N_LANG_PL },
+};
+
+static int guide_str_eq(const char *a, const char *b)
+{
+    if (!a || !b) return 0;
+    while (*a && *b) {
+        if (*a != *b) return 0;
+        a++;
+        b++;
+    }
+    return *a == 0 && *b == 0;
+}
+
+static const char *guide_language_label(const char *code)
+{
+    for (unsigned i = 0; i < sizeof(k_guide_languages) / sizeof(k_guide_languages[0]); i++) {
+        if (guide_str_eq(code, k_guide_languages[i].code))
+            return port_l10n_get(k_guide_languages[i].l10n_id);
+    }
+    return code && code[0] ? code : port_l10n_get(PORT_L10N_AUTO_SYSTEM);
+}
+
 static void lobby_items(const port_profile_user_info *info, guide_item *items, int *count)
 {
     const char *why = "";
     guide_item *item = &items[(*count)++];
     item->id = GUIDE_ITEM_LOBBY_CODE;
-    copy(item->text, GUIDE_LABEL, "Copy Lobby Code");
+    copy(item->text, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_COPY_LOBBY_CODE));
     port_invite_lobby lobby;
     item->enabled = port_invite_current_lobby(&lobby, &why);
     item->why = why;
     if (item->enabled) {
-        copy(item->detail, GUIDE_LABEL, lobby.session_class == PORT_INVITE_CLASS_LIVE ? "Live" : "System Link");
-        copy(item->about, sizeof(item->about), "Copies a code that lets a friend join this lobby from their Guide.");
+        copy(item->detail, GUIDE_LABEL,
+             port_l10n_get(lobby.session_class == PORT_INVITE_CLASS_LIVE ? PORT_L10N_GUIDE_LIVE : PORT_L10N_GUIDE_SYSTEM_LINK));
+        copy(item->about, sizeof(item->about), port_l10n_get(PORT_L10N_GUIDE_COPY_CODE_ABOUT));
     }
     item = &items[(*count)++];
     item->id = GUIDE_ITEM_JOIN_CODE;
-    copy(item->text, GUIDE_LABEL, "Join by Lobby Code");
+    copy(item->text, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_JOIN_BY_LOBBY_CODE));
     item->enabled = info->kind != PORT_SIGNIN_NONE;
-    item->why = "Sign in to a profile first.";
-    copy(item->about, sizeof(item->about), "Joins a friend's lobby with the code they copied from their Guide.");
+    item->why = port_l10n_get(PORT_L10N_GUIDE_WHY_SIGN_IN_FIRST);
+    copy(item->about, sizeof(item->about), port_l10n_get(PORT_L10N_GUIDE_JOIN_CODE_ABOUT));
 }
 
 // The friends list (Live) as items: Copy Lobby Code first on the Invite to Game page.
@@ -821,7 +880,7 @@ static void friend_items(int blade, guide_item *items, int *count)
         const char *why = "";
         guide_item *item = &items[(*count)++];
         item->id = GUIDE_ITEM_LOBBY_CODE;
-        copy(item->text, GUIDE_LABEL, "Copy Lobby Code");
+        copy(item->text, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_COPY_LOBBY_CODE));
         item->enabled = port_invite_current_lobby(0, &why);
         item->why = why;
     }
@@ -832,7 +891,7 @@ static void friend_items(int blade, guide_item *items, int *count)
         item->id = GUIDE_ITEM_FRIEND;
         item->arg = i;
         copy(item->text, GUIDE_LABEL, g_guide.friends[i].gamertag);
-        copy(item->detail, GUIDE_LABEL, g_guide.friends[i].online ? "Online" : "Offline");
+        copy(item->detail, GUIDE_LABEL, port_l10n_get(g_guide.friends[i].online ? PORT_L10N_GUIDE_ONLINE : PORT_L10N_GUIDE_OFFLINE));
         item->enabled = 1;
     }
 }
@@ -856,23 +915,23 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
             guide_item *item = &items[count++];
             item->id = GUIDE_ITEM_SIGNIN_SLOT;
             item->arg = (unsigned long)q;
-            copy(item->text, GUIDE_LABEL, "Player ");
-            append_number(item->text, GUIDE_LABEL, (unsigned long)q + 1);
+            char num[24];
+            num_text((unsigned long)q + 1, num);
+            port_l10n_fmt(item->text, GUIDE_LABEL, PORT_L10N_GUIDE_PLAYER_FMT, num, 0);
             item->enabled = 1;
         }
         break;
     case GUIDE_PAGE_MENU: {
         static const struct {
-            int id, blade;
-            const char *text;
+            int id, blade, l10n_id;
         } k_menu[] = {
-            { GUIDE_ITEM_RESUME, 0, "Resume Game" },
-            { GUIDE_ITEM_CONNECT_LIVE, 0, 0 },
-            { GUIDE_ITEM_PROFILES, 0, "Profiles" },
-            { GUIDE_ITEM_BLADE, GUIDE_BLADE_ACHIEVEMENTS, "Achievements" },
-            { GUIDE_ITEM_BLADE, GUIDE_BLADE_FRIENDS, "Friends" },
-            { GUIDE_ITEM_BLADE, GUIDE_BLADE_PLAYERS, "Recent Players" },
-            { GUIDE_ITEM_BLADE, GUIDE_BLADE_MESSAGES, "Messages" },
+            { GUIDE_ITEM_RESUME, 0, PORT_L10N_GUIDE_RESUME_GAME },
+            { GUIDE_ITEM_CONNECT_LIVE, 0, -1 },
+            { GUIDE_ITEM_PROFILES, 0, PORT_L10N_GUIDE_PROFILES },
+            { GUIDE_ITEM_BLADE, GUIDE_BLADE_ACHIEVEMENTS, PORT_L10N_GUIDE_ACHIEVEMENTS },
+            { GUIDE_ITEM_BLADE, GUIDE_BLADE_FRIENDS, PORT_L10N_GUIDE_FRIENDS },
+            { GUIDE_ITEM_BLADE, GUIDE_BLADE_PLAYERS, PORT_L10N_GUIDE_RECENT_PLAYERS },
+            { GUIDE_ITEM_BLADE, GUIDE_BLADE_MESSAGES, PORT_L10N_GUIDE_MESSAGES },
         };
         for (unsigned i = 0; i < sizeof(k_menu) / sizeof(k_menu[0]); i++) {
             if (k_menu[i].id == GUIDE_ITEM_CONNECT_LIVE) {
@@ -882,35 +941,52 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
             guide_item *item = &items[count++];
             item->id = k_menu[i].id;
             item->arg = (unsigned long)k_menu[i].blade;
-            copy(item->text, GUIDE_LABEL, k_menu[i].text);
+            copy(item->text, GUIDE_LABEL, port_l10n_get(k_menu[i].l10n_id));
             item->enabled = 1;
             if (item->id == GUIDE_ITEM_BLADE && info.kind == PORT_SIGNIN_NONE) {
                 item->enabled = 0;
-                item->why = "Sign in to a profile first.";
+                item->why = port_l10n_get(PORT_L10N_GUIDE_WHY_SIGN_IN_FIRST);
             } else if (item->id == GUIDE_ITEM_BLADE && k_menu[i].blade == GUIDE_BLADE_ACHIEVEMENTS &&
                        info.kind == PORT_SIGNIN_GUEST) {
                 item->enabled = 0;
-                item->why = "Guests do not earn achievements.";
+                item->why = port_l10n_get(PORT_L10N_GUIDE_WHY_GUESTS_NO_ACH);
             } else if (item->id == GUIDE_ITEM_BLADE && k_menu[i].blade == GUIDE_BLADE_MESSAGES) {
                 const unsigned long invites = port_invite_inbox_count();
                 if (invites != 0) {
-                    append_number(item->detail, GUIDE_LABEL, invites);
-                    append(item->detail, GUIDE_LABEL, invites == 1 ? " game invite" : " game invites");
+                    char num[24];
+                    num_text(invites, num);
+                    port_l10n_fmt(item->detail, GUIDE_LABEL,
+                                  invites == 1 ? PORT_L10N_GUIDE_GAME_INVITES_1_FMT : PORT_L10N_GUIDE_GAME_INVITES_N_FMT,
+                                  num, 0);
                 }
             }
         }
         lobby_items(&info, items, &count);
+        {
+            char cur_lang[PORT_CONFIG_VALUE];
+            port_config_value(PORT_SETTING_LANGUAGE, cur_lang, sizeof(cur_lang));
+            guide_item *item = &items[count++];
+            item->id = GUIDE_ITEM_LANGUAGE_MENU;
+            copy(item->text, GUIDE_LABEL, port_l10n_get(PORT_L10N_SET_LANGUAGE));
+            copy(item->detail, GUIDE_LABEL, guide_language_label(cur_lang));
+            item->enabled = !port_config_locked(PORT_SETTING_LANGUAGE);
+            item->why = port_l10n_get(PORT_L10N_GUIDE_LANG_LOCKED);
+            copy(item->about, sizeof(item->about),
+                 port_l10n_get(port_config_restart_pending(PORT_SETTING_LANGUAGE)
+                                   ? PORT_L10N_GUIDE_LANG_RESTART_ABOUT
+                                   : PORT_L10N_GUIDE_LANG_ABOUT));
+        }
         if (info.kind != PORT_SIGNIN_NONE) {
             guide_item *item = &items[count++];
             item->id = GUIDE_ITEM_SIGN_OUT;
-            copy(item->text, GUIDE_LABEL, "Sign Out");
+            copy(item->text, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_SIGN_OUT));
             user_name(user, item->detail);
             item->enabled = 1;
         }
         {
             guide_item *item = &items[count++];
             item->id = GUIDE_ITEM_CLOSE_GAME;
-            copy(item->text, GUIDE_LABEL, "Close Game");
+            copy(item->text, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_CLOSE_GAME));
             item->enabled = 1;
         }
         break;
@@ -924,17 +1000,18 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
         const int online = port_live_enabled();
         guide_item *item = &items[count++];
         item->id = create ? GUIDE_ITEM_CREATE_CONFIRM : GUIDE_ITEM_CONNECT_LIVE_CONFIRM;
-        copy(item->text, GUIDE_LABEL, create ? "Create and Sign In" : "Sign in to SlopBox Live");
+        copy(item->text, GUIDE_LABEL,
+             port_l10n_get(create ? PORT_L10N_GUIDE_CREATE_AND_SIGN_IN : PORT_L10N_GUIDE_SIGN_IN_LIVE));
         if (create && online)
             copy(item->detail, GUIDE_LABEL, "SlopBox Live");
         item->enabled = port_profile_gamertag_valid(pane->field) &&
                         (create || !port_live_user_connecting((unsigned int)user));
-        item->why = "Use 1 to 15 letters, digits or spaces. Start with a letter.";
+        item->why = port_l10n_get(PORT_L10N_GUIDE_WHY_GAMERTAG_RULES);
         if (create && online && !signin_online_only()) {
             guide_item *offline = &items[count++];
             offline->id = GUIDE_ITEM_CREATE_OFFLINE;
-            copy(offline->text, GUIDE_LABEL, "Offline Only");
-            copy(offline->detail, GUIDE_LABEL, "Create on this device");
+            copy(offline->text, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_OFFLINE_ONLY));
+            copy(offline->detail, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_CREATE_ON_DEVICE));
             offline->enabled = item->enabled;
             offline->why = item->why;
         }
@@ -949,16 +1026,37 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
             item->enabled = 1;
         }
         break;
+    case GUIDE_PAGE_LANGUAGE: {
+        char cur_lang[PORT_CONFIG_VALUE];
+        port_config_value(PORT_SETTING_LANGUAGE, cur_lang, sizeof(cur_lang));
+        const unsigned int avail = port_config_available_languages();
+        for (unsigned i = 0; i < sizeof(k_guide_languages) / sizeof(k_guide_languages[0]) && count < GUIDE_ITEMS; i++) {
+            if (k_guide_languages[i].bit >= 0 && (avail & (1u << (unsigned)k_guide_languages[i].bit)) == 0)
+                continue;
+            guide_item *item = &items[count++];
+            item->id = GUIDE_ITEM_LANGUAGE_CHOICE;
+            item->arg = i;
+            copy(item->text, GUIDE_LABEL, port_l10n_get(k_guide_languages[i].l10n_id));
+            item->checked = guide_str_eq(cur_lang, k_guide_languages[i].code);
+            if (item->checked)
+                copy(item->detail, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_LANG_SELECTED));
+            item->enabled = !port_config_locked(PORT_SETTING_LANGUAGE);
+            item->why = port_l10n_get(PORT_L10N_GUIDE_LANG_LOCKED);
+        }
+        break;
+    }
     case GUIDE_PAGE_DEVICES:
         for (unsigned long i = 0; i < request->device_count && i < GUIDE_DEVICES; i++) {
             guide_item *item = &items[count++];
             item->id = GUIDE_ITEM_DEVICE;
             item->arg = i;
             copy(item->text, GUIDE_LABEL, request->devices[i].name);
-            append_size(item->detail, GUIDE_LABEL, request->devices[i].free_bytes);
-            append(item->detail, GUIDE_LABEL, " free");
+            char sz[32];
+            sz[0] = 0;
+            append_size(sz, sizeof(sz), request->devices[i].free_bytes);
+            port_l10n_fmt(item->detail, GUIDE_LABEL, PORT_L10N_GUIDE_STORAGE_FREE_FMT, sz, 0);
             item->enabled = request->devices[i].selectable;
-            item->why = "That device does not have enough free space.";
+            item->why = port_l10n_get(PORT_L10N_GUIDE_STORAGE_NO_SPACE);
         }
         break;
     case GUIDE_PAGE_BLADE:
@@ -982,17 +1080,18 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
                 guide_item *item = &items[count++];
                 item->id = GUIDE_ITEM_INVITE;
                 item->arg = i;
-                copy(item->text, GUIDE_LABEL, inbox[i].inviter[0] != 0 ? inbox[i].inviter : "A friend");
-                copy(item->detail, GUIDE_LABEL, "Game Invite");
+                copy(item->text, GUIDE_LABEL,
+                     inbox[i].inviter[0] != 0 ? inbox[i].inviter : port_l10n_get(PORT_L10N_GUIDE_A_FRIEND));
+                copy(item->detail, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_GAME_INVITE));
                 item->enabled = 1;
-                copy(item->about, sizeof(item->about), "Opens the invite to accept or decline it.");
+                copy(item->about, sizeof(item->about), port_l10n_get(PORT_L10N_GUIDE_OPEN_INVITE_ABOUT));
             }
         } else if (level->arg == GUIDE_BLADE_REVIEW) {
             for (unsigned long i = 0; i < GUIDE_REVIEW_CHOICES; i++) {
                 guide_item *item = &items[count++];
                 item->id = GUIDE_ITEM_REVIEW;
                 item->arg = i;
-                copy(item->text, GUIDE_LABEL, k_review_choices[i]);
+                copy(item->text, GUIDE_LABEL, port_l10n_get(k_review_choice_ids[i]));
                 item->enabled = 1;
             }
         }
@@ -1000,9 +1099,9 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
     case GUIDE_PAGE_LOBBY_CODE: {
         guide_item *item = &items[count++];
         item->id = GUIDE_ITEM_COPY;
-        copy(item->text, GUIDE_LABEL, "Copy to Clipboard");
+        copy(item->text, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_COPY_TO_CLIPBOARD));
         item->enabled = pane->code[0] != 0;
-        item->why = "The lobby code is being made.";
+        item->why = port_l10n_get(PORT_L10N_GUIDE_MAKING_CODE);
         break;
     }
     case GUIDE_PAGE_JOIN_CODE: {
@@ -1011,32 +1110,33 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
         const int result = port_invite_code_decode(pane->field, &invite);
         guide_item *item = &items[count++];
         item->id = GUIDE_ITEM_JOIN;
-        copy(item->text, GUIDE_LABEL, "Join Lobby");
+        copy(item->text, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_JOIN_LOBBY));
         item->enabled = result == PORT_INVITE_CODE_OK;
         item->why = port_invite_code_message(result);
         if (item->enabled) {
-            copy(item->about, sizeof(item->about), invite.inviter[0] != 0 ? invite.inviter : "A friend");
-            append(item->about, sizeof(item->about), "'s ");
-            append(item->about, sizeof(item->about),
-                   invite.session_class == PORT_INVITE_CLASS_LIVE ? "Live lobby." : "System Link lobby.");
+            port_l10n_fmt(item->about, sizeof(item->about),
+                          invite.session_class == PORT_INVITE_CLASS_LIVE
+                              ? PORT_L10N_GUIDE_FRIEND_LIVE_LOBBY_FMT
+                              : PORT_L10N_GUIDE_FRIEND_LAN_LOBBY_FMT,
+                          invite.inviter[0] != 0 ? invite.inviter : port_l10n_get(PORT_L10N_GUIDE_A_FRIEND), 0);
         }
         item = &items[count++];
         item->id = GUIDE_ITEM_PASTE;
-        copy(item->text, GUIDE_LABEL, "Paste");
+        copy(item->text, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_PASTE));
         copy(item->detail, GUIDE_LABEL, "Ctrl+V");
         item->enabled = 1;
-        copy(item->about, sizeof(item->about), "Puts the clipboard's text in the field.");
+        copy(item->about, sizeof(item->about), port_l10n_get(PORT_L10N_GUIDE_PASTE_ABOUT));
         break;
     }
     case GUIDE_PAGE_INVITE: {
         guide_item *item = &items[count++];
         item->id = GUIDE_ITEM_ACCEPT;
-        copy(item->text, GUIDE_LABEL, "Accept");
+        copy(item->text, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_ACCEPT));
         item->enabled = 1;
-        copy(item->about, sizeof(item->about), "Joins their lobby.");
+        copy(item->about, sizeof(item->about), port_l10n_get(PORT_L10N_GUIDE_ACCEPT_ABOUT));
         item = &items[count++];
         item->id = GUIDE_ITEM_DECLINE;
-        copy(item->text, GUIDE_LABEL, "Decline");
+        copy(item->text, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_DECLINE));
         item->enabled = 1;
         break;
     }
@@ -1044,7 +1144,7 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
         const char *why = "";
         guide_item *item = &items[count++];
         item->id = GUIDE_ITEM_SEND_INVITE;
-        copy(item->text, GUIDE_LABEL, "Invite to Game");
+        copy(item->text, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_INVITE_TO_GAME));
         item->enabled = port_invite_current_lobby(0, &why);
         item->why = why;
         break;
@@ -1052,11 +1152,11 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
     case GUIDE_PAGE_KEYBOARD: {
         guide_item *ok = &items[count++];
         ok->id = GUIDE_ITEM_KEYBOARD_OK;
-        copy(ok->text, GUIDE_LABEL, "Done");
+        copy(ok->text, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_DONE));
         ok->enabled = 1;
         guide_item *cancel = &items[count++];
         cancel->id = GUIDE_ITEM_KEYBOARD_CANCEL;
-        copy(cancel->text, GUIDE_LABEL, "Cancel");
+        copy(cancel->text, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_CANCEL));
         cancel->enabled = 1;
         break;
     }
@@ -1115,7 +1215,7 @@ static void tab_list(int pane_index, guide_view_pane *view)
             continue;
         if ((int)item->arg == blade)
             view->tab_current = view->tab_count;
-        copy(view->tabs[view->tab_count++], GUIDE_LABEL, k_blade_tabs[item->arg]);
+        copy(view->tabs[view->tab_count++], GUIDE_LABEL, port_l10n_get(k_blade_tab_ids[item->arg]));
     }
 }
 
@@ -1151,89 +1251,83 @@ static void blade_text(int pane_index, int blade, guide_view_pane *view)
     switch (blade) {
     case GUIDE_BLADE_ACHIEVEMENTS:
         if (!achievements_current(pane_index)) {
-            copy(view->body, GUIDE_TEXT, "Reading achievements...");
+            copy(view->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_READING_ACH));
         } else if (g_guide.achievement_count == 0) {
-            copy(view->body, GUIDE_TEXT, "This game's achievements are not available.");
+            copy(view->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_NO_ACH));
         } else {
             unsigned long gamerscore, total;
             const unsigned long earned = achievements_earned(&gamerscore, &total);
-            append_number(view->body, GUIDE_TEXT, earned);
-            append(view->body, GUIDE_TEXT, " of ");
-            append_number(view->body, GUIDE_TEXT, g_guide.achievement_count);
-            append(view->body, GUIDE_TEXT, " achievements unlocked, ");
-            append_number(view->body, GUIDE_TEXT, gamerscore);
-            append(view->body, GUIDE_TEXT, " of ");
-            append_number(view->body, GUIDE_TEXT, total);
-            append(view->body, GUIDE_TEXT, " G");
+            char a1[24], a2[24], a3[24], a4[24];
+            num_text(earned, a1);
+            num_text(g_guide.achievement_count, a2);
+            num_text(gamerscore, a3);
+            num_text(total, a4);
+            port_l10n_fmt4(view->body, GUIDE_TEXT, PORT_L10N_GUIDE_ACH_SUMMARY_FMT, a1, a2, a3, a4);
         }
         break;
     case GUIDE_BLADE_FRIENDS:
     case GUIDE_BLADE_INVITE: {
-        static const char k_code[] = "Share your lobby with a lobby code instead: it needs no server.";
         if (!live) {
-            copy(view->body, GUIDE_TEXT, "Friends need a Live server. ");
-            append(view->body, GUIDE_TEXT, k_code);
+            copy(view->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_FRIENDS_NEED_LIVE));
         } else if (g_guide.friends_state == k_friends_unsupported) {
-            copy(view->body, GUIDE_TEXT, "This Live server keeps no friends list. ");
-            append(view->body, GUIDE_TEXT, k_code);
+            copy(view->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_FRIENDS_NO_LIST));
         } else if (g_guide.friends_state == k_friends_failed) {
-            copy(view->body, GUIDE_TEXT, "The Live server could not be reached. ");
-            append(view->body, GUIDE_TEXT, k_code);
+            copy(view->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_FRIENDS_UNREACHED));
         } else if (g_guide.friends_state != k_friends_read) {
-            copy(view->body, GUIDE_TEXT, "Reading friends...");
+            copy(view->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_READING_FRIENDS));
         } else if (g_guide.friend_count == 0) {
-            copy(view->body, GUIDE_TEXT, "No friends yet. ");
-            append(view->body, GUIDE_TEXT, k_code);
+            copy(view->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_NO_FRIENDS));
         } else {
-            copy(view->body, GUIDE_TEXT, "Choose a friend to invite to your lobby.");
+            copy(view->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_CHOOSE_FRIEND));
         }
         break;
     }
     case GUIDE_BLADE_MESSAGES: {
         const unsigned long invites = port_invite_inbox_count();
         if (invites != 0) {
-            append_number(view->body, GUIDE_TEXT, invites);
-            append(view->body, GUIDE_TEXT, invites == 1 ? " game invite. " : " game invites. ");
-            append(view->body, GUIDE_TEXT, "Choose one to accept or decline it.");
+            char num[24];
+            num_text(invites, num);
+            port_l10n_fmt(view->body, GUIDE_TEXT,
+                          invites == 1 ? PORT_L10N_GUIDE_MESSAGES_1_FMT : PORT_L10N_GUIDE_MESSAGES_N_FMT, num, 0);
         } else if (live && port_live_invites_supported()) {
-            copy(view->body, GUIDE_TEXT, "No messages. Game invites from your friends arrive here.");
+            copy(view->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_NO_MESSAGES_LIVE));
         } else {
-            copy(view->body, GUIDE_TEXT, live ? "No messages. This Live server delivers no game invites."
-                                              : "No messages. Game invites arrive here when signed in to Live.");
-            append(view->body, GUIDE_TEXT, "\nA lobby code needs no server: Guide > Join by Lobby Code.");
+            copy(view->body, GUIDE_TEXT,
+                 port_l10n_get(live ? PORT_L10N_GUIDE_NO_MESSAGES_NO_INV : PORT_L10N_GUIDE_NO_MESSAGES_OFFLINE));
         }
         break;
     }
     case GUIDE_BLADE_PLAYERS:
-        copy(view->body, GUIDE_TEXT, "No recent players.");
+        copy(view->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_NO_RECENT_PLAYERS));
         break;
     case GUIDE_BLADE_COMPOSE:
-        copy(view->body, GUIDE_TEXT, "Sending messages is not available.");
+        copy(view->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_NO_COMPOSE));
         break;
     case GUIDE_BLADE_FRIEND_REQUEST:
-        copy(view->body, GUIDE_TEXT, "Friend requests are not available.");
+        copy(view->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_NO_FRIEND_REQ));
         break;
     case GUIDE_BLADE_GAMERCARD:
     case GUIDE_BLADE_REVIEW: {
         const long user = local_user_of(request->xuid);
-        char name[GUIDE_LABEL] = "Unknown gamer";
+        char name[GUIDE_LABEL];
+        copy(name, sizeof(name), port_l10n_get(PORT_L10N_GUIDE_UNKNOWN_GAMER));
         if (user >= 0)
             user_name((unsigned long)user, name);
-        copy(view->body, GUIDE_TEXT, "Gamertag: ");
-        append(view->body, GUIDE_TEXT, name);
+        port_l10n_fmt(view->body, GUIDE_TEXT, PORT_L10N_GUIDE_GAMERTAG_FMT, name, 0);
         append(view->body, GUIDE_TEXT, "\nXUID: ");
         append_hex(view->body, GUIDE_TEXT, request->xuid);
         if (blade == GUIDE_BLADE_GAMERCARD && achievements_current(user)) {
             unsigned long gamerscore, total;
             achievements_earned(&gamerscore, &total);
-            append(view->body, GUIDE_TEXT, "\nGamerscore: ");
-            append_number(view->body, GUIDE_TEXT, gamerscore);
-            append(view->body, GUIDE_TEXT, " G");
+            char gs[24], line[64];
+            num_text(gamerscore, gs);
+            port_l10n_fmt(line, sizeof(line), PORT_L10N_GUIDE_GAMERSCORE_FMT, gs, 0);
+            append(view->body, GUIDE_TEXT, line);
         }
         if (blade == GUIDE_BLADE_GAMERCARD && user < 0)
-            append(view->body, GUIDE_TEXT, "\nThis gamer's card is kept online and is not available here.");
+            append(view->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_GAMERCARD_ONLINE_ONLY));
         if (blade == GUIDE_BLADE_REVIEW)
-            append(view->body, GUIDE_TEXT, "\nHow was playing with this gamer?");
+            append(view->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_REVIEW_PROMPT));
         break;
     }
     default:
@@ -1248,8 +1342,9 @@ static void pane_view(int pane_index, guide_view_pane *view)
     const guide_level *level = pane_level(pane);
     const guide_request *request = &g_guide.request;
     const unsigned long user = pane_user(pane_index);
-    copy(view->heading, GUIDE_LABEL, "Player ");
-    append_number(view->heading, GUIDE_LABEL, user + 1);
+    char unum[24];
+    num_text(user + 1, unum);
+    port_l10n_fmt(view->heading, GUIDE_LABEL, PORT_L10N_GUIDE_PLAYER_FMT, unum, 0);
     user_name(user, view->status);
     guide_item *items = g_items;
     view->item_count = build_items(pane_index, items);
@@ -1272,70 +1367,76 @@ static void pane_view(int pane_index, guide_view_pane *view)
     tab_list(pane_index, view);
     switch (level->page) {
     case GUIDE_PAGE_MENU:
-        copy(view->title, GUIDE_LABEL, "Guide");
+        copy(view->title, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_TITLE));
         break;
     case GUIDE_PAGE_SIGNIN:
-        copy(view->title, GUIDE_LABEL, "Choose Profile");
-        copy(view->body, GUIDE_TEXT, "Select a profile for Player ");
-        append_number(view->body, GUIDE_TEXT, user + 1);
-        append(view->body, GUIDE_TEXT, ".");
+        copy(view->title, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_CHOOSE_PROFILE));
+        port_l10n_fmt(view->body, GUIDE_TEXT, PORT_L10N_GUIDE_SELECT_PROFILE_FMT, unum, 0);
         break;
     case GUIDE_PAGE_CREATE:
-        copy(view->title, GUIDE_LABEL, "Create Profile");
-        copy(view->body, GUIDE_TEXT, "Type a gamertag: letters, digits and spaces, starting with a letter.");
+        copy(view->title, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_CREATE_PROFILE));
+        copy(view->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_CREATE_BODY));
         copy(view->field, GUIDE_FIELD, pane->field);
         view->has_field = 1;
         break;
     case GUIDE_PAGE_LIVE_CONNECT:
-        copy(view->title, GUIDE_LABEL, "Choose an online gamertag");
-        copy(view->body, GUIDE_TEXT, "This gamertag will be linked to your current profile.");
+        copy(view->title, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_CHOOSE_ONLINE_TAG));
+        copy(view->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_ONLINE_TAG_BODY));
         copy(view->field, GUIDE_FIELD, pane->field);
         view->has_field = 1;
         break;
     case GUIDE_PAGE_LOBBY_CODE:
-        copy(view->title, GUIDE_LABEL, "Lobby Code");
+        copy(view->title, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_LOBBY_CODE));
         if (pane->code[0] == 0) {
-            copy(view->body, GUIDE_TEXT, "Making the lobby code...");
+            copy(view->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_MAKING_CODE));
         } else {
-            copy(view->body, GUIDE_TEXT, "A friend enters this code in their Guide (Join by Lobby Code) to join your ");
-            append(view->body, GUIDE_TEXT, pane->code_class == PORT_INVITE_CLASS_LIVE ? "Live" : "System Link");
-            append(view->body, GUIDE_TEXT, " lobby.");
+            copy(view->body, GUIDE_TEXT,
+                 port_l10n_get(pane->code_class == PORT_INVITE_CLASS_LIVE
+                                   ? PORT_L10N_GUIDE_LOBBY_CODE_BODY_LIVE
+                                   : PORT_L10N_GUIDE_LOBBY_CODE_BODY_LAN));
             port_invite_code_lines(pane->code, 6, view->field, GUIDE_FIELD);
             view->has_field = view->field_readonly = 1;
         }
         break;
     case GUIDE_PAGE_JOIN_CODE:
-        copy(view->title, GUIDE_LABEL, "Join by Lobby Code");
-        copy(view->body, GUIDE_TEXT, "Paste (Ctrl+V) or type the lobby code a friend copied from their Guide.");
+        copy(view->title, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_JOIN_BY_LOBBY_CODE));
+        copy(view->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_JOIN_CODE_BODY));
         copy(view->field, GUIDE_FIELD, pane->field);
         view->has_field = 1;
         break;
     case GUIDE_PAGE_INVITE:
-        copy(view->title, GUIDE_LABEL, "Game Invite");
-        copy(view->body, GUIDE_TEXT, pane->invite.inviter[0] != 0 ? pane->invite.inviter : "A friend");
-        append(view->body, GUIDE_TEXT, " invited you to play Halo 3 in their ");
-        append(view->body, GUIDE_TEXT, pane->invite.session_class == PORT_INVITE_CLASS_LIVE ? "Live" : "System Link");
-        append(view->body, GUIDE_TEXT, " lobby.");
+        copy(view->title, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_GAME_INVITE));
+        port_l10n_fmt(view->body, GUIDE_TEXT,
+                      pane->invite.session_class == PORT_INVITE_CLASS_LIVE
+                          ? PORT_L10N_GUIDE_INVITE_BODY_LIVE_FMT
+                          : PORT_L10N_GUIDE_INVITE_BODY_LAN_FMT,
+                      pane->invite.inviter[0] != 0 ? pane->invite.inviter : port_l10n_get(PORT_L10N_GUIDE_A_FRIEND), 0);
         break;
     case GUIDE_PAGE_FRIEND:
         copy(view->title, GUIDE_LABEL, pane->friend_.gamertag);
-        copy(view->body, GUIDE_TEXT, pane->friend_.online ? "Online." : "Offline.");
-        append(view->body, GUIDE_TEXT, " An invite takes them to the lobby you are in.");
+        copy(view->body, GUIDE_TEXT,
+             port_l10n_get(pane->friend_.online ? PORT_L10N_GUIDE_FRIEND_ONLINE_BODY : PORT_L10N_GUIDE_FRIEND_OFFLINE_BODY));
         break;
     case GUIDE_PAGE_MESSAGE_BOX:
         copy(view->title, GUIDE_LABEL, request->title);
         copy(view->body, GUIDE_TEXT, request->text);
         break;
+    case GUIDE_PAGE_LANGUAGE:
+        copy(view->title, GUIDE_LABEL, port_l10n_get(PORT_L10N_SET_LANGUAGE));
+        copy(view->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_LANG_BODY));
+        break;
     case GUIDE_PAGE_DEVICES:
-        copy(view->title, GUIDE_LABEL, request->title[0] != 0 ? request->title : "Select Storage Device");
-        copy(view->body, GUIDE_TEXT, "Choose where to save this game's data.");
+        copy(view->title, GUIDE_LABEL,
+             request->title[0] != 0 ? request->title : port_l10n_get(PORT_L10N_GUIDE_SELECT_STORAGE));
+        copy(view->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_SELECT_STORAGE_BODY));
         break;
     case GUIDE_PAGE_BLADE:
-        copy(view->title, GUIDE_LABEL, k_blade_titles[level->arg]);
+        copy(view->title, GUIDE_LABEL, port_l10n_get(k_blade_title_ids[level->arg]));
         blade_text(pane_index, level->arg, view);
         break;
     case GUIDE_PAGE_KEYBOARD:
-        copy(view->title, GUIDE_LABEL, request->title[0] != 0 ? request->title : "Enter Text");
+        copy(view->title, GUIDE_LABEL,
+             request->title[0] != 0 ? request->title : port_l10n_get(PORT_L10N_GUIDE_ENTER_TEXT));
         copy(view->body, GUIDE_TEXT, request->text);
         if (g_guide.keyboard_password) {
             unsigned long n = text_length(pane->field);
@@ -1360,7 +1461,8 @@ static void pane_view(int pane_index, guide_view_pane *view)
         else if (level->page == GUIDE_PAGE_BLADE && level->arg == GUIDE_BLADE_ACHIEVEMENTS &&
                  (unsigned long)view->selected < g_guide.achievement_count) {
             const guide_achievement *achievement = &g_guide.achievements[view->selected];
-            copy(view->hint, sizeof(view->hint), achievement->earned ? "Unlocked. " : "Locked. ");
+            copy(view->hint, sizeof(view->hint),
+                 port_l10n_get(achievement->earned ? PORT_L10N_GUIDE_UNLOCKED_PREFIX : PORT_L10N_GUIDE_LOCKED_PREFIX));
             append(view->hint, sizeof(view->hint), achievement->description);
         }
     }
@@ -1377,17 +1479,21 @@ static void pane_view(int pane_index, guide_view_pane *view)
             append(help, sizeof(help), "\n");
         if (port_input_last_source_is_kbm()) {
             append(help, sizeof(help), port_input_guide_button_label(k_kbm_guide_text, GUIDE_PAD_A));
-            append(help, sizeof(help), ": Select   ");
+            append(help, sizeof(help), ": ");
+            append(help, sizeof(help), port_l10n_get(PORT_L10N_GUIDE_SELECT));
+            append(help, sizeof(help), "   ");
             append(help, sizeof(help), port_input_guide_button_label(k_kbm_guide_text, GUIDE_PAD_X));
-            append(help, sizeof(help), ": Delete");
+            append(help, sizeof(help), ": ");
+            append(help, sizeof(help), port_l10n_get(PORT_L10N_GUIDE_DELETE));
             copy(view->hint, sizeof(view->hint), help);
             return;
         }
-        append(help, sizeof(help), "A: ");
-        append(help, sizeof(help), guide_osk_label(grid[pane->osk_key], 0, literal));
-        append(help, sizeof(help), "   X: Delete   Y: Shift   Start: Done");
+        char pad_line[160];
+        port_l10n_fmt(pad_line, sizeof(pad_line), PORT_L10N_GUIDE_OSK_PAD_HINT_FMT,
+                      guide_osk_label(grid[pane->osk_key], 0, literal), 0);
+        append(help, sizeof(help), pad_line);
         if (level->page == GUIDE_PAGE_CREATE && port_live_enabled() && !signin_online_only())
-            append(help, sizeof(help), "   RB: Offline Only");
+            append(help, sizeof(help), port_l10n_get(PORT_L10N_GUIDE_OSK_OFFLINE_HINT));
         copy(view->hint, sizeof(view->hint), help);
     }
 }
@@ -1401,9 +1507,10 @@ static void signin_grid_view(int pane_index, guide_view *view, const char **grid
     for (int q = 0; q < GUIDE_PANES; q++) {
         guide_view_pane *vp = &view->panes[q];
         __builtin_memset(vp, 0, sizeof(*vp));
-        copy(vp->heading, GUIDE_LABEL, "Player ");
-        append_number(vp->heading, GUIDE_LABEL, (unsigned long)q + 1);
-        copy(vp->title, GUIDE_LABEL, "Sign In");
+        char qnum[24];
+        num_text((unsigned long)q + 1, qnum);
+        port_l10n_fmt(vp->heading, GUIDE_LABEL, PORT_L10N_GUIDE_PLAYER_FMT, qnum, 0);
+        copy(vp->title, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_SIGN_IN));
         port_profile_user_info info;
         port_profile_user((unsigned long)q, &info);
         const int live = signin_user_on_live((unsigned long)q);
@@ -1411,26 +1518,25 @@ static void signin_grid_view(int pane_index, guide_view *view, const char **grid
         if (info.kind == PORT_SIGNIN_PROFILE) {
             user_name((unsigned long)q, vp->status);
             copy(vp->body, GUIDE_TEXT,
-                 !connected ? "Controller Disconnected" : (live ? "SlopBox Live" : "Local Profile"));
+                 !connected ? port_l10n_get(PORT_L10N_GUIDE_CTRL_DISCONNECTED)
+                            : (live ? "SlopBox Live" : port_l10n_get(PORT_L10N_GUIDE_LOCAL_PROFILE)));
         } else if (info.kind == PORT_SIGNIN_GUEST) {
             user_name((unsigned long)q, vp->status);
             if (!connected) {
-                copy(vp->body, GUIDE_TEXT, "Controller Disconnected");
+                copy(vp->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_CTRL_DISCONNECTED));
+            } else if (info.sponsor < PORT_PROFILE_USERS) {
+                char sponsor_name[GUIDE_LABEL];
+                user_name(info.sponsor, sponsor_name);
+                port_l10n_fmt(vp->body, GUIDE_TEXT, PORT_L10N_GUIDE_GUEST_OF_FMT, sponsor_name, 0);
             } else {
-                copy(vp->body, GUIDE_TEXT, "Guest");
-                if (info.sponsor < PORT_PROFILE_USERS) {
-                    char sponsor_name[GUIDE_LABEL];
-                    user_name(info.sponsor, sponsor_name);
-                    append(vp->body, GUIDE_TEXT, " of ");
-                    append(vp->body, GUIDE_TEXT, sponsor_name);
-                }
+                copy(vp->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_GUEST));
             }
         } else if (connected) {
-            copy(vp->status, GUIDE_LABEL, "Controller Connected");
-            copy(vp->body, GUIDE_TEXT, "Ready to Sign In");
+            copy(vp->status, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_CTRL_CONNECTED));
+            copy(vp->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_READY_TO_SIGN_IN));
         } else {
             copy(vp->status, GUIDE_LABEL, vp->heading);
-            copy(vp->body, GUIDE_TEXT, "Connect Controller");
+            copy(vp->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_CONNECT_CONTROLLER));
         }
         vp->focused = q == focus_slot;
         vp->depth = pane->depth - 1;
@@ -1440,11 +1546,11 @@ static void signin_grid_view(int pane_index, guide_view *view, const char **grid
         vp->item_count = 1;
         vp->selected = vp->focused ? 0 : -1;
         copy(vp->items[0].text, GUIDE_LABEL,
-             info.kind != PORT_SIGNIN_NONE ? "Manage" : "Sign In");
+             port_l10n_get(info.kind != PORT_SIGNIN_NONE ? PORT_L10N_GUIDE_MANAGE : PORT_L10N_GUIDE_SIGN_IN));
         if (info.kind == PORT_SIGNIN_GUEST)
-            copy(vp->items[0].detail, GUIDE_LABEL, "Guest");
+            copy(vp->items[0].detail, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_GUEST));
         else if (info.kind == PORT_SIGNIN_PROFILE)
-            copy(vp->items[0].detail, GUIDE_LABEL, live ? "SlopBox Live" : "Local");
+            copy(vp->items[0].detail, GUIDE_LABEL, live ? "SlopBox Live" : port_l10n_get(PORT_L10N_GUIDE_LOCAL));
         vp->items[0].enabled = 1;
         vp->items[0].checked = (unsigned char)(info.kind != PORT_SIGNIN_NONE);
         vp->items[0].name = (unsigned char)(connected != 0); // 1: controller connected to this slot
@@ -1467,7 +1573,7 @@ static void view_build(guide_view *view, const char **grids, int *selected)
     view->caption[0] = 0;
     if (!g_guide.open)
         return;
-    copy(view->caption, GUIDE_LABEL, "System Guide");
+    copy(view->caption, GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_SYSTEM_GUIDE));
     if (g_guide.focus >= 0 && g_guide.focus < GUIDE_PANES && g_guide.panes[g_guide.focus].active &&
         g_guide.panes[g_guide.focus].depth > 0 &&
         pane_level(&g_guide.panes[g_guide.focus])->page == GUIDE_PAGE_SIGNIN_GRID) {
@@ -1654,15 +1760,14 @@ static void show_signed_in(int pane_index, guide_effects *fx)
     const int online = signin_user_on_live(user);
     char name[GUIDE_LABEL];
     user_name(user, name);
-    copy(pane->notice, sizeof(pane->notice), online ? "Signed in to SlopBox Live as " : "Signed in as ");
-    append(pane->notice, sizeof(pane->notice), name);
-    append(pane->notice, sizeof(pane->notice), ".");
+    port_l10n_fmt(pane->notice, sizeof(pane->notice),
+                  online ? PORT_L10N_GUIDE_SIGNED_IN_LIVE_AS_FMT : PORT_L10N_GUIDE_SIGNED_IN_AS_FMT, name, 0);
     while (pane->depth > 1 && pane_level(pane)->page != GUIDE_PAGE_SIGNIN)
         pane->depth--; // back from the create page
     if (g_guide.request.kind == GUIDE_KIND_SIGNIN) {
         if (signin_complete()) {
             if (online)
-                guide_toast_post(GUIDE_TOAST_SIGNIN, "Signed in to SlopBox Live as", name, "", "");
+                guide_toast_post(GUIDE_TOAST_SIGNIN, port_l10n_get(PORT_L10N_GUIDE_SIGNED_IN_LIVE_TOAST), name, "", "");
             end_request(fx, GUIDE_RESULT_CHOSEN, 0);
         } else if (pane->depth > 1 && pane->stack[pane->depth - 2].page == GUIDE_PAGE_SIGNIN_GRID) {
             pane->depth--; // return to the 2x2 grid for remaining players
@@ -1688,19 +1793,19 @@ static void signed_in(int pane_index, unsigned long bits, guide_effects *fx)
 static void error_notice(guide_pane *pane, const char *what, unsigned long error)
 {
     guide_sound_post(GUIDE_SOUND_ERROR);
-    copy(pane->notice, sizeof(pane->notice), what);
     switch (error) {
-    case 85: append(pane->notice, sizeof(pane->notice), ": that profile is signed in on another controller."); break;
-    case 68: append(pane->notice, sizeof(pane->notice), ": that profile has 3 guests already."); break;
-    case 82: append(pane->notice, sizeof(pane->notice), ": maximum number of local profiles reached."); break;
-    case 183: append(pane->notice, sizeof(pane->notice), ": a profile has that gamertag already."); break;
-    case 123: append(pane->notice, sizeof(pane->notice), ": that gamertag cannot be used."); break;
-    case 1317: append(pane->notice, sizeof(pane->notice), ": no profile is signed in to sponsor a guest."); break;
-    default:
-        append(pane->notice, sizeof(pane->notice), " (error ");
-        append_number(pane->notice, sizeof(pane->notice), error);
-        append(pane->notice, sizeof(pane->notice), ").");
+    case 85: port_l10n_fmt(pane->notice, sizeof(pane->notice), PORT_L10N_GUIDE_ERR_OTHER_CTRL_FMT, what, 0); break;
+    case 68: port_l10n_fmt(pane->notice, sizeof(pane->notice), PORT_L10N_GUIDE_ERR_3_GUESTS_FMT, what, 0); break;
+    case 82: port_l10n_fmt(pane->notice, sizeof(pane->notice), PORT_L10N_GUIDE_ERR_MAX_PROFILES_FMT, what, 0); break;
+    case 183: port_l10n_fmt(pane->notice, sizeof(pane->notice), PORT_L10N_GUIDE_ERR_TAG_EXISTS_FMT, what, 0); break;
+    case 123: port_l10n_fmt(pane->notice, sizeof(pane->notice), PORT_L10N_GUIDE_ERR_TAG_INVALID_FMT, what, 0); break;
+    case 1317: port_l10n_fmt(pane->notice, sizeof(pane->notice), PORT_L10N_GUIDE_ERR_NO_SPONSOR_FMT, what, 0); break;
+    default: {
+        char code[24];
+        num_text(error, code);
+        port_l10n_fmt(pane->notice, sizeof(pane->notice), PORT_L10N_GUIDE_ERR_CODE_FMT, what, code);
         break;
+    }
     }
 }
 
@@ -1717,7 +1822,8 @@ static void choose(int pane_index, guide_effects *fx)
     const guide_item *item = &chosen;
     if (!item->enabled) { // handle_focused_widget_selected: a disabled item plays the error sound
         guide_sound_post(GUIDE_SOUND_ERROR);
-        copy(pane->notice, sizeof(pane->notice), item->why != 0 ? item->why : "That cannot be chosen now.");
+        copy(pane->notice, sizeof(pane->notice),
+             item->why != 0 ? item->why : port_l10n_get(PORT_L10N_GUIDE_WHY_CANNOT_CHOOSE));
         changed(fx);
         return;
     }
@@ -1746,8 +1852,7 @@ static void choose(int pane_index, guide_effects *fx)
         user_name(user, name);
         error = port_profile_sign_out(user, &bits); // also clears Live and cancels this profile's connect
         signin_changed(bits);
-        copy(pane->notice, sizeof(pane->notice), name);
-        append(pane->notice, sizeof(pane->notice), " signed out.");
+        port_l10n_fmt(pane->notice, sizeof(pane->notice), PORT_L10N_GUIDE_SIGNED_OUT_FMT, name, 0);
         if (g_guide.request.kind == GUIDE_KIND_MENU && level->page == GUIDE_PAGE_MENU) {
             end_request(fx, GUIDE_RESULT_CHOSEN, 0); // the console's guide closes once its player signs out from main menu
         } else if (pane->depth > 1 && pane->stack[pane->depth - 2].page == GUIDE_PAGE_SIGNIN_GRID) {
@@ -1757,6 +1862,26 @@ static void choose(int pane_index, guide_effects *fx)
         changed(fx);
         break;
     }
+    case GUIDE_ITEM_LANGUAGE_MENU:
+        push_page(pane_index, GUIDE_PAGE_LANGUAGE, 0, fx);
+        break;
+    case GUIDE_ITEM_LANGUAGE_CHOICE:
+        if (item->arg < sizeof(k_guide_languages) / sizeof(k_guide_languages[0])) {
+            const guide_lang_choice *choice = &k_guide_languages[item->arg];
+            const int res = port_config_set(PORT_SETTING_LANGUAGE, choice->code);
+            // Resolve the choice label in the newly active language so the notice matches the updated UI.
+            const char *label = port_l10n_get(choice->l10n_id);
+            if (res > 0) {
+                fx->save_config = 1;
+                port_l10n_fmt(pane->notice, sizeof(pane->notice), PORT_L10N_GUIDE_LANG_SET_FMT, label, 0);
+            } else if (res == 0) {
+                port_l10n_fmt(pane->notice, sizeof(pane->notice), PORT_L10N_GUIDE_LANG_ALREADY_FMT, label, 0);
+            }
+            if (pane->depth > 1)
+                pane->depth--;
+            changed(fx);
+        }
+        break;
     case GUIDE_ITEM_CLOSE_GAME:
         port_exit_flush();
         port_exit(0);
@@ -1777,12 +1902,12 @@ static void choose(int pane_index, guide_effects *fx)
                 fx->connect_live_generation = port_live_user_generation((unsigned int)user);
                 fx->session = g_guide.session;
                 pane->awaiting_live = 1;
-                copy(pane->notice, sizeof(pane->notice), "Signing in to SlopBox Live...");
+                copy(pane->notice, sizeof(pane->notice), port_l10n_get(PORT_L10N_GUIDE_SIGNING_IN_LIVE));
             } else {
                 signed_in(pane_index, bits, fx);
             }
         } else {
-            error_notice(pane, "Cannot sign in", error);
+            error_notice(pane, port_l10n_get(PORT_L10N_GUIDE_ERR_CANNOT_SIGN_IN), error);
         }
         changed(fx);
         break;
@@ -1799,7 +1924,7 @@ static void choose(int pane_index, guide_effects *fx)
             fx->connect_live_generation = port_live_user_generation((unsigned int)user);
             fx->session = g_guide.session;
             pane->awaiting_live = 1;
-            copy(pane->notice, sizeof(pane->notice), "Signing in to SlopBox Live...");
+            copy(pane->notice, sizeof(pane->notice), port_l10n_get(PORT_L10N_GUIDE_SIGNING_IN_LIVE));
             changed(fx);
         }
         break;
@@ -1809,7 +1934,7 @@ static void choose(int pane_index, guide_effects *fx)
         if (error == 0)
             signed_in(pane_index, bits, fx);
         else
-            error_notice(pane, "Cannot sign in a guest", error);
+            error_notice(pane, port_l10n_get(PORT_L10N_GUIDE_ERR_CANNOT_GUEST), error);
         changed(fx);
         break;
     case GUIDE_ITEM_CREATE:
@@ -1819,7 +1944,7 @@ static void choose(int pane_index, guide_effects *fx)
     case GUIDE_ITEM_CREATE_OFFLINE:
         fx->create_online = item->id == GUIDE_ITEM_CREATE_CONFIRM && port_live_enabled();
         if (fx->create_online) {
-            copy(pane->notice, sizeof(pane->notice), "Signing in to SlopBox Live...");
+            copy(pane->notice, sizeof(pane->notice), port_l10n_get(PORT_L10N_GUIDE_SIGNING_IN_LIVE));
             changed(fx);
         }
         fx->create_pane = pane_index;
@@ -1879,7 +2004,7 @@ static void choose(int pane_index, guide_effects *fx)
     case GUIDE_ITEM_DECLINE:
         copy(fx->decline_id, sizeof(fx->decline_id), pane->invite.id);
         back(pane_index, fx);
-        copy(pane->notice, sizeof(pane->notice), "Invite declined.");
+        copy(pane->notice, sizeof(pane->notice), port_l10n_get(PORT_L10N_GUIDE_INVITE_DECLINED));
         changed(fx);
         break;
     case GUIDE_ITEM_FRIEND:
@@ -2187,9 +2312,12 @@ static int guide_character_event(unsigned long character)
 void guide_host_footer(char *text, unsigned long capacity, int closes)
 {
     copy(text, capacity, port_input_guide_button_label(k_kbm_guide, GUIDE_PAD_A));
-    append(text, capacity, ": Select   ");
+    append(text, capacity, ": ");
+    append(text, capacity, port_l10n_get(PORT_L10N_GUIDE_SELECT));
+    append(text, capacity, "   ");
     append(text, capacity, port_input_guide_button_label(k_kbm_guide, GUIDE_PAD_B));
-    append(text, capacity, closes ? ": Close" : ": Back");
+    append(text, capacity, ": ");
+    append(text, capacity, port_l10n_get(closes ? PORT_L10N_GUIDE_CLOSE : PORT_L10N_GUIDE_BACK));
 }
 
 // A key (guide_key, or a controller's button as one: `keyboard` 0) for pane `pane_index`, with the sound Halo 3's
@@ -2253,8 +2381,7 @@ static void act(int pane_index, int key, unsigned long character, int keyboard, 
                 unsigned long bits = 0;
                 port_profile_sign_out(slot, &bits);
                 signin_changed(bits);
-                copy(pane->notice, sizeof(pane->notice), name);
-                append(pane->notice, sizeof(pane->notice), " signed out.");
+                port_l10n_fmt(pane->notice, sizeof(pane->notice), PORT_L10N_GUIDE_SIGNED_OUT_FMT, name, 0);
                 changed(fx);
                 sound = GUIDE_SOUND_A_BUTTON;
             }
@@ -2427,22 +2554,22 @@ static const char *live_failure_notice(const port_live_auth_result *result)
 {
     switch (result->status) {
     case PORT_LIVE_AUTH_GAMERTAG_TAKEN:
-        return "That gamertag is already taken. Choose another name.";
+        return port_l10n_get(PORT_L10N_GUIDE_LIVE_TAKEN);
     case PORT_LIVE_AUTH_INVALID_GAMERTAG:
-        return "Enter a SlopBox Live gamertag with 1 to 15 letters, digits or spaces.";
+        return port_l10n_get(PORT_L10N_GUIDE_LIVE_INVALID_TAG);
     case PORT_LIVE_AUTH_TOKEN_REJECTED:
-        return "The saved Live token was rejected. Retry or choose another profile.";
+        return port_l10n_get(PORT_L10N_GUIDE_LIVE_TOKEN_REJECTED);
     case PORT_LIVE_AUTH_PROFILE_HAS_ACCOUNT:
     case PORT_LIVE_AUTH_UPGRADE_REQUIRED:
         return result->detail;
     case PORT_LIVE_AUTH_RATE_LIMITED:
-        return "Rate limited. Wait a moment and try again.";
+        return port_l10n_get(PORT_L10N_GUIDE_LIVE_RATE_LIMITED);
     case PORT_LIVE_AUTH_UNREACHABLE:
-        return "Could not reach SlopBox Live. Check your connection and try again.";
+        return port_l10n_get(PORT_L10N_GUIDE_LIVE_UNREACHABLE);
     case PORT_LIVE_AUTH_STORAGE_ERROR:
         return result->detail;
     default:
-        return "The SlopBox Live server could not sign you in. Try again later.";
+        return port_l10n_get(PORT_L10N_GUIDE_LIVE_GENERIC_FAIL);
     }
 }
 
@@ -2476,8 +2603,7 @@ static void live_connect_done(unsigned int user_index, unsigned int generation, 
             guide_sound_post(GUIDE_SOUND_ERROR);
             if (result.status == PORT_LIVE_AUTH_GAMERTAG_TAKEN && pane_level(pane)->page != GUIDE_PAGE_LIVE_CONNECT) {
                 push_page(target_pane, GUIDE_PAGE_LIVE_CONNECT, 0, &fx);
-                copy(pane->notice, sizeof(pane->notice), pane->field);
-                append(pane->notice, sizeof(pane->notice), " is taken on SlopBox Live. Pick an online gamertag:");
+                port_l10n_fmt(pane->notice, sizeof(pane->notice), PORT_L10N_GUIDE_LIVE_TAKEN_PICK_FMT, pane->field, 0);
             } else {
                 copy(pane->notice, sizeof(pane->notice), live_failure_notice(&result));
             }
@@ -2507,7 +2633,7 @@ static void run_effects_now(guide_effects *fx)
                     g_guide.panes[pane_index].awaiting_live = 0;
                     guide_sound_post(GUIDE_SOUND_ERROR);
                     copy(g_guide.panes[pane_index].notice, sizeof(g_guide.panes[pane_index].notice),
-                         "Could not start SlopBox Live sign-in.");
+                         port_l10n_get(PORT_L10N_GUIDE_LIVE_START_FAIL));
                     changed(fx);
                 }
                 guide_unlock();
@@ -2537,14 +2663,14 @@ static void run_effects_now(guide_effects *fx)
                     guide_sound_post(GUIDE_SOUND_ERROR);
                     copy(pane->notice, sizeof(pane->notice),
                         auth.status == PORT_LIVE_AUTH_UNREACHABLE && !signin_online_only()
-                        ? "Could not reach SlopBox Live. Try again or choose Offline Only." : live_failure_notice(&auth));
+                        ? port_l10n_get(PORT_L10N_GUIDE_LIVE_UNREACHABLE_OFFLINE) : live_failure_notice(&auth));
                 } else if (error) {
-                    error_notice(pane, "Cannot create the profile", error);
+                    error_notice(pane, port_l10n_get(PORT_L10N_GUIDE_ERR_CANNOT_CREATE), error);
                 } else {
                     unsigned long bits = 0;
                     error = port_profile_sign_in(user, index, &bits);
                     if (error) {
-                        error_notice(pane, "Cannot sign in", error);
+                        error_notice(pane, port_l10n_get(PORT_L10N_GUIDE_ERR_CANNOT_SIGN_IN), error);
                     } else {
                         if (online)
                             activated = port_live_activate_profile((unsigned int)user,
@@ -2559,6 +2685,11 @@ static void run_effects_now(guide_effects *fx)
                 port_live_finish_signin((unsigned int)user);
             continue;
         }
+        if (fx->save_config) {
+            fx->save_config = 0;
+            port_config_save();
+            continue;
+        }
         if (fx->load_achievements >= 0) {
             // One load at a time (loaded[] is shared by every thread that runs effects). What it read is kept only for
             // the session that asked and for the sign-in it was read for; a sign-in that changed meanwhile reads again.
@@ -2569,14 +2700,17 @@ static void run_effects_now(guide_effects *fx)
             while (__atomic_test_and_set(&loading, __ATOMIC_ACQUIRE))
                 port_cpu_relax();
             const unsigned long serial = port_profile_user_serial((unsigned long)user);
+            const unsigned int lang_rev = port_config_language_revision();
             const unsigned long count = port_guide_achievements((unsigned long)user, loaded, GUIDE_ITEMS);
             guide_lock();
             if (g_guide.open && g_guide.session == fx->session) {
-                if (serial == port_profile_user_serial((unsigned long)user)) {
+                if (serial == port_profile_user_serial((unsigned long)user) &&
+                    lang_rev == port_config_language_revision()) {
                     __builtin_memcpy(g_guide.achievements, loaded, sizeof(loaded[0]) * count);
                     g_guide.achievement_count = count;
                     g_guide.achievements_user = user;
                     g_guide.achievements_serial = serial;
+                    g_guide.achievements_lang_rev = lang_rev;
                     changed(fx);
                 } else {
                     fx->load_achievements = user;
@@ -2617,8 +2751,8 @@ static void run_effects_now(guide_effects *fx)
                 }
                 copy(pane->notice, sizeof(pane->notice),
                      code[0] == 0 ? why
-                     : copied     ? "Copied to the clipboard."
-                                  : "This PC has no clipboard to copy to: share the code shown.");
+                     : copied     ? port_l10n_get(PORT_L10N_GUIDE_COPIED_CLIPBOARD)
+                                  : port_l10n_get(PORT_L10N_GUIDE_NO_CLIPBOARD));
                 if (code[0] == 0 || (!make && !copied)) // no code; Copy to Clipboard chosen, and nothing to copy to
                     guide_sound_post(GUIDE_SOUND_ERROR);
                 changed(fx);
@@ -2648,9 +2782,10 @@ static void run_effects_now(guide_effects *fx)
                     const int code_result =
                         page == GUIDE_PAGE_JOIN_CODE ? port_invite_code_decode(pane->field, 0) : PORT_INVITE_CODE_OK;
                     copy(pane->notice, sizeof(pane->notice),
-                         taken == 0 ? (got ? (page == GUIDE_PAGE_JOIN_CODE ? "The clipboard holds no lobby code."
-                                                                     : "The clipboard holds no gamertag.")
-                                           : "The clipboard is empty.")
+                         taken == 0 ? (got ? port_l10n_get(page == GUIDE_PAGE_JOIN_CODE
+                                                               ? PORT_L10N_GUIDE_CLIP_NO_CODE
+                                                               : PORT_L10N_GUIDE_CLIP_NO_TAG)
+                                           : port_l10n_get(PORT_L10N_GUIDE_CLIP_EMPTY))
                          : code_result != PORT_INVITE_CODE_OK ? port_invite_code_message(code_result)
                                                               : "");
                     if (taken == 0 || code_result != PORT_INVITE_CODE_OK)
@@ -2701,16 +2836,12 @@ static void run_effects_now(guide_effects *fx)
             if (g_guide.open && g_guide.session == fx->session) {
                 g_guide.working = 0;
                 if (result == 0) {
-                    copy(pane->notice, sizeof(pane->notice), "Invite sent to ");
-                    append(pane->notice, sizeof(pane->notice), to.gamertag);
-                    append(pane->notice, sizeof(pane->notice), ".");
+                    port_l10n_fmt(pane->notice, sizeof(pane->notice), PORT_L10N_GUIDE_INVITE_SENT_FMT, to.gamertag, 0);
                 } else {
-                    static const char k_unsupported[] =
-                        "This Live server delivers no game invites: share a lobby code instead.";
-                    static const char k_unreached[] =
-                        "The invite could not be sent: the Live server could not be reached.";
                     copy(pane->notice, sizeof(pane->notice),
-                         result == 1 ? why : result == PORT_LIVE_UNSUPPORTED ? k_unsupported : k_unreached);
+                         result == 1                    ? why
+                         : result == PORT_LIVE_UNSUPPORTED ? port_l10n_get(PORT_L10N_GUIDE_INVITE_UNSUPPORTED)
+                                                           : port_l10n_get(PORT_L10N_GUIDE_INVITE_UNREACHED));
                     guide_sound_post(GUIDE_SOUND_ERROR);
                 }
                 changed(fx);
@@ -2951,7 +3082,7 @@ PORT_MS_ABI unsigned int guide_open(const guide_request *request)
     g_guide.request = *request;
     guide_request *copy_of = &g_guide.request;
     if (copy_of->kind == GUIDE_KIND_MESSAGE_BOX && copy_of->button_count == 0) {
-        copy(copy_of->buttons[0], GUIDE_LABEL, "OK");
+        copy(copy_of->buttons[0], GUIDE_LABEL, port_l10n_get(PORT_L10N_GUIDE_OK));
         copy_of->button_count = 1;
     }
     if (copy_of->button_count > GUIDE_BUTTONS)

@@ -71,6 +71,7 @@
 #include "d3d/d3dx_decode.h"
 #include "runtime/hd_font.h"
 #include "runtime/port_config.h"
+#include "runtime/port_l10n.h"
 #include "hd_text_atlas.h"
 #include "guide_controller_icon.h"
 #include "slopbox_live_logo.h"
@@ -351,8 +352,14 @@ static void to_wide(const char *text, wchar_t *out, long capacity, bool upper)
             code = '\r';
         else if (code < 0x20 && code != '\r')
             code = ' ';
-        if (upper && code >= 'a' && code <= 'z')
-            code -= 'a' - 'A';
+        if (upper) {
+            if (code >= 'a' && code <= 'z')
+                code -= 'a' - 'A';
+            else if ((code >= 0xe0 && code <= 0xf6) || (code >= 0xf8 && code <= 0xfe))
+                code -= 0x20;
+            else if (code == 0x153)
+                code = 0x152;
+        }
         if (code == '|')
             out[length++] = '|';
         out[length++] = (wchar_t)code;
@@ -1479,11 +1486,12 @@ static void draw_footer(const s_frame *frame, float x0, float y0, float x1, floa
     const float y_center = (y0 + y1) * 0.5f;
     float x = x0 + k_padding;
     if (has_select) {
-        const float w = draw_prompt(frame, kbm, _ui_character_a_button, "Select", x, y_center, k_white);
+        const float w = draw_prompt(frame, kbm, _ui_character_a_button, port_l10n_get(PORT_L10N_GUIDE_SELECT), x, y_center, k_white);
         add_hit(frame, x - 6.0f, y0 + 4.0f, x + w + 6.0f, y1 - 4.0f, GUIDE_TARGET_ACCEPT, -1, -1);
         x += w + 28.0f;
     }
-    const float bw = draw_prompt(frame, kbm, _ui_character_b_button, closes ? "Close" : "Back", x, y_center, k_white);
+    const float bw = draw_prompt(frame, kbm, _ui_character_b_button,
+                                 port_l10n_get(closes ? PORT_L10N_GUIDE_CLOSE : PORT_L10N_GUIDE_BACK), x, y_center, k_white);
     add_hit(frame, x - 6.0f, y0 + 4.0f, x + bw + 6.0f, y1 - 4.0f, GUIDE_TARGET_BACK, -1, -1);
 }
 
@@ -1550,9 +1558,10 @@ static void draw_header(const s_frame *frame, const guide_view *view, float x0, 
         for (long i = 0; i < view->pane_count; i++)
             if (view->panes[i].item_count > 0 && view->panes[i].items[0].checked)
                 signed_in++;
-        char summary[32] = "0 OF 4 SIGNED IN";
-        summary[0] = (char)('0' + signed_in);
-        const float sw = 200.0f;
+        char num[2] = { (char)('0' + signed_in), 0 };
+        char summary[GUIDE_LABEL];
+        port_l10n_fmt(summary, sizeof(summary), PORT_L10N_GUIDE_SIGNED_IN_COUNT_FMT, num, 0);
+        const float sw = 240.0f;
         text_line(frame, summary, k_font_small, right - sw, y0 + (k_header_height - k_line_small) * 0.5f - 1.0f,
                   right, k_line_small + 4.0f, k_ice, _text_justification_right, true);
         right -= sw + 12.0f;
@@ -1757,11 +1766,13 @@ static void draw_signin_grid(s_frame *frame, const guide_view *view, float x0, f
             const float cx = (px0 + px1) * 0.5f;
             const unsigned long icon_tint = focused ? 0xffffffffu : 0xccffffffu;
             draw_disconnected_controller_icon(frame, cx, py0 + 60.0f, 103.0f, 74.0f, icon_tint);
-            text_line(frame, "CONNECT CONTROLLER", k_font_body, px0 + 16.0f, py0 + 102.0f, px1 - 16.0f,
-                      k_line_body + 2.0f, focused ? k_white : k_ice, _text_justification_center, false);
+            text_line(frame, vp->body[0] ? vp->body : port_l10n_get(PORT_L10N_GUIDE_CONNECT_CONTROLLER),
+                      k_font_body, px0 + 16.0f, py0 + 102.0f, px1 - 16.0f,
+                      k_line_body + 2.0f, focused ? k_white : k_ice, _text_justification_center, true);
             if (focused) {
                 const float action_y = py1 - 22.0f;
-                const char *action = (vp->item_count > 0 && vp->items[0].text[0] != 0) ? vp->items[0].text : "Sign In";
+                const char *action = (vp->item_count > 0 && vp->items[0].text[0] != 0)
+                    ? vp->items[0].text : port_l10n_get(PORT_L10N_GUIDE_SIGN_IN);
                 draw_prompt(frame, kbm, _ui_character_a_button, action, px0 + 16.0f, action_y, k_white);
                 if (vp->hint[0] != 0)
                     text_line(frame, vp->hint, k_font_small, px0 + 16.0f, action_y - k_line_small - 14.0f,
@@ -1811,11 +1822,12 @@ static void draw_signin_grid(s_frame *frame, const guide_view *view, float x0, f
 
         // Action prompt at bottom of the focused card only (avoids repeating button prompts across all 4 cards)
         if (focused) {
-            const char *action = (vp->item_count > 0 && vp->items[0].text[0] != 0) ? vp->items[0].text
-                                                                                   : (signed_in ? "Manage" : "Sign In");
+            const char *action = (vp->item_count > 0 && vp->items[0].text[0] != 0)
+                ? vp->items[0].text
+                : port_l10n_get(signed_in ? PORT_L10N_GUIDE_MANAGE : PORT_L10N_GUIDE_SIGN_IN);
             const float aw = draw_prompt(frame, kbm, _ui_character_a_button, action, tx0, action_y, k_white);
             if (signed_in)
-                draw_prompt(frame, kbm, _ui_character_y_button, "Sign Out", tx0 + aw + 20.0f, action_y, k_hilite);
+                draw_prompt(frame, kbm, _ui_character_y_button, port_l10n_get(PORT_L10N_GUIDE_SIGN_OUT), tx0 + aw + 20.0f, action_y, k_hilite);
         }
 
         // Whole quadrant is hoverable and clickable
@@ -2278,7 +2290,7 @@ static void draw_toast(s_frame *frame, const guide_toast *toast, const float *ca
         diamond(frame, emblem_x, emblem_y, 19.0f, k_card_bottom | 0xff000000);
         wchar_t key[16];
         const char *label = port_input_last_source_is_kbm() ? port_input_kbm_control_label(PORT_XINPUT_GUIDE) : NULL;
-        to_wide(label ? label : "Guide", key, 16, true);
+        to_wide(label ? label : port_l10n_get(PORT_L10N_GUIDE_TITLE), key, 16, true);
         text(frame, key, k_font_small, emblem_x - 28.0f, emblem_y - k_line_small * 0.5f,
              emblem_x + 28.0f, emblem_y + k_line_small, k_white, _text_justification_center, false);
     }

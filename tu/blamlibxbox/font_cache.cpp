@@ -281,6 +281,20 @@ extern "C" void font_cache_reset(void)
     font_cache_open_file(true);
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" void port_font_reload_for_language(void)
+{
+    if (!g_font_globals.initialized || g_font_globals.disabled)
+        return;
+    long previous_language = g_font_globals.language;
+    font_group_initialize_language();
+    if (g_font_globals.language != previous_language) {
+        g_font_globals.language = previous_language;
+        font_cache_reset();
+    }
+}
+#endif
+
 // @address 0x1a0a10 font_cache_handle_failure
 extern "C" void font_cache_handle_failure(void)
 {

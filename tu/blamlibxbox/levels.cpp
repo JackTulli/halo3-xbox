@@ -525,6 +525,33 @@ extern "C" void levels_update(void)
     levels_update_enumeration();
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" void port_levels_reload_for_language(void)
+{
+    if (!g_level_globals.enabled || main_globals.startup_masking_done == 0)
+        return;
+    if (levels_enumeration_in_progress()) {
+        async_block_until_done(&g_level_globals.enumeration_complete, simple_yield_function, 0, 0, 0, 0);
+        g_level_globals.enumeration_task_id = -1;
+    }
+    internal_critical_section_enter(22);
+    data_delete_all(g_level_globals.campaign_levels);
+    data_delete_all(g_level_globals.map_levels);
+    data_delete_all(g_level_globals.campaign_insertions);
+    data_delete_all(g_level_globals.multiplayer_levels);
+    levels_critical_section_leave(22);
+
+    s_levels_enumeration_task task;
+    memset(&task, 0, sizeof(task));
+    task.state = 0;
+    task.find_file_data = &g_level_globals.enumeration_file_data;
+    while (levels_enumerate_info_files(&task) == _async_completion_pending) {}
+
+    g_level_globals.enumerate_info_files = 0;
+    g_level_globals.enumerate_dlc_files = 1;
+}
+#endif
+
 static __forceinline void levels_byte_swap_wide_string(wchar_t *string, long count)
 {
     for (long i = count - 1; i >= 0; i--)

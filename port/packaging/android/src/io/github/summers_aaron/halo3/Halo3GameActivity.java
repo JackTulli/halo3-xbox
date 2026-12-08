@@ -6,6 +6,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.system.ErrnoException;
 import android.system.Os;
+import java.util.Locale;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -19,6 +20,15 @@ public final class Halo3GameActivity extends NativeActivity {
         try {
             if (pack != null) Os.setenv("HALO3_SHADER_PACK", pack, true);
             if (data != null) Os.setenv("HALO3_DATA", data, true);
+            Locale loc = Locale.getDefault();
+            if (loc != null) {
+                String lang = loc.getLanguage();
+                String region = loc.getCountry();
+                if (lang != null && lang.length() == 2)
+                    Os.setenv("HALO3_HOST_LANG", lang.toLowerCase(Locale.ROOT), false);
+                if (region != null && region.length() == 2)
+                    Os.setenv("HALO3_HOST_REGION", region.toUpperCase(Locale.ROOT), false);
+            }
         } catch (ErrnoException e) { throw new IllegalStateException(e); }
         super.onCreate(state);
     }

@@ -4,6 +4,7 @@
 #include "../kernel/storage.h"
 #include "../xhv/xhv_voice.h"
 #include "port_config.h"
+#include "port_l10n.h"
 #include "config_host.h"
 #include "menu_text.h"
 #include "resolution_choices.h"
@@ -52,11 +53,13 @@ static const port_setting_descriptor k_graphics_rows[] = {
       { "0", "1" }, { "Original", "Performance" } },
 };
 
-static const port_setting_descriptor k_gameplay_rows[] = {
+static port_setting_descriptor k_gameplay_rows[] = {
     { PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD, "Split-Screen HUD Margins", "Symmetric gives each player equal margins. Retail TV uses the outer edges of the display.",
       { "0", "1" }, { "Retail TV", "Symmetric" } },
     { PORT_SETTING_COOP_4P, "4-Player Campaign Co-op", "Allows up to 4 players in local and System Link campaign co-op.",
       { "0", "1" }, { "Off", "On" } },
+    { PORT_SETTING_LANGUAGE, "Language", "Game text and multiplayer announcer language from this disc (defaults to English if unavailable).",
+      { "auto", "en" }, { "Auto (System)", "English" } },
 };
 
 static const port_setting_descriptor k_audio_network_rows[] = {
@@ -95,17 +98,77 @@ static const port_setting_descriptor k_kbm_rows[] = {
       { "1", "0" }, { "Hold", "Toggle" } },
 };
 #define ROW_COUNT(rows) (int)(sizeof(rows) / sizeof((rows)[0]))
-static const port_settings_category k_categories[] = {
+static const struct {
+    int title_id, hint_id;
+} k_category_l10n[] = {
+    { PORT_L10N_CAT_DISPLAY, PORT_L10N_CAT_DISPLAY_HINT },
+    { PORT_L10N_CAT_GRAPHICS, PORT_L10N_CAT_GRAPHICS_HINT },
+    { PORT_L10N_CAT_GENERAL, PORT_L10N_CAT_GENERAL_HINT },
+    { PORT_L10N_CAT_AUDIO_NETWORK, PORT_L10N_CAT_AUDIO_NETWORK_HINT },
+    { PORT_L10N_CAT_KBM, PORT_L10N_CAT_KBM_HINT },
+};
+static port_settings_category k_categories[] = {
     { "Display", "Window mode, output resolution and frame pacing.", k_display_rows, ROW_COUNT(k_display_rows), 0 },
     { "Graphics", "Image quality, draw distance and split-screen detail.", k_graphics_rows, ROW_COUNT(k_graphics_rows), 0 },
-    { "Gameplay / HUD", "Player options and split-screen HUD margins.", k_gameplay_rows, ROW_COUNT(k_gameplay_rows), 0 },
+    { "General", "Language, gameplay and split-screen HUD options.", k_gameplay_rows, ROW_COUNT(k_gameplay_rows), 0 },
     { "Audio & Network", "Voice chat and multiplayer connectivity.", k_audio_network_rows, ROW_COUNT(k_audio_network_rows), 0 },
     { "Mouse & Keyboard", "Mouse look, crouch behavior and key bindings.", k_kbm_rows, ROW_COUNT(k_kbm_rows), 1 },
 };
 
+static void refresh_categories(void)
+{
+    for (int i = 0; i < ROW_COUNT(k_categories); ++i) {
+        k_categories[i].title = port_l10n_get(k_category_l10n[i].title_id);
+        k_categories[i].hint = port_l10n_get(k_category_l10n[i].hint_id);
+    }
+}
+
+static void refresh_languages(void)
+{
+    static const struct { unsigned int bit; const char *value; int l10n_id; } k_lang_choices[] = {
+        { 0u,  "en",    PORT_L10N_LANG_EN },
+        { 3u,  "fr",    PORT_L10N_LANG_FR },
+        { 2u,  "de",    PORT_L10N_LANG_DE },
+        { 4u,  "es",    PORT_L10N_LANG_ES },
+        { 5u,  "es-mx", PORT_L10N_LANG_ES_MX },
+        { 6u,  "it",    PORT_L10N_LANG_IT },
+        { 10u, "pt",    PORT_L10N_LANG_PT },
+        { 1u,  "ja",    PORT_L10N_LANG_JA },
+        { 7u,  "ko",    PORT_L10N_LANG_KO },
+        { 8u,  "zh-tw", PORT_L10N_LANG_ZH_TW },
+        { 9u,  "zh-cn", PORT_L10N_LANG_ZH_CN },
+        { 11u, "pl",    PORT_L10N_LANG_PL },
+    };
+    port_setting_descriptor *row = &k_gameplay_rows[2];
+    const unsigned int avail = port_config_available_languages();
+    int count = 0;
+    row->values[count] = "auto";
+    row->names[count] = port_l10n_get(PORT_L10N_AUTO_SYSTEM);
+    count++;
+    for (unsigned int i = 0; i < sizeof(k_lang_choices) / sizeof(k_lang_choices[0]) && count < PORT_SETTING_VALUES; ++i) {
+        if ((avail & (1u << k_lang_choices[i].bit)) == 0)
+            continue;
+        row->values[count] = k_lang_choices[i].value;
+        row->names[count] = port_l10n_get(k_lang_choices[i].l10n_id);
+        count++;
+    }
+    row->values[count] = 0;
+}
+
+static int starts_with(const char *s, const char *prefix)
+{
+    while (*prefix) {
+        if (*s++ != *prefix++) return 0;
+    }
+    return 1;
+}
+
+static int g_res_lang = -1;
+
 static void refresh_resolutions(void)
 {
     static port_resolution_choice choices[PORT_RESOLUTION_CHOICES];
+    static char labels[PORT_RESOLUTION_CHOICES][64];
     port_setting_descriptor *row = &k_display_rows[2];
     unsigned w, h;
     char aspect[PORT_CONFIG_VALUE], current[PORT_CONFIG_VALUE];
@@ -115,15 +178,35 @@ static void refresh_resolutions(void)
     int count = port_resolution_choices_for_aspect(w, h, aspect, current, choices);
     for (int i = 0; i < count; ++i) {
         row->values[i] = choices[i].value;
-        row->names[i] = choices[i].label;
+        if (same_text(choices[i].value, "native")) {
+            copy(labels[i], sizeof(labels[i]), port_l10n_get(PORT_L10N_RES_ORIGINAL));
+        } else if (starts_with(choices[i].label, "Native Display (")) {
+            copy(labels[i], sizeof(labels[i]), port_l10n_get(PORT_L10N_RES_NATIVE_DISPLAY));
+            append(labels[i], sizeof(labels[i]), " (");
+            append(labels[i], sizeof(labels[i]), choices[i].value);
+            append(labels[i], sizeof(labels[i]), ")");
+        } else if (starts_with(choices[i].label, "Custom (")) {
+            copy(labels[i], sizeof(labels[i]), port_l10n_get(PORT_L10N_RES_CUSTOM));
+            append(labels[i], sizeof(labels[i]), " (");
+            append(labels[i], sizeof(labels[i]), choices[i].value);
+            append(labels[i], sizeof(labels[i]), ")");
+        } else {
+            copy(labels[i], sizeof(labels[i]), choices[i].label);
+        }
+        row->names[i] = labels[i];
     }
     row->values[count] = 0;
+    __atomic_store_n(&g_res_lang, port_l10n_language(), __ATOMIC_RELEASE);
 }
 
 static void prepare_resolutions(void)
 {
     static int state; // 0 = uninitialized, 1 = populating, 2 = published
-    if (__atomic_load_n(&state, __ATOMIC_ACQUIRE) == 2) return;
+    if (__atomic_load_n(&state, __ATOMIC_ACQUIRE) == 2) {
+        if (__atomic_load_n(&g_res_lang, __ATOMIC_ACQUIRE) != port_l10n_language())
+            refresh_resolutions();
+        return;
+    }
     int expected = 0;
     if (!__atomic_compare_exchange_n(&state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         while (__atomic_load_n(&state, __ATOMIC_ACQUIRE) != 2) port_cpu_relax();
@@ -150,6 +233,7 @@ static unsigned parse_resolution_height(const char *value)
 PORT_MS_ABI const port_settings_category *port_settings_categories(int *count)
 {
     prepare_resolutions();
+    refresh_categories();
     *count = ROW_COUNT(k_categories);
     return k_categories;
 }
@@ -194,11 +278,11 @@ static int mic_test_tone_active(void)
 static void mic_setting_detail(const char *value, char *out, unsigned long capacity)
 {
     if (value[0] == 0 || same_text(value, "off")) {
-        copy(out, capacity, "Off");
+        copy(out, capacity, port_l10n_get(PORT_L10N_OFF));
         return;
     }
     if (same_text(value, "default")) {
-        copy(out, capacity, "System Default");
+        copy(out, capacity, port_l10n_get(PORT_L10N_SYSTEM_DEFAULT));
         return;
     }
     for (unsigned i = 0; i < g_mic_device_count; i++) {
@@ -264,7 +348,7 @@ static void decimal_setting_detail(int setting, char *out, unsigned long capacit
 {
     const unsigned long hundredths = decimal_setting_now(setting);
     if (setting == PORT_SETTING_MOUSE_ACCELERATION && hundredths == 0ul) {
-        copy(out, capacity, "Off");
+        copy(out, capacity, port_l10n_get(PORT_L10N_OFF));
         return;
     }
     sensitivity_text(hundredths, out, capacity);
@@ -357,24 +441,25 @@ static void setting_item(const port_setting_descriptor *row, port_settings_row *
     const unsigned long why_capacity = sizeof(item->hint);
     item->id = PORT_ROW_SETTING;
     item->arg = (unsigned long)row->setting;
-    copy(item->text, sizeof(item->text), row->label);
+    copy(item->text, sizeof(item->text), port_l10n_text(row->label));
     if (row->setting == PORT_SETTING_SHADER_PACK) {
         unsigned int slot = 0;
         int alt_ready = 0, primary_performance = 0;
         if (g_shader_pack_info && g_shader_pack_info(&slot, &alt_ready, &primary_performance)) {
             const int is_performance = slot ? 1 : primary_performance;
-            copy(item->detail, sizeof(item->detail), is_performance ? "Performance" : "Original");
+            copy(item->detail, sizeof(item->detail),
+                 port_l10n_get(is_performance ? PORT_L10N_PERFORMANCE : PORT_L10N_ORIGINAL));
             item->enabled = alt_ready;
             if (alt_ready) {
-                copy(item->hint, sizeof(item->hint), row->about);
-                append(item->hint, sizeof(item->hint), " Applies now.");
+                copy(item->hint, sizeof(item->hint), port_l10n_text(row->about));
+                append(item->hint, sizeof(item->hint), port_l10n_get(PORT_L10N_HINT_APPLIES_NOW));
             } else {
-                copy(item->hint, sizeof(item->hint), "Install both Original and Performance shader packs to switch during play.");
+                copy(item->hint, sizeof(item->hint), port_l10n_get(PORT_L10N_SET_SHADER_PACK_NEED_BOTH));
             }
         } else {
-            copy(item->detail, sizeof(item->detail), "Unavailable");
+            copy(item->detail, sizeof(item->detail), port_l10n_get(PORT_L10N_UNAVAILABLE));
             item->enabled = 0;
-            copy(item->hint, sizeof(item->hint), "Live shader-pack switching requires the Vulkan renderer.");
+            copy(item->hint, sizeof(item->hint), port_l10n_get(PORT_L10N_SET_SHADER_PACK_NEED_VULKAN));
         }
         return;
     }
@@ -385,31 +470,32 @@ static void setting_item(const port_setting_descriptor *row, port_settings_row *
         decimal_setting_detail(row->setting, item->detail, sizeof(item->detail));
     else if (row->setting == PORT_SETTING_MIC_DEVICE)
         mic_setting_detail(value, item->detail, sizeof(item->detail));
-    else
+    else if (row->setting == PORT_SETTING_RESOLUTION || row->setting == PORT_SETTING_LANGUAGE)
         copy(item->detail, sizeof(item->detail), index >= 0 ? row->names[index] : value);
+    else
+        copy(item->detail, sizeof(item->detail), index >= 0 ? port_l10n_text(row->names[index]) : value);
     const int restart = port_config_restart_pending(row->setting);
 
     item->enabled = !port_config_locked(row->setting);
-    copy(locked_why, why_capacity, "Set for this launch by ");
-    append(locked_why, why_capacity, port_config_variable(row->setting));
-    append(locked_why, why_capacity, ": a launch option wins over the settings.");
+    port_l10n_fmt(locked_why, why_capacity, PORT_L10N_LOCKED_BY_ENV_FMT, port_config_variable(row->setting), 0);
 
     if (row->setting == PORT_SETTING_MIC_DEVICE) {
         if (mic_voice_disabled()) {
-            copy(item->detail, sizeof(item->detail), "Off");
+            copy(item->detail, sizeof(item->detail), port_l10n_get(PORT_L10N_OFF));
             item->enabled = 0;
-            copy(locked_why, why_capacity, "Disabled for this launch by HALO3_VOICE=0.");
+            copy(locked_why, why_capacity, port_l10n_get(PORT_L10N_MIC_DISABLED_ENV));
         } else if (mic_test_tone_active()) {
-            copy(item->detail, sizeof(item->detail), "Test Voice");
+            copy(item->detail, sizeof(item->detail), port_l10n_get(PORT_L10N_TEST_VOICE));
             item->enabled = 0;
-            copy(locked_why, why_capacity, "Set for this launch by HALO3_VOICE_TEST_TONE=1.");
+            copy(locked_why, why_capacity, port_l10n_get(PORT_L10N_MIC_TEST_TONE_ENV));
         }
     }
     if (!item->enabled) return;
-    copy(item->hint, sizeof(item->hint), row->about);
-    append(item->hint, sizeof(item->hint), port_config_live(row->setting) ? " Applies now."
-                                             : restart ? " Restart Halo 3 to apply the change."
-                                                       : " Applies when Halo 3 starts.");
+    copy(item->hint, sizeof(item->hint), port_l10n_text(row->about));
+    append(item->hint, sizeof(item->hint),
+           port_l10n_get(port_config_live(row->setting) ? PORT_L10N_HINT_APPLIES_NOW
+                         : restart                      ? PORT_L10N_HINT_RESTART_TO_APPLY
+                                                        : PORT_L10N_HINT_APPLIES_ON_START));
 }
 
 PORT_MS_ABI int port_settings_is_pane(int name)
@@ -433,9 +519,36 @@ PORT_MS_ABI void port_settings_prepare(int category)
             g_mic_device_count = xhv_voice_devices(g_mic_devices, XHV_VOICE_MAX_DEVICES);
 }
 
+static void format_kbm_binding_detail(const unsigned char codes[PORT_KBM_BINDS], int show_slot, int slot,
+                                      char *out, unsigned long capacity)
+{
+    out[0] = 0;
+    if (show_slot) {
+        for (int i = 0; i < PORT_KBM_BINDS; ++i) {
+            if (i) append(out, capacity, " / ");
+            if (i == slot) append(out, capacity, "[");
+            append(out, capacity, codes[i] ? port_l10n_text(port_kbm_code_label(codes[i])) : "-");
+            if (i == slot) append(out, capacity, "]");
+        }
+        return;
+    }
+    int last = -1;
+    for (int i = 0; i < PORT_KBM_BINDS; ++i)
+        if (codes[i] != PORT_KBM_NONE) last = i;
+    if (last < 0) {
+        copy(out, capacity, port_l10n_get(PORT_L10N_KBM_UNBOUND));
+        return;
+    }
+    for (int i = 0; i <= last; ++i) {
+        if (i) append(out, capacity, " / ");
+        append(out, capacity, codes[i] ? port_l10n_text(port_kbm_code_label(codes[i])) : "-");
+    }
+}
+
 PORT_MS_ABI int port_settings_read(int category, int index, int focused, int slot, int capturing, port_settings_row *row)
 {
     if (category == 0) prepare_resolutions();
+    if (category == 2) refresh_languages();
     if (index < 0 || index >= port_settings_row_count(category))
         return 0;
     __builtin_memset(row, 0, sizeof(*row));
@@ -448,34 +561,24 @@ PORT_MS_ABI int port_settings_read(int category, int index, int focused, int slo
     if (action == PORT_KBM_ACTION_COUNT) {
         row->id = PORT_ROW_RESET;
         row->enabled = 1;
-        copy(row->text, sizeof(row->text), "Reset KBM Defaults");
-        copy(row->hint, sizeof(row->hint), "Restore mouse settings and all bindings for the selected preset.");
+        copy(row->text, sizeof(row->text), port_l10n_get(PORT_L10N_RESET_KBM_DEFAULTS));
+        copy(row->hint, sizeof(row->hint), port_l10n_get(PORT_L10N_RESET_KBM_DEFAULTS_HINT));
         return 1;
     }
     row->id = PORT_ROW_BINDING;
     row->arg = action;
     row->enabled = !port_kbm_action_fixed(action);
-    copy(row->text, sizeof(row->text), port_kbm_action_label(action));
+    copy(row->text, sizeof(row->text), port_l10n_text(port_kbm_action_label(action)));
     port_kbm_bindings bindings;
     port_config_kbm_bindings(&bindings);
     const unsigned char *codes = bindings.codes[action];
     if (capturing) {
-        copy(row->detail, sizeof(row->detail), "Press a key...");
-        copy(row->hint, sizeof(row->hint), "Press a key or mouse button. Delete clears this binding. Esc cancels.");
+        copy(row->detail, sizeof(row->detail), port_l10n_get(PORT_L10N_KBM_PRESS_KEY));
+        copy(row->hint, sizeof(row->hint), port_l10n_get(PORT_L10N_KBM_CAPTURE_HINT));
     } else {
-        if (focused && row->enabled) {
-            for (int i = 0; i < PORT_KBM_BINDS; ++i) {
-                if (i) append(row->detail, sizeof(row->detail), " / ");
-                if (i == slot) append(row->detail, sizeof(row->detail), "[");
-                append(row->detail, sizeof(row->detail), codes[i] ? port_kbm_code_label(codes[i]) : "-");
-                if (i == slot) append(row->detail, sizeof(row->detail), "]");
-            }
-        } else {
-            port_kbm_format_label(codes, row->detail, sizeof(row->detail));
-        }
-        copy(row->hint, sizeof(row->hint), row->enabled ?
-            "Choose the primary or alternate with Left / Right. Select to change the binding." :
-            "Escape always opens the pause menu and cancels binding capture.");
+        format_kbm_binding_detail(codes, focused && row->enabled, slot, row->detail, sizeof(row->detail));
+        copy(row->hint, sizeof(row->hint),
+             port_l10n_get(row->enabled ? PORT_L10N_KBM_SLOT_HINT : PORT_L10N_KBM_ESCAPE_FIXED_HINT));
     }
     return 1;
 }

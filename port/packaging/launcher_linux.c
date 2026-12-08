@@ -54,6 +54,7 @@
 #define PROFILE_LIST_MAX 64
 
 #include "launcher_theme.h"
+#include "launcher_lang.h"
 #ifdef HALO3_HAS_WEBP
 #include "hd_map_icons_unpack.h"
 #endif
@@ -75,6 +76,8 @@ typedef struct {
     char shader_abi[64];
     char profile_name[GAMERTAG_MAX + 1];
     char profiles[PROFILE_LIST_MAX][GAMERTAG_MAX + 1];
+    char language[16];
+    unsigned int avail_languages;
     int  profile_count;
     int  profile_from_cli;
     int  skip_launcher;
@@ -399,6 +402,121 @@ static void add_profile_unique(const char *tag) {
     g_cfg.profile_count++;
 }
 
+static int resolve_halo3_ini_path(char *out, size_t cap) {
+    const char *env = getenv("HALO3_CONFIG");
+    if (env && env[0]) {
+        if (strcmp(env, "0") == 0) return 0;
+        if (strlen(env) >= cap) return 0;
+        strcpy(out, env);
+        return 1;
+    }
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    if (xdg && xdg[0] == '/')
+        return join_path(out, cap, xdg, "halo3/halo3.ini");
+    const char *home = getenv("HOME");
+    if (home && home[0])
+        return join_path(out, cap, home, ".config/halo3/halo3.ini");
+    return 0;
+}
+
+static void refresh_disc_languages(void) {
+    g_cfg.avail_languages = LAUNCHER_LANG_DEFAULT_MASK;
+    char dir[PATH_CAP] = {0};
+    if (g_cfg.disc_path[0] && is_valid_disc_dir(g_cfg.disc_path)) {
+        snprintf(dir, sizeof(dir), "%s", g_cfg.disc_path);
+    } else if (g_cfg.saved_disc_path[0] && is_valid_disc_dir(g_cfg.saved_disc_path)) {
+        snprintf(dir, sizeof(dir), "%s", g_cfg.saved_disc_path);
+    } else {
+        char cached[PATH_CAP];
+        if (join_path(cached, sizeof(cached), g_cfg.data_dir, "disc") && is_valid_disc_dir(cached))
+            snprintf(dir, sizeof(dir), "%s", cached);
+    }
+    if (!dir[0]) return;
+    char mm[PATH_CAP];
+    if (!join_path(mm, sizeof(mm), dir, "maps/mainmenu.map")) return;
+    FILE *f = fopen(mm, "rb");
+    if (!f) return;
+    g_cfg.avail_languages = launcher_scan_map_languages_fp(f);
+    fclose(f);
+}
+
+static void load_launcher_language(void) {
+    snprintf(g_cfg.language, sizeof(g_cfg.language), "auto");
+    refresh_disc_languages();
+    const char *env_lang = getenv("HALO3_LANGUAGE");
+    if (env_lang && env_lang[0]) {
+        snprintf(g_cfg.language, sizeof(g_cfg.language), "%s", launcher_lang_normalize(env_lang));
+        return;
+    }
+    char ini_path[PATH_CAP];
+    if (!resolve_halo3_ini_path(ini_path, sizeof(ini_path))) return;
+    FILE *f = fopen(ini_path, "rb");
+    if (!f) return;
+    char *buf = malloc(65536);
+    if (buf) {
+        size_t n = fread(buf, 1, 65535, f);
+        buf[n] = 0;
+        snprintf(g_cfg.language, sizeof(g_cfg.language), "%s", launcher_ini_read_language(buf, n));
+        free(buf);
+    }
+    fclose(f);
+}
+
+static void save_launcher_language(const char *code) {
+    const char *norm = launcher_lang_normalize(code);
+    snprintf(g_cfg.language, sizeof(g_cfg.language), "%s", norm);
+    char ini_path[PATH_CAP];
+    if (!resolve_halo3_ini_path(ini_path, sizeof(ini_path))) {
+        if (strcmp(norm, "auto") != 0) setenv("HALO3_LANGUAGE", norm, 1);
+        else unsetenv("HALO3_LANGUAGE");
+        return;
+    }
+    unsetenv("HALO3_LANGUAGE");
+
+    char dir[PATH_CAP], tmp[PATH_CAP];
+    parent_dir(ini_path, dir, sizeof(dir));
+    ensure_dir_recursive(dir);
+
+    char *old_buf = NULL;
+    size_t old_len = 0;
+    FILE *rf = fopen(ini_path, "rb");
+    if (rf) {
+        if (fseeko(rf, 0, SEEK_END) == 0) {
+            off_t sz = ftello(rf);
+            if (sz > 0 && sz <= 262144) {
+                old_buf = malloc((size_t)sz + 1);
+                if (old_buf && fseeko(rf, 0, SEEK_SET) == 0) {
+                    old_len = fread(old_buf, 1, (size_t)sz, rf);
+                    old_buf[old_len] = 0;
+                }
+            }
+        }
+        fclose(rf);
+    }
+
+    size_t new_cap = old_len + 256;
+    char *new_buf = malloc(new_cap);
+    if (new_buf) {
+        size_t new_len = launcher_ini_write_language(old_buf, old_len, norm, new_buf, new_cap);
+        if (new_len > 0 && join_path(tmp, sizeof(tmp), dir, "halo3.ini.XXXXXX")) {
+            int fd = mkstemp(tmp);
+            if (fd >= 0) {
+                FILE *wf = fdopen(fd, "wb");
+                if (!wf) {
+                    close(fd);
+                    unlink(tmp);
+                } else {
+                    int ok = fwrite(new_buf, 1, new_len, wf) == new_len;
+                    ok = (fclose(wf) == 0) && ok;
+                    if (!ok || rename(tmp, ini_path) != 0) unlink(tmp);
+                }
+            }
+        }
+        free(new_buf);
+    }
+    free(old_buf);
+}
+
 static void load_launcher_prefs(void) {
     g_cfg.profile_count = 0;
     char saved_profile[GAMERTAG_MAX + 1] = {0};
@@ -496,6 +614,7 @@ static void load_launcher_prefs(void) {
         }
         closedir(ld);
     }
+    load_launcher_language();
 }
 
 static int write_launcher_prefs_stream(FILE *f, const char *disc) {
@@ -2310,6 +2429,11 @@ typedef struct {
     int       ver_dropdown_hover;
     int       ver_dropdown_scroll;
     UiRect    ver_pill;
+    int       lang_btn_hover;
+    int       lang_dropdown_open;
+    int       lang_dropdown_hover;
+    int       lang_dropdown_scroll;
+    UiRect    lang_pill;
     int       show_menu_action;
     int       menu_installed;
     pid_t     menu_pid;
@@ -2434,6 +2558,33 @@ static void xgui_render(XGui *g) {
     } else {
         g->ver_pill = (UiRect){0, 0, 0, 0};
         surf_draw_text(s, 776 - vw, 40, 13, COL_TEXT_DIM, g->version, vw);
+    }
+
+    if (!g_ui.error_only_mode) {
+        char lang_lbl[64];
+        snprintf(lang_lbl, sizeof(lang_lbl), "Language: %s", launcher_lang_short_label(g_cfg.language));
+        int lw = text_width_px(s, lang_lbl, 13);
+        if (lw > 220) lw = 220;
+        int lpw = lw + 32;
+        int right_edge = (g->ver_pill.w > 0) ? (g->ver_pill.x - 10) : (776 - vw - 12);
+        int lpx = right_edge - lpw;
+        int lpy = 32;
+        int lph = 28;
+        g->lang_pill = (UiRect){lpx, lpy, lpw, lph};
+        int busy_hdr = g_ui.busy;
+        uint32_t lbg = busy_hdr ? COL_BAR_BG :
+                       (g->lang_dropdown_open || g->lang_btn_hover) ? COL_BTN_HI : COL_BAR_BG;
+        uint32_t ledge = busy_hdr ? COL_LINE :
+                         (g->lang_dropdown_open || g->lang_btn_hover) ? COL_ACCENT : COL_LINE;
+        uint32_t ltc = busy_hdr ? COL_TEXT_DIS :
+                       (g->lang_btn_hover || g->lang_dropdown_open) ? COL_TEXT : COL_TEXT_DIM;
+        surf_round_rect(s, lpx, lpy, lpw, lph, 6, lbg, ledge);
+        surf_draw_text(s, lpx + 10, lpy + 7, 13, ltc, lang_lbl, lw);
+        int lax = lpx + lpw - 13, lay = lpy + lph / 2;
+        draw_stroke(s, lax - 4, lay - 2, lax, lay + 2, ltc);
+        draw_stroke(s, lax, lay + 2, lax + 4, lay - 2, ltc);
+    } else {
+        g->lang_pill = (UiRect){0, 0, 0, 0};
     }
 
     char stage[256], detail[1024];
@@ -2601,6 +2752,45 @@ static void xgui_render(XGui *g) {
         }
     }
 
+    // Floating language picker dropdown (drawn on top of everything when open)
+    if (g->lang_dropdown_open && !busy && !g_ui.error_only_mode && g->lang_pill.w > 0) {
+        int choices[LAUNCHER_LANG_COUNT];
+        int nchoices = launcher_lang_build_list(g_cfg.avail_languages, choices, LAUNCHER_LANG_COUNT);
+        int show_n = nchoices > 8 ? 8 : nchoices;
+        int max_scroll = nchoices - show_n;
+        if (g->lang_dropdown_scroll < 0) g->lang_dropdown_scroll = 0;
+        if (g->lang_dropdown_scroll > max_scroll) g->lang_dropdown_scroll = max_scroll;
+        int item_h = 30;
+        int mw = 196, mh = show_n * item_h + 8;
+        int mx = g->lang_pill.x + g->lang_pill.w - mw;
+        if (mx < 16) mx = 16;
+        int my = g->lang_pill.y + g->lang_pill.h + 4;
+        int sb_w = max_scroll > 0 ? 12 : 0;
+        surf_round_rect(s, mx, my, mw, mh, 8, 0x101C2Au, COL_ACCENT);
+        for (int i = 0; i < show_n; ++i) {
+            int r_idx = g->lang_dropdown_scroll + i;
+            if (r_idx < 0 || r_idx >= nchoices) break;
+            const LauncherLangChoice *ch = &k_launcher_languages[choices[r_idx]];
+            int iy = my + 4 + i * item_h;
+            int active = launcher_lang_ieq(g_cfg.language, ch->code);
+            if (g->lang_dropdown_hover == r_idx) {
+                surf_round_rect(s, mx + 4, iy + 1, mw - 8 - sb_w, item_h - 2, 5, COL_BTN_HI, COL_BTN_HI);
+            }
+            if (active) {
+                surf_round_rect(s, mx + 12, iy + 11, 8, 8, 4, COL_ACCENT, COL_ACCENT);
+            }
+            surf_draw_text(s, mx + 28, iy + 7, 13, active ? 0xFFFFFFu : COL_TEXT, ch->label, mw - 38 - sb_w);
+        }
+        if (max_scroll > 0) {
+            int tx = mx + mw - 10, ty = my + 6, tw = 4, th = mh - 12;
+            int thumb_h = (th * show_n) / nchoices;
+            if (thumb_h < 22) thumb_h = 22;
+            int thumb_y = ty + ((th - thumb_h) * g->lang_dropdown_scroll) / max_scroll;
+            surf_round_rect(s, tx, ty, tw, th, 2, COL_LINE, COL_LINE);
+            surf_round_rect(s, tx, thumb_y, tw, thumb_h, 2, COL_ACCENT, COL_ACCENT);
+        }
+    }
+
     if (g->img->data != (char *)s->px) {
         for (int y = 0; y < s->h; ++y) {
             for (int x = 0; x < s->w; ++x) {
@@ -2747,6 +2937,7 @@ static int run_setup_gui(int auto_start, int error_only, const char *err_title, 
     g.menu_error_fd = -1;
     g.dropdown_hover = -1;
     g.ver_dropdown_hover = -1;
+    g.lang_dropdown_hover = -1;
     load_pinned_version();
     g.can_switch_version = !error_only && can_self_switch_version();
     if (g.can_switch_version && !g_ver.done && !g_ver.loading) {
@@ -2939,6 +3130,7 @@ static int run_setup_gui(int auto_start, int error_only, const char *err_title, 
             }
             g_ui.dlc_loaded = check_odst_dlc_installed();
             g_ui.ready_to_play = ok && check_setup_ready(NULL, 0);
+            refresh_disc_languages();
             need_draw = 1;
         }
 
@@ -2955,7 +3147,8 @@ static int run_setup_gui(int auto_start, int error_only, const char *err_title, 
                 KeySym ks = 0;
                 int n = g_x11.XLookupString(&ev.xkey, buf, (int)sizeof(buf) - 1, &ks, NULL);
                 if (ks == XK_Escape) {
-                    if (g.ver_dropdown_open) { g.ver_dropdown_open = 0; g.ver_dropdown_hover = -1; need_draw = 1; }
+                    if (g.lang_dropdown_open) { g.lang_dropdown_open = 0; g.lang_dropdown_hover = -1; need_draw = 1; }
+                    else if (g.ver_dropdown_open) { g.ver_dropdown_open = 0; g.ver_dropdown_hover = -1; need_draw = 1; }
                     else if (g.dropdown_open) { g.dropdown_open = 0; need_draw = 1; }
                     else if (g.input_focused) { g.input_focused = 0; need_draw = 1; }
                     else { running = 0; }
@@ -3026,6 +3219,26 @@ static int run_setup_gui(int auto_start, int error_only, const char *err_title, 
             }
             case MotionNotify: {
                 int mx = (int)(ev.xmotion.x / g.surf.scale), my = (int)(ev.xmotion.y / g.surf.scale);
+                if (g.lang_dropdown_open) {
+                    int choices[LAUNCHER_LANG_COUNT];
+                    int nchoices = launcher_lang_build_list(g_cfg.avail_languages, choices, LAUNCHER_LANG_COUNT);
+                    int show_n = nchoices > 8 ? 8 : nchoices;
+                    int max_scroll = nchoices - show_n;
+                    int sb_w = max_scroll > 0 ? 12 : 0;
+                    int mw = 196, mh = show_n * 30 + 8;
+                    int dx = g.lang_pill.x + g.lang_pill.w - mw;
+                    if (dx < 16) dx = 16;
+                    int dy = g.lang_pill.y + g.lang_pill.h + 4;
+                    int lhov = -1;
+                    if (pt_in(mx, my, dx + 4, dy + 4, mw - 8 - sb_w, mh - 8)) {
+                        int row = (my - (dy + 4)) / 30;
+                        int r_idx = g.lang_dropdown_scroll + row;
+                        if (row >= 0 && row < show_n && r_idx >= 0 && r_idx < nchoices)
+                            lhov = r_idx;
+                    }
+                    if (lhov != g.lang_dropdown_hover) { g.lang_dropdown_hover = lhov; need_draw = 1; }
+                    break;
+                }
                 if (g.ver_dropdown_open) {
                     pthread_mutex_lock(&g_ui.lock);
                     int vcount = g_ver.count;
@@ -3070,21 +3283,42 @@ static int run_setup_gui(int auto_start, int error_only, const char *err_title, 
                 int vh = (!g_ui.busy && !g_ui.error_only_mode && g.can_switch_version && g.ver_pill.w > 0 &&
                           pt_in(mx, my, g.ver_pill.x, g.ver_pill.y, g.ver_pill.w, g.ver_pill.h));
                 if (vh != g.ver_btn_hover) { g.ver_btn_hover = vh; need_draw = 1; }
+                int lh = (!g_ui.busy && !g_ui.error_only_mode && g.lang_pill.w > 0 &&
+                          pt_in(mx, my, g.lang_pill.x, g.lang_pill.y, g.lang_pill.w, g.lang_pill.h));
+                if (lh != g.lang_btn_hover) { g.lang_btn_hover = lh; need_draw = 1; }
                 break;
             }
             case LeaveNotify:
                 if (g.hover_id != BTN_NONE || g.chk_hover || g.drop_btn_hover || g.dropdown_hover != -1 ||
-                    g.ver_btn_hover || g.ver_dropdown_hover != -1) {
+                    g.ver_btn_hover || g.ver_dropdown_hover != -1 || g.lang_btn_hover || g.lang_dropdown_hover != -1) {
                     g.hover_id = BTN_NONE;
                     g.chk_hover = 0;
                     g.drop_btn_hover = 0;
                     g.dropdown_hover = -1;
                     g.ver_btn_hover = 0;
                     g.ver_dropdown_hover = -1;
+                    g.lang_btn_hover = 0;
+                    g.lang_dropdown_hover = -1;
                     need_draw = 1;
                 }
                 break;
             case ButtonPress:
+                if (g.lang_dropdown_open && (ev.xbutton.button == Button4 || ev.xbutton.button == Button5)) {
+                    int choices[LAUNCHER_LANG_COUNT];
+                    int nchoices = launcher_lang_build_list(g_cfg.avail_languages, choices, LAUNCHER_LANG_COUNT);
+                    int show_n = nchoices > 8 ? 8 : nchoices;
+                    int max_scroll = nchoices - show_n;
+                    if (max_scroll > 0) {
+                        int ns = g.lang_dropdown_scroll + (ev.xbutton.button == Button4 ? -1 : 1);
+                        if (ns < 0) ns = 0;
+                        if (ns > max_scroll) ns = max_scroll;
+                        if (ns != g.lang_dropdown_scroll) {
+                            g.lang_dropdown_scroll = ns;
+                            need_draw = 1;
+                        }
+                    }
+                    break;
+                }
                 if (g.ver_dropdown_open && (ev.xbutton.button == Button4 || ev.xbutton.button == Button5)) {
                     pthread_mutex_lock(&g_ui.lock);
                     int vcount = g_ver.count;
@@ -3126,6 +3360,39 @@ static int run_setup_gui(int auto_start, int error_only, const char *err_title, 
                 }
                 if (ev.xbutton.button == Button1) {
                     int mx = (int)(ev.xbutton.x / g.surf.scale), my = (int)(ev.xbutton.y / g.surf.scale);
+                    if (g.lang_dropdown_open) {
+                        int choices[LAUNCHER_LANG_COUNT];
+                        int nchoices = launcher_lang_build_list(g_cfg.avail_languages, choices, LAUNCHER_LANG_COUNT);
+                        int show_n = nchoices > 8 ? 8 : nchoices;
+                        int max_scroll = nchoices - show_n;
+                        int sb_w = max_scroll > 0 ? 12 : 0;
+                        int mw = 196, mh = show_n * 30 + 8;
+                        int dx = g.lang_pill.x + g.lang_pill.w - mw;
+                        if (dx < 16) dx = 16;
+                        int dy = g.lang_pill.y + g.lang_pill.h + 4;
+                        if (max_scroll > 0 && pt_in(mx, my, dx + mw - sb_w - 4, dy, sb_w + 4, mh)) {
+                            int rel = my - (dy + 6);
+                            int span = mh - 12;
+                            if (rel < 0) rel = 0;
+                            if (rel > span) rel = span;
+                            g.lang_dropdown_scroll = span > 0 ? (rel * max_scroll + span / 2) / span : 0;
+                            if (g.lang_dropdown_scroll < 0) g.lang_dropdown_scroll = 0;
+                            if (g.lang_dropdown_scroll > max_scroll) g.lang_dropdown_scroll = max_scroll;
+                            need_draw = 1;
+                            break;
+                        }
+                        if (pt_in(mx, my, dx, dy, mw, mh)) {
+                            int row = (my - (dy + 4)) / 30;
+                            int r_idx = g.lang_dropdown_scroll + row;
+                            if (row >= 0 && row < show_n && r_idx >= 0 && r_idx < nchoices) {
+                                save_launcher_language(k_launcher_languages[choices[r_idx]].code);
+                            }
+                        }
+                        g.lang_dropdown_open = 0;
+                        g.lang_dropdown_hover = -1;
+                        need_draw = 1;
+                        break;
+                    }
                     if (g.ver_dropdown_open) {
                         pthread_mutex_lock(&g_ui.lock);
                         int vcount = g_ver.count;
@@ -3210,10 +3477,37 @@ static int run_setup_gui(int auto_start, int error_only, const char *err_title, 
                         break;
                     }
                     if (!g_ui.busy && !g_ui.error_only_mode) {
+                        if (g.lang_pill.w > 0 &&
+                            pt_in(mx, my, g.lang_pill.x, g.lang_pill.y, g.lang_pill.w, g.lang_pill.h)) {
+                            g.input_focused = 0;
+                            g.dropdown_open = 0;
+                            g.ver_dropdown_open = 0;
+                            g.lang_dropdown_open = !g.lang_dropdown_open;
+                            g.lang_dropdown_hover = -1;
+                            if (g.lang_dropdown_open) {
+                                int choices[LAUNCHER_LANG_COUNT];
+                                int nchoices = launcher_lang_build_list(g_cfg.avail_languages, choices, LAUNCHER_LANG_COUNT);
+                                int show_n = nchoices > 8 ? 8 : nchoices;
+                                int max_scroll = nchoices - show_n;
+                                int active_idx = 0;
+                                for (int i = 0; i < nchoices; ++i) {
+                                    if (launcher_lang_ieq(g_cfg.language, k_launcher_languages[choices[i]].code)) {
+                                        active_idx = i;
+                                        break;
+                                    }
+                                }
+                                g.lang_dropdown_scroll = active_idx - show_n / 2;
+                                if (g.lang_dropdown_scroll < 0) g.lang_dropdown_scroll = 0;
+                                if (g.lang_dropdown_scroll > max_scroll) g.lang_dropdown_scroll = max_scroll;
+                            }
+                            need_draw = 1;
+                            break;
+                        }
                         if (g.can_switch_version && g.ver_pill.w > 0 &&
                             pt_in(mx, my, g.ver_pill.x, g.ver_pill.y, g.ver_pill.w, g.ver_pill.h)) {
                             g.input_focused = 0;
                             g.dropdown_open = 0;
+                            g.lang_dropdown_open = 0;
                             g.ver_dropdown_open = !g.ver_dropdown_open;
                             g.ver_dropdown_hover = -1;
                             g.ver_dropdown_scroll = 0;
@@ -3536,6 +3830,7 @@ static void print_help(void) {
         "  --coop-4p               Allow up to 4 local players in Campaign co-op\n"
 #endif
         "  --gamertag NAME         Set local profile / SlopBox Live gamertag\n"
+        "  --language CODE         Set game language (auto, en, fr, de, es, es-mx, it, pt, ja, ko, zh-tw)\n"
 #ifndef HALO3_RELEASE_BUILD
         "  --guide MODE            Guide UI mode (interactive or auto)\n"
         "  --guide-render MODE     Guide renderer (ingame or window)\n"
@@ -3683,6 +3978,7 @@ static int parse_args(int argc, char **argv) {
 #endif
         } else if (strcmp(a, "--dlc") == 0 && v) { setenv("HALO3_DLC", v, 1); i++;
         } else if (strcmp(a, "--config") == 0 && v) { setenv("HALO3_CONFIG", v, 1); i++;
+        } else if (strcmp(a, "--language") == 0 && v) { setenv("HALO3_LANGUAGE", v, 1); i++;
         } else if (strcmp(a, "--res") == 0 && v) { setenv("HALO3_RES", v, 1); i++;
         } else if (strcmp(a, "--window-mode") == 0 && v) { setenv("HALO3_WINDOW_MODE", v, 1); i++;
         } else if (strcmp(a, "--renderer") == 0 && v) { setenv("HALO3_RENDERER", v, 1); i++;

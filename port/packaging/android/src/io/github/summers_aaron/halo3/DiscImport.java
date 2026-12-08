@@ -152,6 +152,69 @@ final class DiscImport {
         }
     }
 
+    static final int DEFAULT_LANGUAGE_MASK = 0x5ff;
+
+    static int scanMapLanguages(File mainmenu) {
+        if (mainmenu == null || !mainmenu.isFile()) return DEFAULT_LANGUAGE_MASK;
+        try (RandomAccessFile in = new RandomAccessFile(mainmenu, "r")) {
+            if (in.length() < 0x500 || in.readInt() != 0x68656164 || in.readInt() != 11)
+                return DEFAULT_LANGUAGE_MASK;
+            in.seek(0x10);
+            long ihVa = Integer.toUnsignedLong(in.readInt());
+            if (ihVa == 0) return DEFAULT_LANGUAGE_MASK;
+            in.seek(0x2e8);
+            long vbase = Integer.toUnsignedLong(in.readInt());
+            in.seek(0x474);
+            long mask2 = Integer.toUnsignedLong(in.readInt());
+            in.seek(0x47c + 16);
+            long tagFile = (Integer.toUnsignedLong(in.readInt()) + mask2) & 0xffffffffL;
+
+            long ihOff = tagFile + ((ihVa - vbase) & 0xffffffffL);
+            if (ihOff + 0x28 > in.length()) return DEFAULT_LANGUAGE_MASK;
+            in.seek(ihOff);
+            int ngroups = in.readInt();
+            long gVa = Integer.toUnsignedLong(in.readInt());
+            int ntags = in.readInt();
+            long tVa = Integer.toUnsignedLong(in.readInt());
+            if (ngroups <= 0 || ngroups > 1024 || ntags <= 0 || ntags > 65536)
+                return DEFAULT_LANGUAGE_MASK;
+
+            int matgGroup = -1;
+            long gOff = tagFile + ((gVa - vbase) & 0xffffffffL);
+            in.seek(gOff);
+            for (int i = 0; i < ngroups; i++) {
+                int tag = in.readInt();
+                in.skipBytes(12);
+                if (tag == 0x6d617467) { matgGroup = i; break; }
+            }
+            if (matgGroup < 0) return DEFAULT_LANGUAGE_MASK;
+
+            long matgVa = 0;
+            long tOff = tagFile + ((tVa - vbase) & 0xffffffffL);
+            in.seek(tOff);
+            for (int i = 0; i < ntags; i++) {
+                int gi = in.readShort();
+                in.skipBytes(2);
+                long addr = Integer.toUnsignedLong(in.readInt());
+                if (gi == matgGroup) { matgVa = addr; break; }
+            }
+            if (matgVa == 0) return DEFAULT_LANGUAGE_MASK;
+
+            long lpOff = tagFile + ((matgVa - vbase) & 0xffffffffL) + 0x1bc;
+            if (lpOff + 12 * 0x44 > in.length()) return DEFAULT_LANGUAGE_MASK;
+            int avail = 0;
+            for (int i = 0; i < 12; i++) {
+                in.seek(lpOff + (long)i * 0x44 + 8);
+                int cnt = in.readInt();
+                int dsz = in.readInt();
+                if (cnt > 0 && dsz > 0) avail |= (1 << i);
+            }
+            return avail != 0 ? avail : DEFAULT_LANGUAGE_MASK;
+        } catch (IOException e) {
+            return DEFAULT_LANGUAGE_MASK;
+        }
+    }
+
     static boolean pending(File root) { return new File(root, STAGE).exists(); }
 
     static void recover(File root) throws IOException {

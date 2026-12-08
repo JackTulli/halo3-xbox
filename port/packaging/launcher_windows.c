@@ -45,9 +45,11 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #define IDC_EDIT_PROFILE  1008
 #define IDC_BTN_PROF_MENU 1009
 #define IDC_BTN_VERSION   1010
+#define IDC_BTN_LANG      1011
 #define IDM_PROF_BASE     2000
 #define IDM_VER_LATEST    2200
 #define IDM_VER_BASE      2201
+#define IDM_LANG_BASE     2300
 #define VERSION_LIST_MAX  20
 
 #define WM_APP_PROGRESS (WM_APP + 1)
@@ -62,6 +64,7 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #define PROFILE_LIST_MAX 64
 
 #include "launcher_theme.h"
+#include "launcher_lang.h"
 
 typedef struct {
     wchar_t here_dir[PATH_CAP];
@@ -76,6 +79,8 @@ typedef struct {
     wchar_t shader_abi[64];
     char    profile_name[GAMERTAG_MAX + 1];
     char    profiles[PROFILE_LIST_MAX][GAMERTAG_MAX + 1];
+    char    language[16];
+    unsigned int avail_languages;
     int     profile_count;
     int     profile_from_cli;
     int     skip_launcher;
@@ -118,7 +123,9 @@ typedef struct {
     HWND     edit_profile;
     HWND     btn_prof_menu;
     HWND     btn_version;
+    HWND     btn_lang;
     HWND     hover_btn;
+    wchar_t  lang_pill_text[64];
 
     int      can_switch_version;
     wchar_t  ver_tags[VERSION_LIST_MAX][64];
@@ -422,6 +429,138 @@ static void add_profile_unique(const char *tag) {
     g_cfg.profile_count++;
 }
 
+static int resolve_halo3_ini_path_win(wchar_t *out, size_t cap) {
+    wchar_t env[PATH_CAP] = {0};
+    DWORD n = GetEnvironmentVariableW(L"HALO3_CONFIG", env, PATH_CAP);
+    if (n > 0 && n < PATH_CAP) {
+        if (wcscmp(env, L"0") == 0) return 0;
+        if (n >= cap) return 0;
+        wcscpy(out, env);
+        return 1;
+    }
+    wchar_t appdata[PATH_CAP] = {0};
+    n = GetEnvironmentVariableW(L"APPDATA", appdata, PATH_CAP);
+    if (n > 0 && n < PATH_CAP)
+        return join_path(out, cap, appdata, L"Halo3\\halo3.ini");
+    return 0;
+}
+
+static void refresh_disc_languages_win(void) {
+    g_cfg.avail_languages = LAUNCHER_LANG_DEFAULT_MASK;
+    wchar_t dir[PATH_CAP] = {0};
+    if (g_cfg.disc_path[0] && is_valid_disc_dir(g_cfg.disc_path)) {
+        wcsncpy(dir, g_cfg.disc_path, PATH_CAP - 1);
+    } else if (g_cfg.saved_disc_path[0] && is_valid_disc_dir(g_cfg.saved_disc_path)) {
+        wcsncpy(dir, g_cfg.saved_disc_path, PATH_CAP - 1);
+    } else {
+        wchar_t cached[PATH_CAP];
+        if (join_path(cached, PATH_CAP, g_cfg.data_dir, L"disc") && is_valid_disc_dir(cached))
+            wcsncpy(dir, cached, PATH_CAP - 1);
+    }
+    if (!dir[0]) return;
+    wchar_t mm[PATH_CAP];
+    if (!join_path(mm, PATH_CAP, dir, L"maps\\mainmenu.map")) return;
+    FILE *f = _wfopen(mm, L"rb");
+    if (!f) return;
+    g_cfg.avail_languages = launcher_scan_map_languages_fp(f);
+    fclose(f);
+}
+
+static void format_language_pill_win(void) {
+    char lbl[64];
+    snprintf(lbl, sizeof(lbl), "Language: %s", launcher_lang_short_label(g_cfg.language));
+    g_ui.lang_pill_text[0] = 0;
+    MultiByteToWideChar(CP_UTF8, 0, lbl, -1, g_ui.lang_pill_text, 63);
+    g_ui.lang_pill_text[63] = 0;
+}
+
+static void load_launcher_language_win(void) {
+    snprintf(g_cfg.language, sizeof(g_cfg.language), "auto");
+    refresh_disc_languages_win();
+    wchar_t env_w[64] = {0};
+    if (GetEnvironmentVariableW(L"HALO3_LANGUAGE", env_w, 64) > 0 && env_w[0]) {
+        char env_a[64] = {0};
+        WideCharToMultiByte(CP_UTF8, 0, env_w, -1, env_a, sizeof(env_a), NULL, NULL);
+        snprintf(g_cfg.language, sizeof(g_cfg.language), "%s", launcher_lang_normalize(env_a));
+        format_language_pill_win();
+        return;
+    }
+    wchar_t ini_path[PATH_CAP];
+    if (resolve_halo3_ini_path_win(ini_path, PATH_CAP)) {
+        FILE *f = _wfopen(ini_path, L"rb");
+        if (f) {
+            char *buf = (char *)malloc(65536);
+            if (buf) {
+                size_t n = fread(buf, 1, 65535, f);
+                buf[n] = 0;
+                snprintf(g_cfg.language, sizeof(g_cfg.language), "%s", launcher_ini_read_language(buf, n));
+                free(buf);
+            }
+            fclose(f);
+        }
+    }
+    format_language_pill_win();
+}
+
+static void parent_dir(const wchar_t *path, wchar_t *out, size_t cap);
+
+static void save_launcher_language_win(const char *code) {
+    const char *norm = launcher_lang_normalize(code);
+    snprintf(g_cfg.language, sizeof(g_cfg.language), "%s", norm);
+    format_language_pill_win();
+
+    wchar_t ini_path[PATH_CAP];
+    if (!resolve_halo3_ini_path_win(ini_path, PATH_CAP)) {
+        if (strcmp(norm, "auto") != 0) {
+            wchar_t wnorm[32] = {0};
+            MultiByteToWideChar(CP_UTF8, 0, norm, -1, wnorm, 31);
+            SetEnvironmentVariableW(L"HALO3_LANGUAGE", wnorm);
+        } else {
+            SetEnvironmentVariableW(L"HALO3_LANGUAGE", NULL);
+        }
+        return;
+    }
+    SetEnvironmentVariableW(L"HALO3_LANGUAGE", NULL);
+
+    wchar_t dir[PATH_CAP], tmp[PATH_CAP];
+    parent_dir(ini_path, dir, PATH_CAP);
+    if (dir[0]) ensure_dir_recursive(dir);
+
+    char *old_buf = NULL;
+    size_t old_len = 0;
+    FILE *rf = _wfopen(ini_path, L"rb");
+    if (rf) {
+        if (_fseeki64(rf, 0, SEEK_END) == 0) {
+            int64_t sz = _ftelli64(rf);
+            if (sz > 0 && sz <= 262144) {
+                old_buf = (char *)malloc((size_t)sz + 1);
+                if (old_buf && _fseeki64(rf, 0, SEEK_SET) == 0) {
+                    old_len = fread(old_buf, 1, (size_t)sz, rf);
+                    old_buf[old_len] = 0;
+                }
+            }
+        }
+        fclose(rf);
+    }
+
+    size_t new_cap = old_len + 256;
+    char *new_buf = (char *)malloc(new_cap);
+    if (new_buf) {
+        size_t new_len = launcher_ini_write_language(old_buf, old_len, norm, new_buf, new_cap);
+        if (new_len > 0 && format_wide(tmp, PATH_CAP, L"%ls.%lu.tmp", ini_path, GetCurrentProcessId())) {
+            FILE *wf = _wfopen(tmp, L"wb");
+            if (wf) {
+                int ok = fwrite(new_buf, 1, new_len, wf) == new_len;
+                ok = (fclose(wf) == 0) && ok;
+                if (!ok || !MoveFileExW(tmp, ini_path, MOVEFILE_REPLACE_EXISTING))
+                    DeleteFileW(tmp);
+            }
+        }
+        free(new_buf);
+    }
+    free(old_buf);
+}
+
 static void load_launcher_prefs(void) {
     g_cfg.profile_count = 0;
     char saved_profile[GAMERTAG_MAX + 1] = {0};
@@ -520,6 +659,7 @@ static void load_launcher_prefs(void) {
         } while (FindNextFileW(fh, &fd) && g_cfg.profile_count < PROFILE_LIST_MAX);
         FindClose(fh);
     }
+    load_launcher_language_win();
 }
 
 static int write_launcher_prefs(const wchar_t *path, const wchar_t *disc) {
@@ -744,6 +884,7 @@ static void print_help(void) {
         "  --coop-4p               Allow 4-player local Campaign co-op\r\n"
 #endif
         "  --gamertag NAME         Local profile / SlopBox Live gamertag\r\n"
+        "  --language CODE         Game language (auto, en, fr, de, es, es-mx, it, pt, ja, ko, zh-tw)\r\n"
 #ifndef HALO3_RELEASE_BUILD
         "  --audio-backend NAME    Audio backend\r\n"
         "  --audio-channels 2|6    Audio channels\r\n"
@@ -1519,6 +1660,19 @@ static void place_control(HWND control, UiRect r, const wchar_t *label, BOOL vis
     if (!!(style & WS_VISIBLE) != !!visible) ShowWindow(control, visible ? SW_SHOWNA : SW_HIDE);
 }
 
+static int measure_small_logical_w(const wchar_t *text) {
+    if (!text || !text[0]) return 0;
+    int dpi = (int)(g_ui.dpi ? g_ui.dpi : 96);
+    HDC dc = GetDC(g_ui.hwnd);
+    if (!dc) return (int)wcslen(text) * 7;
+    HGDIOBJ old = g_ui.font_small ? SelectObject(dc, g_ui.font_small) : NULL;
+    SIZE ext = {0, 0};
+    GetTextExtentPoint32W(dc, text, (int)wcslen(text), &ext);
+    if (old) SelectObject(dc, old);
+    ReleaseDC(g_ui.hwnd, dc);
+    return MulDiv(ext.cx, 96, dpi);
+}
+
 // Called on layout/worker transitions only. Progress messages never touch child windows.
 static void update_button_states(void) {
     BOOL idle = !g_ui.busy, ready = idle && g_ui.ready_to_play;
@@ -1536,10 +1690,20 @@ static void update_button_states(void) {
                   NULL, idle, TRUE);
     place_control(g_ui.btn_prof_menu, (UiRect){UI_DRP_X, UI_DRP_Y, UI_DRP_W, UI_DRP_H},
                   NULL, TRUE, idle && g_cfg.profile_count > 1);
+    int right_of_lang = 776;
     if (g_ui.btn_version) {
         int vw = g_ui.ver_pinned[0] ? 164 : 112;
         place_control(g_ui.btn_version, (UiRect){776 - vw, 32, vw, 28},
                       g_ui.version_tag, g_ui.can_switch_version, idle);
+        if (g_ui.can_switch_version) right_of_lang = 776 - vw - 10;
+        else right_of_lang = 776 - measure_small_logical_w(g_ui.version_tag) - 14;
+    }
+    if (g_ui.btn_lang) {
+        int lw = measure_small_logical_w(g_ui.lang_pill_text) + 34;
+        if (lw < 118) lw = 118;
+        if (lw > 250) lw = 250;
+        place_control(g_ui.btn_lang, (UiRect){right_of_lang - lw, 32, lw, 28},
+                      g_ui.lang_pill_text, TRUE, idle);
     }
     InvalidateRect(g_ui.hwnd, NULL, FALSE);
 }
@@ -1768,7 +1932,7 @@ static void draw_owner_button(const DRAWITEMSTRUCT *dis) {
     BOOL down = (dis->itemState & ODS_SELECTED) != 0;
     BOOL hot = dis->hwndItem == g_ui.hover_btn;
     BOOL primary = dis->CtlID == IDC_BTN_PLAY || (dis->CtlID == IDC_BTN_ISO && !g_ui.ready_to_play);
-    BOOL is_ver = dis->CtlID == IDC_BTN_VERSION;
+    BOOL is_ver = dis->CtlID == IDC_BTN_VERSION || dis->CtlID == IDC_BTN_LANG;
     uint32_t fill = disabled ? COL_BTN_DIS :
                     primary ? (down ? COL_GOLD_DN : hot ? COL_GOLD_HI : COL_GOLD) :
                     is_ver ? (down ? COL_BTN_DN : hot ? COL_BTN_HI : COL_BAR_BG) :
@@ -2180,6 +2344,24 @@ static void show_version_menu(HWND hwnd) {
     DestroyMenu(menu);
 }
 
+static void show_language_menu(HWND hwnd) {
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    int choices[LAUNCHER_LANG_COUNT];
+    int nchoices = launcher_lang_build_list(g_cfg.avail_languages, choices, LAUNCHER_LANG_COUNT);
+    for (int i = 0; i < nchoices; ++i) {
+        const LauncherLangChoice *ch = &k_launcher_languages[choices[i]];
+        wchar_t wlabel[64] = {0};
+        MultiByteToWideChar(CP_UTF8, 0, ch->label, -1, wlabel, 63);
+        UINT flags = MF_STRING | (launcher_lang_ieq(g_cfg.language, ch->code) ? MF_CHECKED : 0);
+        AppendMenuW(menu, flags, (UINT_PTR)(IDM_LANG_BASE + choices[i]), wlabel);
+    }
+    RECT br;
+    GetWindowRect(g_ui.btn_lang, &br);
+    TrackPopupMenu(menu, TPM_RIGHTALIGN | TPM_TOPALIGN, br.right, br.bottom + s_px(2), 0, hwnd, NULL);
+    DestroyMenu(menu);
+}
+
 static HFONT make_font(int size, int weight) {
     return CreateFontW(-s_px(size), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET,
                        OUT_TT_ONLY_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FF_SWISS, L"Segoe UI");
@@ -2396,6 +2578,12 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
             return 0;
         }
+        if (id >= IDM_LANG_BASE && id < IDM_LANG_BASE + LAUNCHER_LANG_COUNT) {
+            int idx = id - IDM_LANG_BASE;
+            save_launcher_language_win(k_launcher_languages[idx].code);
+            update_button_states();
+            return 0;
+        }
         if (id == IDC_BTN_ISO || id == IDC_BTN_FOLDER || id == IDC_BTN_PLAY) {
             wchar_t error[128] = L"";
             int valid = commit_selected_profile(error, 128);
@@ -2408,6 +2596,9 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             return 0;
         case IDC_BTN_VERSION:
             show_version_menu(hwnd);
+            return 0;
+        case IDC_BTN_LANG:
+            show_language_menu(hwnd);
             return 0;
         case IDC_BTN_ISO:
             pick_iso_file(hwnd);
@@ -2468,6 +2659,7 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         }
         g_ui.dlc_loaded = check_odst_dlc_installed();
         g_ui.ready_to_play = wp != 0 && check_setup_ready(NULL, 0);
+        refresh_disc_languages_win();
         update_button_states();
         return 0;
 
@@ -2601,6 +2793,8 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     }
     g_ui.btn_prof_menu = make_button(hwnd, hInst, IDC_BTN_PROF_MENU, L"Choose profile");
     g_ui.btn_version = make_button(hwnd, hInst, IDC_BTN_VERSION, g_ui.version_tag);
+    format_language_pill_win();
+    g_ui.btn_lang = make_button(hwnd, hInst, IDC_BTN_LANG, g_ui.lang_pill_text);
     if (g_ui.can_switch_version && !g_ui.ver_done && !g_ui.ver_loading) {
         g_ui.ver_loading = 1;
         HANDLE vt = CreateThread(NULL, 0, version_list_worker_win, NULL, 0, NULL);
@@ -2967,6 +3161,7 @@ static int parse_args(int argc, wchar_t **argv) {
         } else if (_wcsicmp(a, L"--config") == 0 && v) {
             if (!SetEnvironmentVariableW(L"HALO3_CONFIG", v)) goto path_error;
             i++;
+        } else if (_wcsicmp(a, L"--language") == 0 && v) { SetEnvironmentVariableW(L"HALO3_LANGUAGE", v); i++;
         } else if (_wcsicmp(a, L"--res") == 0 && v) { SetEnvironmentVariableW(L"HALO3_RES", v); i++;
         } else if (_wcsicmp(a, L"--window-mode") == 0 && v) { SetEnvironmentVariableW(L"HALO3_WINDOW_MODE", v); i++;
         } else if (_wcsicmp(a, L"--renderer") == 0 && v) { SetEnvironmentVariableW(L"HALO3_RENDERER", v); i++;

@@ -63,6 +63,13 @@
 #include "sound/sound_cache_inline.h"
 #include <string.h>
 #include "shell/shell.h"
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" void __cdecl port_config_set_available_languages(unsigned int mask);
+extern "C" unsigned int __cdecl port_config_language_revision(void);
+extern "C" bool port_language_pack_load_live(c_language_pack *pack);
+extern "C" void port_font_reload_for_language(void);
+extern "C" void port_levels_reload_for_language(void);
+#endif
 #include "main/main_flag_state.h"
 #include "math/random_math.h"
 #include "cache/geometry_storage.h"
@@ -157,6 +164,76 @@ static __forceinline void main_game_user_interface_enter_game_shell()
 // @address 0x1e4640 ?main_menu_launch@@YAXXZ
 
 
+#if !defined(_XBOX) || defined(__clang__)
+static int port_resolve_disc_language(const s_game_globals *globals, int requested)
+{
+    unsigned int avail_mask = 0;
+    if (globals != 0) {
+        for (int i = 0; i < k_language_count; ++i) {
+            if (globals->language_packs[i].count > 0 && globals->language_packs[i].m_string_data_size > 0)
+                avail_mask |= (1u << i);
+        }
+    }
+    if (avail_mask == 0)
+        return requested;
+    port_config_set_available_languages(avail_mask);
+    if (requested >= 0 && requested < k_language_count && (avail_mask & (1u << requested)) != 0)
+        return requested;
+    // Default to English if available on disc; otherwise pick the next best populated pack.
+    if ((avail_mask & (1u << _language_english)) != 0)
+        return _language_english;
+    if (requested == _language_chinese_simplified && (avail_mask & (1u << _language_chinese_traditional)) != 0)
+        return _language_chinese_traditional;
+    if (requested == _language_mexican && (avail_mask & (1u << _language_spanish)) != 0)
+        return _language_spanish;
+    if (requested == _language_spanish && (avail_mask & (1u << _language_mexican)) != 0)
+        return _language_mexican;
+    for (int i = 0; i < k_language_count; ++i) {
+        if ((avail_mask & (1u << i)) != 0)
+            return i;
+    }
+    return requested;
+}
+
+static unsigned int g_port_last_language_revision = 0u;
+
+extern "C" void port_main_game_poll_live_language(void)
+{
+    const unsigned int rev = port_config_language_revision();
+    if (rev == g_port_last_language_revision)
+        return;
+    if (global_game_globals == 0 || g_loaded_language_index == -1)
+        return;
+    g_port_last_language_revision = rev;
+
+    // Reset cached locale so Spanish (Spain) <-> Spanish (MX) swaps re-read XGetLocale().
+    g_current_locale = -1;
+    const int requested = (int)::get_e_language_from_xbox_language(XTLGetLanguage());
+    const int desired = port_resolve_disc_language(global_game_globals, requested);
+    if (desired < 0 || desired >= k_language_count)
+        return;
+    if (desired == g_current_language && desired == g_loaded_language_index)
+        return;
+
+    const long old_loaded = g_loaded_language_index;
+    if (!port_language_pack_load_live(&global_game_globals->language_packs[desired]))
+        return;
+
+    if (old_loaded >= 0 && old_loaded < k_language_count && old_loaded != desired) {
+        c_language_pack *old_pack = &global_game_globals->language_packs[old_loaded];
+        old_pack->strings = 0;
+        old_pack->data = 0;
+        old_pack->string_count = 0;
+    }
+    g_loaded_language_index = desired;
+    g_current_language = (e_language)desired;
+    if (tls_game_globals() != 0)
+        tls_game_globals()->options.language = (e_language)desired;
+    port_font_reload_for_language();
+    port_levels_reload_for_language();
+}
+#endif
+
 bool main_game_load_map(const game_options *)
 {
     bool result;
@@ -186,6 +263,15 @@ bool main_game_load_map(const game_options *)
         g_loaded_language_index = -1;
     }
     if (tr29 != -1) {
+#if !defined(_XBOX) || defined(__clang__)
+        const int resolved = port_resolve_disc_language(tr28, tr29);
+        if (resolved != tr29) {
+            tr29 = resolved;
+            g_current_language = (e_language)resolved;
+            port_font_reload_for_language();
+        }
+        g_port_last_language_revision = port_config_language_revision();
+#endif
         if ((unsigned char)tr28->language_packs[tr29].load_data() != 0) {
             g_loaded_language_index = tr29;
             result = true;

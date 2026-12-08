@@ -42,6 +42,7 @@
 #include "main/thread_globals_lock_inlines.h"
 #if !defined(_XBOX) || defined(__clang__)
 #include "port_start_menu_settings.h"
+#include "port_l10n.h"
 #include "text/ascii_wchar_conversion.h"
 #include "interface/c_gui_text_widget.h"
 #include "interface/c_gui_group_widget.h"
@@ -632,16 +633,26 @@ void c_start_menu_settings_controls::initialize_datasource()
 bool c_start_menu_settings_controls::get_string_by_string_id(long id, c_static_wchar_string<1024> *text)
 {
     const char *label = 0;
+    bool uppercase = false;
     if (id == PORT_CONTROLS_RUMBLE_TITLE_ID)
-        label = "CONTROLLER RUMBLE";
+    {
+        label = port_l10n_get(PORT_L10N_CONTROLLER_RUMBLE);
+        uppercase = true;
+    }
     else if (id == PORT_CONTROLS_RUMBLE_ON_ID)
-        label = "ON";
+    {
+        label = port_l10n_get(PORT_L10N_ON);
+        uppercase = true;
+    }
     else if (id == PORT_CONTROLS_RUMBLE_OFF_ID)
-        label = "OFF";
+    {
+        label = port_l10n_get(PORT_L10N_OFF);
+        uppercase = true;
+    }
     else if (id == PORT_CONTROLS_RUMBLE_HINT_ID)
-        label = port_settings_controller_rumble_locked()
-            ? "Enables or disables vibration on all connected controllers. Locked by HALO3_CONTROLLER_RUMBLE."
-            : "Enables or disables vibration on all connected controllers.";
+        label = port_l10n_get(port_settings_controller_rumble_locked()
+            ? PORT_L10N_CONTROLLER_RUMBLE_LOCKED
+            : PORT_L10N_CONTROLLER_RUMBLE_HINT);
     else if (id >= PORT_SETTINGS_TITLE_ID)
     {
         int count = 0;
@@ -649,12 +660,16 @@ bool c_start_menu_settings_controls::get_string_by_string_id(long id, c_static_w
         const bool hint = id >= PORT_SETTINGS_HINT_ID;
         const long category = id - (hint ? PORT_SETTINGS_HINT_ID : PORT_SETTINGS_TITLE_ID);
         if (category >= 0 && category < count)
-            label = hint ? categories[category].hint
-                         : (categories[category].has_bindings ? "MOUSE & KEYBOARD" : categories[category].title);
+        {
+            label = hint ? categories[category].hint : categories[category].title;
+            uppercase = !hint && categories[category].has_bindings != 0;
+        }
     }
     if (label != 0)
     {
-        ascii_string_to_wchar_string(label, text->m_string, 1024, 0);
+        utf8_string_to_wchar_string((const utf8 *)label, text->m_string, 1024, 0);
+        if (uppercase)
+            ustrnupr(text->m_string, 1024);
         return true;
     }
     return c_gui_screen_widget::get_string_by_string_id(id, text);

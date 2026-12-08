@@ -21,6 +21,7 @@
 #include "text/ascii_wchar_conversion.h"
 #include "text/unicode.h"
 #include "port_start_menu_settings.h"
+#include "port_l10n.h"
 #include "input/kbm_bindings.h"
 extern const s_tag_block *port_get_screen_widget_groups(long name);
 
@@ -58,8 +59,8 @@ public:
         const char *text = column == k_label || column == _string_id_name ? row.text :
             column == k_value ? row.detail : column == k_hint ? row.hint : nullptr;
         if (!text) return false;
-        if (column == k_hint && notice && element == selected) text = notice;
-        ascii_string_to_wchar_string(text, out->m_string, 1024, 0);
+        if (column == k_hint && notice_id >= 0 && element == selected) text = port_l10n_get(notice_id);
+        utf8_string_to_wchar_string((const utf8 *)text, out->m_string, 1024, 0);
         return true;
     }
 
@@ -84,7 +85,7 @@ public:
     long help_group = NONE;
     int category, slot = 0;
     long selected = NONE, capturing = NONE;
-    const char *notice = nullptr;
+    int notice_id = -1;
 };
 
 class c_pc_settings_pane : public c_start_menu_pane_screen_widget
@@ -144,7 +145,7 @@ public:
     {
         if (id == PORT_SETTINGS_TITLE_ID + category) {
             int count;
-            ascii_string_to_wchar_string(port_settings_categories(&count)[category].title, out->m_string, 1024, 0);
+            utf8_string_to_wchar_string((const utf8 *)port_settings_categories(&count)[category].title, out->m_string, 1024, 0);
             return true;
         }
         return c_gui_screen_widget::get_string_by_string_id(id, out);
@@ -165,13 +166,13 @@ public:
         const long element = item->get_element_handle();
         port_settings_row row;
         if (!rows->read(element, row) || !row.enabled) return false;
-        rows->notice = nullptr;
+        rows->notice_id = -1;
         if (row.id == PORT_ROW_BINDING) {
             rows->capturing = element;
             port_settings_listen(get_screen_index());
         } else {
             port_settings_change(category, element, 1);
-            if (row.id == PORT_ROW_RESET) rows->notice = "Every binding is back to its preset default.";
+            if (row.id == PORT_ROW_RESET) rows->notice_id = PORT_L10N_KBM_BINDINGS_RESET_NOTICE;
         }
         return true;
     }
@@ -190,7 +191,7 @@ public:
             if (rows->read(element, row) && row.enabled) {
                 if (row.id == PORT_ROW_BINDING) rows->slot = (rows->slot + 1) % PORT_KBM_BINDS;
                 else if (row.id == PORT_ROW_SETTING) port_settings_change(category, element, event == _event_type_tab_left ? -1 : 1);
-                rows->notice = nullptr;
+                rows->notice_id = -1;
             }
             return true;
         }
@@ -204,7 +205,7 @@ public:
             if (code && rows->capturing != NONE) finish_capture(code);
             const long selected = list->get_focused_element_handle();
             if (selected != rows->selected) {
-                rows->notice = nullptr;
+                rows->notice_id = -1;
                 rows->selected = selected;
                 rows->slot = 0;
             }
@@ -302,8 +303,8 @@ private:
     {
         port_settings_row row;
         if (rows->read(rows->capturing, row)) {
-            if (code == k_port_key_escape) rows->notice = "Not changed.";
-            else if (!port_settings_bind(row.arg, rows->slot, code)) rows->notice = "That key is reserved.";
+            if (code == k_port_key_escape) rows->notice_id = PORT_L10N_KBM_NOT_CHANGED;
+            else if (!port_settings_bind(row.arg, rows->slot, code)) rows->notice_id = PORT_L10N_KBM_KEY_RESERVED;
         }
         port_settings_cancel(get_screen_index());
         rows->capturing = NONE;

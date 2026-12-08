@@ -3,7 +3,7 @@
 // or 0 to suppress).
 #pragma once
 
-#define PORT_RELEASE_VERSION "v0.10.2"
+#define PORT_RELEASE_VERSION "v0.10.3"
 #define PORT_RELEASE_MOTD_HEADER "HALO 3 UPDATED"
 #define PORT_RELEASE_MOTD_SUBTITLE "TITLE UPDATE " PORT_RELEASE_VERSION
 
@@ -13,8 +13,6 @@ typedef struct {
 } port_release_note_item;
 
 static const port_release_note_item k_port_release_notes[] = {
-    { "Faster Shader Loading",
-      "Dramatically reduced shader stutter, startup load time, and cache size in Performance mode, especially on Android and ARM laptops." },
-    { "Online Co-op Smoothness",
-      "Fixed stuttering, micro-hitches, and periodic freezes in online Campaign Co-op at high frame rates." },
+    { "Language Support",
+      "Added full support for 10 languages, switchable anytime without restarting." },
 };

@@ -68,6 +68,7 @@ enum { k_number_of_users = 4 };
 #include "cseries/maximum.h"
 #include "game/game_globals_inline.h"
 #if !defined(_XBOX) || defined(__clang__)
+#include "port_l10n.h"
 #include "../../port/sdk/input/kbm_glyph.h"
 
 static inline bool user_interface_kbm_prompts_active(long user_index)
@@ -85,7 +86,7 @@ static bool format_kbm_literal(const char *label, wchar_t *out, long cap, e_port
     }
     if (!label || !label[0]) {
         if (cap < 8) return false;
-        ustrnzcpy(out, L"Unbound", cap);
+        utf8_string_to_wchar_string((const utf8 *)port_l10n_get(PORT_L10N_KBM_UNBOUND_TITLE), out, cap, 0);
         return true;
     }
     if (cap < 4) return false;

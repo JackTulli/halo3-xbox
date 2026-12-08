@@ -40,7 +40,7 @@ enum { PORT_SETTINGS_KIND_COLUMN = 0x73000000, PORT_SETTINGS_ARG_COLUMN, PORT_SE
 enum { PORT_ROW_SETTING, PORT_ROW_BINDING, PORT_ROW_RESET };
 typedef struct {
     int id, arg, enabled;
-    char text[64], detail[96], hint[256];
+    char text[96], detail[128], hint[384];
 } port_settings_row;
 
 PORT_MS_ABI int port_settings_is_pane(int name);

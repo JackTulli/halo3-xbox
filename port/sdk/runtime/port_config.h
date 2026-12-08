@@ -50,6 +50,7 @@ enum port_setting {
     PORT_SETTING_SHADOW_RES,    // [display] shadow_resolution HALO3_SHADOW_RES  512 | 1024 | 2048
     PORT_SETTING_SPLITSCREEN_QUALITY, // [display] splitscreen_quality HALO3_SPLITSCREEN_QUALITY 0 | 1            (live)
     PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD, // [display] splitscreen_symmetric_hud HALO3_SPLITSCREEN_SYMMETRIC_HUD (live)
+    PORT_SETTING_LANGUAGE,      // [display] language       HALO3_LANGUAGE       auto | en | fr | de | es | es-mx | it | pt | ja | ko | zh-tw | zh-cn
     PORT_SETTING_AUDIO_BACKEND, // [audio]   backend        HALO3_AUDIO_BACKEND  auto | null | pulse | alsa | pipe | wasapi | winmm
     PORT_SETTING_MIC_DEVICE,    // [audio]   microphone     HALO3_MIC_DEVICE     off | default | <device id>      (live)
     PORT_SETTING_LAN,           // [network] lan            HALO3_LAN            1 | 0
@@ -139,6 +140,12 @@ PORT_MS_ABI int port_config_splitscreen_symmetric_hud(void); // 0 retail TV over
 PORT_MS_ABI int port_config_coop_4p(void);     // 1 on, 0 off
 PORT_MS_ABI int port_config_visual_deterministic(void); // HALO3_VISUAL_DETERMINISTIC=1: freeze wall-clock HUD/radar/particle RNG for visual tests
 PORT_MS_ABI int port_config_fast_sim(void);             // HALO3_FAST_SIM=1: headless 10x accelerated simulation test mode
+// [display] language as it is now ("auto", "en", "fr", ...; live). Returns its length.
+PORT_MS_ABI unsigned int port_config_language(char *out, unsigned int capacity);
+PORT_MS_ABI unsigned int port_config_language_revision(void);
+// Bitmask of e_language packs (bits 0..11) populated on the loaded disc (reported by main_game_load_map).
+PORT_MS_ABI void port_config_set_available_languages(unsigned int mask);
+PORT_MS_ABI unsigned int port_config_available_languages(void);
 // [audio] microphone: "off", "default", or a host capture device ID (live). Returns its length.
 PORT_MS_ABI unsigned int port_config_mic_device(char *out, unsigned int capacity);
 // [input]: the keyboard and mouse (port/sdk/input/port_input.h). Any thread.

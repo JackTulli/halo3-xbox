@@ -2764,6 +2764,9 @@ static __forceinline void closed_caption_update()
         }
     }
 }
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" void port_main_game_poll_live_language(void);
+#endif
 // @address 0x1a8ed8 ?main_loop_body@@YAXXZ
 void main_loop_body()
 {
@@ -2795,6 +2798,9 @@ void main_loop_body()
         if ((1 << (listener_index & 31)) & g_game_state_procs.active[listener_index >> 5])
             entry->handler->update(entry->buffer);
     main_loop_process_global_state_changes();
+#if !defined(_XBOX) || defined(__clang__)
+    port_main_game_poll_live_language();
+#endif
     tag_resource_update(g_geometry_globals.manager);
     if (!shell_application_is_paused())
     {

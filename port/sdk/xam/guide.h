@@ -98,6 +98,7 @@ enum guide_page {
     GUIDE_PAGE_INVITE,     // a game invite received
     GUIDE_PAGE_FRIEND,     // a Live friend
     GUIDE_PAGE_CATEGORY,   // Settings subpage
+    GUIDE_PAGE_LANGUAGE,   // Console / Disc Language selector
     GUIDE_PAGE_KEYBOARD,   // XShowKeyboardUI: in-game virtual keyboard
 };
 
@@ -136,6 +137,8 @@ enum guide_item_id {
     GUIDE_ITEM_KBM_RESET,  // the Keyboard & Mouse page's bindings back to the preset's
     GUIDE_ITEM_KEYBOARD_OK,     // XShowKeyboardUI: accept entered text
     GUIDE_ITEM_KEYBOARD_CANCEL, // XShowKeyboardUI: cancel
+    GUIDE_ITEM_LANGUAGE_MENU,   // open GUIDE_PAGE_LANGUAGE
+    GUIDE_ITEM_LANGUAGE_CHOICE, // arg: index into guide language choice table
 };
 
 // How a request ended (guide_request::done).

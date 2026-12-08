@@ -27,6 +27,8 @@
 #if !defined(_XBOX) || defined(__clang__)
 #include "port_release_notes.h"
 #include "port_start_menu_settings.h"
+#include "port_l10n.h"
+#include "text/unicode.h"
 #include "interface/user_interface_memory.h"
 #include "interface/user_interface_shared_globals.h"
 #include "interface/group_widget_definition.h"
@@ -384,7 +386,10 @@ void c_gui_screen_alpha_motd::post_initialize()
         }
     }
     if (c_gui_text_widget *ok = get_child_text_widget(0x10048)) {
-        const wchar_t prompt[] = { 0xE100, L' ', L'C', L'o', L'n', L't', L'i', L'n', L'u', L'e', 0 };
+        wchar_t prompt[64];
+        prompt[0] = 0xE100;
+        prompt[1] = L' ';
+        utf8_string_to_wchar_string((const utf8 *)port_l10n_get(PORT_L10N_CONTINUE), prompt + 2, 62, 0);
         ok->set_text(prompt);
     }
     if (c_gui_widget *wait = get_child_widget(_gui_text_widget, 0x105a9))

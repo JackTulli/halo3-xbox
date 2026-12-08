@@ -281,7 +281,13 @@ void c_gui_text_widget::set_text_internal(const wchar_t *text, const s_text_sour
             changed = true;
             break;
         case 1:
+#if !defined(_XBOX) || defined(__clang__)
+            changed = source_data->source_id != text_source.source_id ||
+                (text != 0 && get_text_internal()->get_string() != 0 &&
+                 wcscmp(text, get_text_internal()->get_string()) != 0);
+#else
             changed = source_data->source_id != text_source.source_id;
+#endif
             break;
         case 2:
             changed = source_data->source_id != text_source.source_id ||

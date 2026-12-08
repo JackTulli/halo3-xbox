@@ -230,6 +230,63 @@ bool c_language_pack::load_data()
     return result;
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+// Hot-loads a language pack from the currently open map into ping-ponged static BSS buffers.
+// Keeping these in image BSS guarantees valid 32-bit s_tag_pointer guest addresses via port_tag_map
+// on 64-bit Linux, Windows, macOS, and Android while avoiding stage 5 physical arena exhaustion.
+static unsigned char g_port_live_lang_refs[2][128 * 1024];
+static unsigned char g_port_live_lang_data[2][512 * 1024];
+static int g_port_live_lang_slot = 0;
+
+extern "C" bool port_language_pack_load_live(c_language_pack *pack)
+{
+    if (pack == NULL || pack->count <= 0 || pack->m_string_data_size <= 0)
+        return false;
+
+    const long ref_bytes = pack->count * (long)sizeof(s_language_pack_string_reference);
+    const long ref_read = text_group_round_up_read_size(ref_bytes);
+    const long data_read = text_group_round_up_read_size(pack->m_string_data_size);
+    if (ref_read <= 0 || data_read <= 0 ||
+        (size_t)ref_read > sizeof(g_port_live_lang_refs[0]) ||
+        (size_t)data_read > sizeof(g_port_live_lang_data[0]))
+        return false;
+
+    const int next_slot = 1 - g_port_live_lang_slot;
+    s_language_pack_string_reference *new_strings =
+        (s_language_pack_string_reference *)(void *)g_port_live_lang_refs[next_slot];
+    char *new_data = (char *)(void *)g_port_live_lang_data[next_slot];
+
+    bool read_ok = cache_file_blocking_read(3, pack->m_string_references_offset, ref_read, new_strings) &&
+                   cache_file_blocking_read(3, pack->m_string_data_offset, data_read, new_data);
+    bool digests_valid = false;
+    if (read_ok) {
+        long computed_digests[16];
+        digests_valid = text_group_verify_digest(new_strings, ref_bytes, false,
+                            &pack->m_string_references_digest, (s_network_http_request_hash *)&computed_digests[8]) &&
+                        text_group_verify_digest(new_data, pack->m_string_data_size, false,
+                            &pack->m_string_data_digest, (s_network_http_request_hash *)computed_digests);
+    }
+    if (!digests_valid)
+        return false;
+
+    for (long index = 0; index < pack->count; index++) {
+#if defined(__clang__) || defined(__GNUC__)
+        new_strings[index].string_id = (long)__builtin_bswap32((unsigned long)new_strings[index].string_id);
+        new_strings[index].offset = (long)__builtin_bswap32((unsigned long)new_strings[index].offset);
+#else
+        new_strings[index].string_id = (long)_byteswap_ulong((unsigned long)new_strings[index].string_id);
+        new_strings[index].offset = (long)_byteswap_ulong((unsigned long)new_strings[index].offset);
+#endif
+    }
+
+    g_port_live_lang_slot = next_slot;
+    pack->strings = new_strings;
+    pack->data = new_data;
+    pack->string_count = 1;
+    return true;
+}
+#endif
+
 // @address 0x1bfdb0 ?get_string_utf8@c_language_pack@@AAAPBUutf8@@JJJ@Z
 const utf8 *c_language_pack::get_string_utf8(long string_id, long offset, long length)
 {

@@ -866,6 +866,7 @@ extern "C" void start_menu_settings_update_preview_bitmap(s_gui_start_menu_setti
 
 #if !defined(_XBOX) || defined(__clang__)
 #include "port_start_menu_settings.h"
+#include "port_l10n.h"
 #include "interface/user_interface_data.h"
 #include "text/ascii_wchar_conversion.h"
 #include "interface/c_gui_text_widget.h"
@@ -997,9 +998,10 @@ bool c_start_menu_settings::get_string_by_string_id(long id, c_static_wchar_stri
         long category = id - (hint ? PORT_SETTINGS_HINT_ID : PORT_SETTINGS_TITLE_ID);
         if (category >= 0 && category <= count)
         {
-            const char *label = category == count ? (hint ? PORT_SETTINGS_RESET_HINT : PORT_SETTINGS_RESET_LABEL) :
-                (hint ? categories[category].hint : categories[category].title);
-            ascii_string_to_wchar_string(label, text->m_string, 1024, 0);
+            const char *label = category == count
+                ? port_l10n_get(hint ? PORT_L10N_RESET_PC_DEFAULTS_HINT : PORT_L10N_RESET_PC_DEFAULTS)
+                : (hint ? categories[category].hint : categories[category].title);
+            utf8_string_to_wchar_string((const utf8 *)label, text->m_string, 1024, 0);
             return true;
         }
     }
@@ -1054,7 +1056,11 @@ void c_start_menu_settings::update(unsigned long current_milliseconds)
         if (description)
         {
             if (m_pc_defaults_restored && hint == PORT_SETTINGS_HINT_ID + count)
-                description->set_text(L"PC defaults restored. Keyboard & Mouse has its own reset.");
+            {
+                wchar_t restored[256];
+                utf8_string_to_wchar_string((const utf8 *)port_l10n_get(PORT_L10N_PC_DEFAULTS_RESTORED), restored, 256, 0);
+                description->set_text(restored);
+            }
             else
                 description->set_text_from_string_id(this, hint);
         }

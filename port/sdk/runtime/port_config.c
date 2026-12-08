@@ -58,6 +58,7 @@ static const char *const k_draw_distances[] = { "1", "2", "4", 0 };
 static const char *const k_anisotropies[] = { "0", "4", "8", "16", 0 };
 static const char *const k_antialiasings[] = { "off", "fxaa", "smaa", 0 };
 static const char *const k_shadow_resolutions[] = { "512", "1024", "2048", 0 };
+static const char *const k_languages[] = { "auto", "en", "ja", "de", "fr", "es", "es-mx", "it", "ko", "zh-tw", "zh-cn", "pt", "pl", 0 };
 static const char *const k_kbm_presets[] = { "modern", "classic", 0 }; // port_kbm_preset's order
 
 typedef struct {
@@ -104,6 +105,8 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
       "split-screen graphics quality: 0 (original console reductions) or 1 (full single-player quality)" },
     { k_section_display, "splitscreen_symmetric_hud", "HALO3_SPLITSCREEN_SYMMETRIC_HUD", k_kind_flag, 1, 0, 0, 0, "1",
       "split-screen HUD margins: 0 (retail TV overscan) or 1 (symmetric margins in each player's view)" },
+    { k_section_display, "language", "HALO3_LANGUAGE", k_kind_choice, 1, 0, 0, k_languages, "auto",
+      "UI, subtitle and announcer language: auto (system locale, fallback English), en, fr, de, es, es-mx, it, pt, ja, ko, zh-tw" },
     { k_section_audio, "backend", "HALO3_AUDIO_BACKEND", k_kind_text, 0, 0, 0, 0, "auto",
       "auto (the system's sound), null (no sound), pulse, alsa or pipe (Linux), wasapi or winmm (Windows)" },
     { k_section_audio, "microphone", "HALO3_MIC_DEVICE", k_kind_text, 1, 0, 0, 0, "off",
@@ -165,7 +168,8 @@ static int exported(int setting)
            setting != PORT_SETTING_DRAW_DISTANCE && setting != PORT_SETTING_ANISOTROPY &&
            setting != PORT_SETTING_ANTIALIASING && setting != PORT_SETTING_SHADOW_RES &&
            setting != PORT_SETTING_SPLITSCREEN_QUALITY &&
-           setting != PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD && setting != PORT_SETTING_MIC_DEVICE && setting != PORT_SETTING_COOP_4P;
+           setting != PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD && setting != PORT_SETTING_LANGUAGE &&
+           setting != PORT_SETTING_MIC_DEVICE && setting != PORT_SETTING_COOP_4P;
 }
 
 static const char k_file_comment[] =
@@ -192,6 +196,7 @@ static struct {
     int portable;
     int crlf;               // write line ends as CRLF (a new file on Windows, or a file that has them)
     unsigned long revision; // port_config_revision
+    unsigned int language_revision; // port_config_language_revision
     char path[PORT_STORAGE_PATH];      // halo3.ini, "" when none is in use
     char directory[PORT_STORAGE_PATH]; // its folder: where a relative path starts
     char root[PORT_STORAGE_PATH];      // the portable game folder, "" when not portable
@@ -1449,6 +1454,8 @@ int port_config_set(int setting, const char *value)
         }
         if (k_settings[setting].live)
             __atomic_store_n(&g_config.revision, g_config.revision + 1, __ATOMIC_RELEASE);
+        if (setting == PORT_SETTING_LANGUAGE)
+            __atomic_fetch_add(&g_config.language_revision, 1u, __ATOMIC_RELEASE);
     }
     config_unlock();
     return changed;
@@ -1652,6 +1659,42 @@ PORT_MS_ABI int port_config_fast_sim(void)
         __atomic_store_n(&cached, v, __ATOMIC_RELAXED);
     }
     return v;
+}
+
+// Default mask of populated retail Halo 3 text language packs: en, ja, de, fr, es, es-mx, it, ko, zh-tw, pt (bits 0..8, 10).
+static unsigned int g_available_languages = 0x5FFu;
+
+PORT_MS_ABI void port_config_set_available_languages(unsigned int mask)
+{
+    if (mask != 0)
+        __atomic_store_n(&g_available_languages, mask & 0xFFFu, __ATOMIC_RELEASE);
+}
+
+PORT_MS_ABI unsigned int port_config_available_languages(void)
+{
+    return __atomic_load_n(&g_available_languages, __ATOMIC_ACQUIRE);
+}
+
+PORT_MS_ABI unsigned int port_config_language_revision(void)
+{
+    return __atomic_load_n(&g_config.language_revision, __ATOMIC_ACQUIRE);
+}
+
+PORT_MS_ABI unsigned int port_config_language(char *out, unsigned int capacity)
+{
+    char value[PORT_CONFIG_VALUE];
+    if (__atomic_load_n(&g_config.initialized, __ATOMIC_ACQUIRE)) {
+        config_lock();
+        current(PORT_SETTING_LANGUAGE, value);
+        config_unlock();
+    } else {
+        const char *v = variable_of(PORT_SETTING_LANGUAGE);
+        if (v == 0 || !normalize_string(PORT_SETTING_LANGUAGE, v, value))
+            copy_string(value, sizeof(value), k_settings[PORT_SETTING_LANGUAGE].fallback);
+    }
+    if (out != 0 && capacity > 0)
+        copy_string(out, capacity, value);
+    return length_of(value);
 }
 
 PORT_MS_ABI unsigned int port_config_mic_device(char *out, unsigned int capacity)

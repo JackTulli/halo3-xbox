@@ -9,6 +9,7 @@ char *getenv(const char *name);
 #include "invite.h"
 #include "lan.h"
 #include "live.h"
+#include "../runtime/port_l10n.h"
 #include "../runtime/port_runtime.h"
 #include "../xam/guide_ingame.h"
 #include "../xam/xam_profile.h"
@@ -344,19 +345,16 @@ PORT_MS_ABI void port_invite_presence_session_deleted(unsigned int handle)
     invite_unlock();
 }
 
-static const char k_no_lobby[] = "Host or join a System Link or Live lobby first.";
-static const char k_closed[] = "This lobby is closed to invites.";
-
 // Under the lock.
 static int current_lobby_locked(port_invite_lobby *lobby, const char **why)
 {
     const presence_session *presence = presence_locked();
     const int presence_open = presence != 0 && (presence->flags & INVITE_XSESSION_CREATE_INVITES_DISABLED) == 0;
-    *why = k_no_lobby;
+    *why = port_l10n_get(PORT_L10N_INVITE_NO_LOBBY);
     if (g_invite.squad_known && g_invite.squad.session_class != PORT_INVITE_CLASS_NONE) {
         if (g_invite.squad.session_class == PORT_INVITE_CLASS_LIVE && presence != 0 && !presence_open &&
             same_bytes(presence->session + SESSION_XNKID, g_invite.squad.session + SESSION_XNKID, 8)) {
-            *why = k_closed;
+            *why = port_l10n_get(PORT_L10N_INVITE_CLOSED);
             return 0;
         }
         *lobby = g_invite.squad;
@@ -365,7 +363,7 @@ static int current_lobby_locked(port_invite_lobby *lobby, const char **why)
     }
     if (presence != 0 && !g_invite.squad_known) { // no game report (a title without one): the console's rule alone
         if (!presence_open) {
-            *why = k_closed;
+            *why = port_l10n_get(PORT_L10N_INVITE_CLOSED);
             return 0;
         }
         __builtin_memcpy(lobby->session, presence->session, PORT_INVITE_SESSION_SIZE);
@@ -382,7 +380,7 @@ static int current_lobby_locked(port_invite_lobby *lobby, const char **why)
 PORT_MS_ABI int port_invite_current_lobby(port_invite_lobby *lobby, const char **why)
 {
     port_invite_lobby found;
-    const char *reason = k_no_lobby;
+    const char *reason = port_l10n_get(PORT_L10N_INVITE_NO_LOBBY);
     __builtin_memset(&found, 0, sizeof(found));
     invite_lock();
     const int there = current_lobby_locked(&found, &reason);
@@ -627,14 +625,14 @@ PORT_MS_ABI const char *port_invite_code_message(int result)
 {
     switch (result) {
     case PORT_INVITE_CODE_OK: return "";
-    case PORT_INVITE_CODE_EMPTY: return "Type or paste the lobby code a friend shared.";
-    case PORT_INVITE_CODE_PREFIX: return "A lobby code starts with H3-.";
-    case PORT_INVITE_CODE_CHARACTER: return "That is not a lobby code: it has a character no code has.";
-    case PORT_INVITE_CODE_SHORT: return "That code is too short: part of it is missing.";
-    case PORT_INVITE_CODE_LONG: return "That code is too long for a lobby code.";
-    case PORT_INVITE_CODE_CHECKSUM: return "That code is damaged: check that it was copied whole.";
-    case PORT_INVITE_CODE_VERSION: return "That code was made by a newer version of the game.";
-    default: return "That code does not name a lobby.";
+    case PORT_INVITE_CODE_EMPTY: return port_l10n_get(PORT_L10N_INVITE_CODE_EMPTY);
+    case PORT_INVITE_CODE_PREFIX: return port_l10n_get(PORT_L10N_INVITE_CODE_PREFIX);
+    case PORT_INVITE_CODE_CHARACTER: return port_l10n_get(PORT_L10N_INVITE_CODE_CHAR);
+    case PORT_INVITE_CODE_SHORT: return port_l10n_get(PORT_L10N_INVITE_CODE_SHORT);
+    case PORT_INVITE_CODE_LONG: return port_l10n_get(PORT_L10N_INVITE_CODE_LONG);
+    case PORT_INVITE_CODE_CHECKSUM: return port_l10n_get(PORT_L10N_INVITE_CODE_CHECKSUM);
+    case PORT_INVITE_CODE_VERSION: return port_l10n_get(PORT_L10N_INVITE_CODE_VERSION);
+    default: return port_l10n_get(PORT_L10N_INVITE_CODE_UNKNOWN);
     }
 }
 
@@ -688,7 +686,7 @@ PORT_MS_ABI unsigned int port_invite_lobby_code(unsigned int user_index, char *c
         invite.inviter_xuid = xuid;
     const unsigned int length = port_invite_code_encode(&invite, code, capacity);
     if (why != 0)
-        *why = length != 0 ? "" : "The lobby code could not be made.";
+        *why = length != 0 ? "" : port_l10n_get(PORT_L10N_INVITE_CODE_FAIL);
     if (length != 0 && port_invite_trace()) {
         trace_line line = { { 0 }, 0 };
         line_add(&line, "invite: lobby code (");
@@ -792,10 +790,10 @@ PORT_MS_ABI int port_invite_received(const port_invite *invite)
     if (evicted[0] != 0 && port_live_signed_in())
         port_live_invite_ack(evicted, 0);
     char text[GUIDE_LABEL * 2];
-    text_copy(text, sizeof(text), kept.inviter[0] != 0 ? kept.inviter : "A friend");
-    unsigned long n = bounded_length(text, sizeof(text));
-    text_copy(text + n, sizeof(text) - n, " invited you to play");
-    guide_toast_post(GUIDE_TOAST_INVITE, "Game Invite", text, "", "Open invite");
+    port_l10n_fmt(text, sizeof(text), PORT_L10N_INVITE_TOAST_TEXT_FMT,
+                  kept.inviter[0] != 0 ? kept.inviter : port_l10n_get(PORT_L10N_GUIDE_A_FRIEND), 0);
+    guide_toast_post(GUIDE_TOAST_INVITE, port_l10n_get(PORT_L10N_GUIDE_GAME_INVITE), text, "",
+                     port_l10n_get(PORT_L10N_INVITE_TOAST_HINT));
     if (port_invite_trace()) {
         trace_line line = { { 0 }, 0 };
         line_add(&line, "invite: received ");
@@ -871,11 +869,11 @@ PORT_MS_ABI const char *port_invite_error_message(int error)
 {
     switch (error) {
     case PORT_INVITE_OK: return "";
-    case PORT_INVITE_E_NOT_SIGNED_IN: return "Sign in to a profile first.";
-    case PORT_INVITE_E_SYSTEM_LINK: return "That is a System Link lobby, and System Link is off on this PC.";
-    case PORT_INVITE_E_LIVE: return "That is a Live lobby: sign in to Live to join it.";
-    case PORT_INVITE_E_OWN: return "That is your own lobby.";
-    default: return "That is not a lobby this game can join.";
+    case PORT_INVITE_E_NOT_SIGNED_IN: return port_l10n_get(PORT_L10N_GUIDE_WHY_SIGN_IN_FIRST);
+    case PORT_INVITE_E_SYSTEM_LINK: return port_l10n_get(PORT_L10N_INVITE_E_SYSTEM_LINK);
+    case PORT_INVITE_E_LIVE: return port_l10n_get(PORT_L10N_INVITE_E_LIVE);
+    case PORT_INVITE_E_OWN: return port_l10n_get(PORT_L10N_INVITE_E_OWN);
+    default: return port_l10n_get(PORT_L10N_INVITE_E_GENERIC);
     }
 }
 
