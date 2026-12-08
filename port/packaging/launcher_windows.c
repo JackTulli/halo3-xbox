@@ -84,6 +84,8 @@ typedef struct {
     int     profile_count;
     int     profile_from_cli;
     int     skip_launcher;
+    int     original_shaders;
+    int     original_shaders_from_cli;
     int     custom_shader_pack;
     int     portable_mode;
     int     reextract;
@@ -139,6 +141,7 @@ typedef struct {
     int      busy;
     int      publishing;
     int      odst_only_job;
+    int      original_compile_job;
     int      ready_to_play;
     int      dlc_loaded;
     int      prewarming;
@@ -148,6 +151,7 @@ typedef struct {
     int      has_error;
     int      progress_pct;
     int      chk_hover;
+    int      orig_chk_hover;
     wchar_t  stage_text[256];
     wchar_t  detail_text[512];
     wchar_t  profile_err[128];
@@ -578,6 +582,9 @@ static void load_launcher_prefs(void) {
                 trim_ascii(saved_profile);
             } else if (strncmp(line, "skip_launcher=", 14) == 0) {
                 g_cfg.skip_launcher = (atoi(line + 14) != 0);
+            } else if (strncmp(line, "original_shaders=", 17) == 0) {
+                if (!g_cfg.original_shaders_from_cli)
+                    g_cfg.original_shaders = (atoi(line + 17) != 0);
             } else if (strncmp(line, "disc_path=", 10) == 0) {
                 wchar_t path[PATH_CAP];
                 if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, line + 10, -1, path, PATH_CAP))
@@ -665,9 +672,10 @@ static void load_launcher_prefs(void) {
 static int write_launcher_prefs(const wchar_t *path, const wchar_t *disc) {
     FILE *f = _wfopen(path, L"wb");
     if (!f) return 0;
-    int ok = fprintf(f, "profile=%s\nskip_launcher=%d\n",
+    int ok = fprintf(f, "profile=%s\nskip_launcher=%d\noriginal_shaders=%d\n",
             g_cfg.profile_name[0] ? g_cfg.profile_name : "Player 1",
-            g_cfg.skip_launcher ? 1 : 0) >= 0;
+            g_cfg.skip_launcher ? 1 : 0,
+            g_cfg.original_shaders ? 1 : 0) >= 0;
     if (disc[0]) {
         char utf8[PATH_CAP * 4];
         ok = ok && WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, disc, -1,
@@ -852,7 +860,8 @@ static void print_help(void) {
         "  --shader-pack PATH      Override Pack v3 shader pack path\r\n"
 #endif
         "  --reextract             Re-extract ISO even if cached disc exists\r\n"
-        "  --rebuild-shaders       Re-translate Pack v3 shaders\r\n"
+        "  --original-shaders      Compile and use optional Xbox 360 Shaders\r\n"
+        "  --rebuild-shaders       Recompile Xbox 360 Shaders even if cached\r\n"
         "  -j, --jobs N            Shader translation threads\r\n"
         "\r\n"
         "Graphics, Input & Multiplayer:\r\n"
@@ -1008,6 +1017,17 @@ static const wchar_t *external_disc_path(const wchar_t *disc) {
     return _wcsicmp(disc, cached) == 0 ? L"" : disc;
 }
 
+static int bundled_performance_pack(wchar_t *out, size_t cap) {
+    wchar_t p[PATH_CAP];
+    if (!join_path(p, PATH_CAP, g_cfg.bin_dir, L"halo3_shaders_performance.pack")) return 0;
+    if (shader_pack_abi(p) != SHADER_PACK_VERSION) return 0;
+    if (out && cap) {
+        if (wcslen(p) >= cap) return 0;
+        wcscpy(out, p);
+    }
+    return 1;
+}
+
 static int managed_pack_current(void) {
     if (shader_pack_abi(g_cfg.shader_pack) != XE_ABI_VERSION) return 0;
     wchar_t pack_dir[PATH_CAP], sidecar[PATH_CAP], text[64];
@@ -1053,9 +1073,16 @@ static int check_setup_ready(wchar_t *reason_out, size_t reason_cap) {
         if (reason_out) format_wide(reason_out, reason_cap, L"Updating retail executable data...");
         return 0;
     }
-    if (!g_cfg.custom_shader_pack && (g_cfg.rebuild_shaders || !managed_pack_current())) {
-        if (reason_out) format_wide(reason_out, reason_cap, L"The managed Vulkan shader pack needs rebuilding.");
-        return 0;
+    if (!g_cfg.custom_shader_pack) {
+        if (g_cfg.original_shaders) {
+            if (g_cfg.rebuild_shaders || !managed_pack_current()) {
+                if (reason_out) format_wide(reason_out, reason_cap, L"Xbox 360 Shaders need to be compiled from your Halo 3 disc.");
+                return 0;
+            }
+        } else if (!bundled_performance_pack(NULL, 0) && !managed_pack_current()) {
+            if (reason_out) format_wide(reason_out, reason_cap, L"Bundled shaders are missing. Select 'Xbox 360 Shaders' or reinstall.");
+            return 0;
+        }
     }
     return 1;
 }
@@ -1434,8 +1461,10 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
         wchar_t marker[PATH_CAP];
         if (!join_path(marker, PATH_CAP, g_cfg.data_dir, L"setup.ready") || !remove_setup_file(marker))
             goto staging_failed;
-        g_cfg.rebuild_shaders = 1;
+        if (g_cfg.original_shaders) g_cfg.rebuild_shaders = 1;
     }
+
+    int want_original = !g_cfg.custom_shader_pack && g_cfg.original_shaders;
 
     if (g_cfg.odst_dlc_src[0]) {
         wchar_t dlc_out[PATH_CAP], odst_tool[PATH_CAP];
@@ -1443,7 +1472,7 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
             !join_path(odst_tool, PATH_CAP, g_cfg.bin_dir, L"extract-odst-dlc.exe"))
             goto staging_failed;
         ensure_dir_recursive(dlc_out);
-        int odst_hi = (has_base || need_extract) ? 38 : 99;
+        int odst_hi = (need_extract || (has_base && want_original)) ? 38 : 99;
         const wchar_t *label = L"Extracting Halo 3: ODST Disc 2 DLC";
         ui_set_status(2, 0, label, L"Reading Mythic disc maps and achievements...");
         const wchar_t *argv[] = { odst_tool, g_cfg.odst_dlc_src, dlc_out, NULL };
@@ -1478,11 +1507,12 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
         if (!CreateDirectoryW(disc_tmp, NULL)) goto staging_failed;
         wcscpy(staged_dir, disc_tmp);
         disc = staged_dir;
-        const wchar_t *label = L"Step 1 of 2 - Extracting Halo 3 ISO";
+        const wchar_t *label = want_original ? L"Step 1 of 2 - Extracting Halo 3 ISO" : L"Extracting Halo 3 ISO";
+        int extract_hi = want_original ? 55 : 92;
         ui_set_status(did_odst ? 38 : 1, 0, label, L"Scanning Xbox 360 disc image...");
         const wchar_t *argv[] = { xiso, L"extract", L"--progress", g_cfg.iso_path, disc, NULL };
         last_err[0] = 0;
-        rc = run_tool_with_progress(argv, log_file, did_odst ? 38 : 0, 55, label, last_err, 512);
+        rc = run_tool_with_progress(argv, log_file, did_odst ? 38 : 0, extract_hi, label, last_err, 512);
         if (setup_cancelled()) goto cancelled;
         if (rc != 0 || !is_valid_disc_dir(disc)) {
             ui_set_status(0, 1, L"ISO Extraction Failed",
@@ -1511,11 +1541,12 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
             goto staging_failed;
         pe = output->tmp;
         const wchar_t *label = L"Unpacking default.xex";
-        int unpack_start = need_extract ? 56 : (did_odst ? 38 : 2);
+        int unpack_start = need_extract ? (want_original ? 56 : 93) : (did_odst ? 38 : 2);
+        int unpack_end = want_original ? (unpack_start + 2) : 99;
         ui_set_status(unpack_start, 0, label, L"Preparing the retail executable...");
         const wchar_t *argv[] = { xex2pe, xex, pe, NULL };
         last_err[0] = 0;
-        rc = run_tool_with_progress(argv, log_file, unpack_start, unpack_start + 2, label, last_err, 512);
+        rc = run_tool_with_progress(argv, log_file, unpack_start, unpack_end, label, last_err, 512);
         if (setup_cancelled()) goto cancelled;
         if (rc != 0 || !valid_pe(pe)) {
             ui_set_status(0, 1, L"XEX Unpack Failed",
@@ -1524,7 +1555,8 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
         }
     }
 
-    if (!g_cfg.custom_shader_pack && (need_pe || did_odst || g_cfg.rebuild_shaders || !managed_pack_current())) {
+    int compiled_original = 0;
+    if (want_original && (need_pe || did_odst || g_cfg.rebuild_shaders || !managed_pack_current())) {
         wchar_t pack_dir[PATH_CAP], maps[PATH_CAP], shaderpack[PATH_CAP], jobs[32], abi[8];
         parent_dir(g_cfg.shader_pack, pack_dir, PATH_CAP);
         ensure_dir_recursive(pack_dir);
@@ -1546,7 +1578,7 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
             argv[14] = L"--dlc-dir";
             argv[15] = dlc_root;
         }
-        const wchar_t *label = L"Compiling Vulkan Shaders";
+        const wchar_t *label = L"Compiling Xbox 360 Shaders";
         int shader_start = need_extract ? 58 : (did_odst ? 40 : 5);
         ui_set_status(shader_start, 0, label, L"Reading Halo 3 and DLC map files...");
         last_err[0] = 0;
@@ -1555,7 +1587,7 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
         if (rc != 0 || shader_pack_abi(output->tmp) != XE_ABI_VERSION) {
             ui_set_status(0, 1, L"Shader Compilation Failed",
                           !g_ui.hwnd && rc != 0 && last_err[0] ? last_err :
-                          L"Could not build the Original shader pack. See setup.log for details.");
+                          L"Could not compile Xbox 360 Shaders. See setup.log for details.");
             goto finish;
         }
         if (g_cfg.shader_abi[0]) {
@@ -1568,6 +1600,7 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
         if (!prepare_setup_file(dlc, pack_dir, L"dlc.txt") ||
             !write_small_text_file(dlc->tmp, check_odst_dlc_installed() ? L"1" : L"0"))
             goto staging_failed;
+        compiled_original = 1;
     }
 
     if (disc_changed) {
@@ -1605,7 +1638,10 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
 #endif
     }
     ui_set_status(prepare_only ? 100 : 0, 0, prepare_only ? L"Ready to Play" : L"Ready to play",
-                  did_odst ? L"ODST Disc 2 DLC and Vulkan shaders ready." : L"Retail disc and Vulkan shaders ready.");
+                  did_odst ? (compiled_original ? L"ODST Disc 2 DLC and Xbox 360 Shaders ready." : L"ODST Disc 2 DLC ready.") :
+                  compiled_original ? L"Retail disc and Xbox 360 Shaders ready." :
+                  g_cfg.original_shaders ? L"Retail disc and Xbox 360 Shaders ready." :
+                  L"Retail disc ready.");
     ok = 1;
     goto finish;
 
@@ -1616,7 +1652,11 @@ staging_failed:
         goto finish;
     }
 cancelled:
-    ui_set_status(0, 0, L"Setup cancelled.", L"Select your Halo 3 ISO or disc folder to try again.");
+    if (g_ui.original_compile_job) {
+        ui_set_status(0, 0, L"Ready to play", L"Xbox 360 Shaders compile cancelled.");
+    } else {
+        ui_set_status(0, 0, L"Setup cancelled.", L"Select your Halo 3 ISO or disc folder to try again.");
+    }
 
 finish:
     g_ui.odst_only_job = 0;
@@ -1676,7 +1716,8 @@ static int measure_small_logical_w(const wchar_t *text) {
 // Called on layout/worker transitions only. Progress messages never touch child windows.
 static void update_button_states(void) {
     BOOL idle = !g_ui.busy, ready = idle && g_ui.ready_to_play;
-    BOOL rebuild = idle && !g_cfg.custom_shader_pack && !g_cfg.iso_path[0] && is_valid_disc_dir(g_cfg.disc_path);
+    BOOL rebuild = idle && g_cfg.original_shaders && !g_cfg.custom_shader_pack &&
+                   !g_cfg.iso_path[0] && is_valid_disc_dir(g_cfg.disc_path);
     place_control(g_ui.btn_play, ui_primary, NULL, ready, TRUE);
     place_control(g_ui.btn_iso, ready ? ui_change_iso : ui_primary,
                   ready ? L"Change disc ISO" : L"Select Halo 3 ISO", idle, TRUE);
@@ -1711,7 +1752,17 @@ static void update_button_states(void) {
 static void set_graphics_environment(void) {
     SetEnvironmentVariableW(L"HALO3_DATA", g_cfg.data_dir);
     SetEnvironmentVariableW(L"HALO3_DISC", g_cfg.disc_path);
-    SetEnvironmentVariableW(L"HALO3_SHADER_PACK", g_cfg.custom_shader_pack ? g_cfg.shader_pack : NULL);
+    if (g_cfg.custom_shader_pack) {
+        SetEnvironmentVariableW(L"HALO3_SHADER_PACK", g_cfg.shader_pack);
+    } else if (!g_cfg.original_shaders) {
+        wchar_t perf[PATH_CAP];
+        if (bundled_performance_pack(perf, PATH_CAP))
+            SetEnvironmentVariableW(L"HALO3_SHADER_PACK", perf);
+        else
+            SetEnvironmentVariableW(L"HALO3_SHADER_PACK", NULL);
+    } else {
+        SetEnvironmentVariableW(L"HALO3_SHADER_PACK", NULL);
+    }
     wchar_t tmp[64];
     if (!GetEnvironmentVariableW(L"HALO3_VULKAN", tmp, 64))
         SetEnvironmentVariableW(L"HALO3_VULKAN", L"1");
@@ -1872,12 +1923,12 @@ static void paint_static_labels(HDC dc) {
         label(dc, (UiRect){284, 20, 492, 52}, g_ui.font_small, COL_TEXT_DIM, g_ui.version_tag, LINE_TEXT | DT_RIGHT);
     }
     label(dc, (UiRect){480, 101, 276, 36}, g_ui.font_section, COL_TEXT, L"Player profile", LINE_TEXT);
-    label(dc, (UiRect){480, 139, 120, 27}, g_ui.font_body, COL_TEXT_DIM, L"Gamertag", LINE_TEXT);
-    label(dc, (UiRect){600, 139, 156, 27}, g_ui.font_small, COL_TEXT_DIM, L"1–15 characters", LINE_TEXT | DT_RIGHT);
-    label(dc, (UiRect){508, 255, 248, 28}, g_ui.font_small, COL_TEXT_DIM, L"Hold Shift on launch to reopen.", LINE_TEXT);
-    label(dc, (UiRect){44, 326, 382, 36}, g_ui.font_section, COL_TEXT, L"DLC Map Packs", LINE_TEXT);
-    label(dc, (UiRect){480, 326, 276, 36}, g_ui.font_section, COL_TEXT, L"Data folder", LINE_TEXT);
-    label(dc, (UiRect){480, 354, 276, 23}, g_ui.font_small, COL_TEXT_DIM, g_cfg.data_dir,
+    label(dc, (UiRect){480, 137, 120, 27}, g_ui.font_body, COL_TEXT_DIM, L"Gamertag", LINE_TEXT);
+    label(dc, (UiRect){600, 137, 156, 27}, g_ui.font_small, COL_TEXT_DIM, L"1–15 characters", LINE_TEXT | DT_RIGHT);
+    label(dc, (UiRect){508, UI_CHK_Y + 20, 248, 26}, g_ui.font_small, COL_TEXT_DIM, L"Hold Shift on launch to reopen.", LINE_TEXT);
+    label(dc, (UiRect){44, 380, 382, 36}, g_ui.font_section, COL_TEXT, L"DLC Map Packs", LINE_TEXT);
+    label(dc, (UiRect){480, 380, 276, 36}, g_ui.font_section, COL_TEXT, L"Data folder", LINE_TEXT);
+    label(dc, (UiRect){480, 408, 276, 23}, g_ui.font_small, COL_TEXT_DIM, g_cfg.data_dir,
           DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
 }
 
@@ -1998,7 +2049,7 @@ static void paint_status(HDC dc) {
     label(dc, (UiRect){44, 143, 382, g_ui.busy ? 85 : 50}, err ? g_ui.font_small : g_ui.font_body, COL_TEXT_DIM, detail,
           DT_WORDBREAK | DT_END_ELLIPSIS);
     if (g_ui.busy) {
-        UiRect bar = {44,242,382,8};
+        UiRect bar = {44,256,382,8};
         draw_round_rect(dc, scaled_rect(bar), 4, COL_BAR_BG, COL_LINE);
         if (pct > 0) {
             bar.w = bar.w * pct / 100;
@@ -2006,7 +2057,7 @@ static void paint_status(HDC dc) {
         }
         wchar_t percent[16];
         format_wide(percent, 16, L"%d%%", pct);
-        label(dc, (UiRect){44, 254, 382, 28}, g_ui.font_body, COL_ACCENT, percent, LINE_TEXT | DT_RIGHT);
+        label(dc, (UiRect){44, 268, 382, 28}, g_ui.font_body, COL_ACCENT, percent, LINE_TEXT | DT_RIGHT);
     }
 }
 
@@ -2019,7 +2070,7 @@ static void paint_profile(HDC dc) {
         label(dc, (UiRect){UI_INP_X+10, UI_INP_Y, UI_INP_W-20, UI_INP_H}, g_ui.font_body,
               COL_TEXT_DIS, name, LINE_TEXT);
     }
-    label(dc, (UiRect){480, 207, 276, 27}, g_ui.font_small, COL_ERR, g_ui.profile_err, LINE_TEXT);
+    label(dc, (UiRect){480, 203, 276, 25}, g_ui.font_small, COL_ERR, g_ui.profile_err, LINE_TEXT);
     RECT cb = scaled_rect((UiRect){UI_CHK_X, UI_CHK_Y+1, 18, 18});
     draw_round_rect(dc, cb, 4, g_cfg.skip_launcher ? COL_ACCENT : COL_BAR_BG,
                     g_ui.chk_hover && !g_ui.busy ? COL_ACCENT : COL_LINE);
@@ -2032,8 +2083,31 @@ static void paint_profile(HDC dc) {
         SelectObject(dc, old);
         DeleteObject(pen);
     }
-    label(dc, (UiRect){508, 230, 248, 29}, g_ui.font_body, g_ui.busy ? COL_TEXT_DIS : COL_TEXT,
+    label(dc, (UiRect){508, UI_CHK_Y - 5, 248, 29}, g_ui.font_body, g_ui.busy ? COL_TEXT_DIS : COL_TEXT,
           L"Skip launcher on startup", LINE_TEXT);
+
+    BOOL orig_en = !g_ui.busy && !g_cfg.custom_shader_pack;
+    BOOL orig_on = g_cfg.original_shaders && !g_cfg.custom_shader_pack;
+    RECT ocb = scaled_rect((UiRect){UI_ORIG_CHK_X, UI_ORIG_CHK_Y+1, 18, 18});
+    draw_round_rect(dc, ocb, 4, orig_on ? COL_ACCENT : COL_BAR_BG,
+                    g_ui.orig_chk_hover && orig_en ? COL_ACCENT : COL_LINE);
+    if (orig_on) {
+        HPEN pen = CreatePen(PS_SOLID, s_px(2), gdi_color(COL_INK));
+        HGDIOBJ old = SelectObject(dc, pen);
+        MoveToEx(dc, ocb.left + s_px(4), ocb.top + s_px(9), NULL);
+        LineTo(dc, ocb.left + s_px(7), ocb.top + s_px(12));
+        LineTo(dc, ocb.left + s_px(14), ocb.top + s_px(5));
+        SelectObject(dc, old);
+        DeleteObject(pen);
+    }
+    const wchar_t *orig_sub = g_cfg.custom_shader_pack ? L"Using custom shader pack." :
+                              !g_cfg.original_shaders ? L"Only select this if you're having shader problems." :
+                              managed_pack_current() ? L"Installed. Toggle with F10 in-game." :
+                              L"Will compile from your Halo 3 disc.";
+    label(dc, (UiRect){508, UI_ORIG_CHK_Y - 5, 248, 29}, g_ui.font_body, orig_en ? COL_TEXT : COL_TEXT_DIS,
+          L"Xbox 360 Shaders", LINE_TEXT);
+    label(dc, (UiRect){508, UI_ORIG_CHK_Y + 24, 248, 36}, g_ui.font_small, COL_TEXT_DIM, orig_sub,
+          DT_WORDBREAK | DT_END_ELLIPSIS);
 }
 
 static void paint_window(HWND hwnd) {
@@ -2050,11 +2124,11 @@ static void paint_window(HWND hwnd) {
     copy_rect(dc, g_ui.art_dc, dirty);
     RECT status = scaled_rect(ui_status);
     if (RectVisible(dc, &status)) paint_status(dc);
-    RECT profile = scaled_rect((UiRect){UI_INP_X, UI_INP_Y, 276, 96});
+    RECT profile = scaled_rect((UiRect){UI_INP_X, UI_INP_Y, 276, 180});
     if (RectVisible(dc, &profile)) paint_profile(dc);
-    RECT library = scaled_rect((UiRect){44, 354, 382, 23});
+    RECT library = scaled_rect((UiRect){44, 408, 382, 23});
     if (RectVisible(dc, &library))
-        label(dc, (UiRect){44, 354, 382, 23}, g_ui.font_small, COL_TEXT_DIM,
+        label(dc, (UiRect){44, 408, 382, 23}, g_ui.font_small, COL_TEXT_DIM,
               g_ui.dlc_loaded ? L"ODST Disc 2 (13 maps) installed" : L"13 extra maps from Halo 3: ODST Disc 2", LINE_TEXT);
     RestoreDC(dc, saved);
     copy_rect(screen, dc, dirty);
@@ -2063,6 +2137,10 @@ static void paint_window(HWND hwnd) {
 
 static RECT skip_checkbox_rect(void) {
     return scaled_rect((UiRect){UI_CHK_X, UI_CHK_Y, UI_CHK_W, UI_CHK_H});
+}
+
+static RECT orig_checkbox_rect(void) {
+    return scaled_rect((UiRect){UI_ORIG_CHK_X, UI_ORIG_CHK_Y, UI_ORIG_CHK_W, UI_ORIG_CHK_H});
 }
 
 static void set_profile_error(HWND hwnd, const wchar_t *error) {
@@ -2465,6 +2543,12 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             g_ui.chk_hover = ch;
             InvalidateRect(hwnd, &cbr, FALSE);
         }
+        RECT ocbr = orig_checkbox_rect();
+        int och = (!g_ui.busy && !g_cfg.custom_shader_pack && PtInRect(&ocbr, pt)) ? 1 : 0;
+        if (och != g_ui.orig_chk_hover) {
+            g_ui.orig_chk_hover = och;
+            InvalidateRect(hwnd, &ocbr, FALSE);
+        }
         HWND child = ChildWindowFromPoint(hwnd, pt);
         if (child == hwnd) child = NULL;
         if (child != g_ui.hover_btn) {
@@ -2484,6 +2568,25 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 g_cfg.skip_launcher = !g_cfg.skip_launcher;
                 save_launcher_prefs();
                 InvalidateRect(hwnd, &cbr, FALSE);
+                return 0;
+            }
+            RECT ocbr = orig_checkbox_rect();
+            if (!g_cfg.custom_shader_pack && PtInRect(&ocbr, pt)) {
+                g_cfg.original_shaders = !g_cfg.original_shaders;
+                save_launcher_prefs();
+                if (g_cfg.original_shaders && select_setup_disc() && !managed_pack_current()) {
+                    g_ui.odst_only_job = 0;
+                    g_ui.original_compile_job = 1;
+                    start_setup_worker();
+                } else {
+                    g_ui.ready_to_play = check_setup_ready(NULL, 0);
+                    if (g_ui.ready_to_play) {
+                        ui_set_status(0, 0, L"Ready to play",
+                                      g_cfg.original_shaders ? L"Retail disc and Xbox 360 Shaders ready." :
+                                      L"Retail disc ready.");
+                    }
+                    update_button_states();
+                }
                 return 0;
             }
         }
@@ -2657,8 +2760,13 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             DestroyWindow(hwnd);
             return 0;
         }
+        if (wp == 0 && g_ui.original_compile_job && !managed_pack_current()) {
+            g_cfg.original_shaders = 0;
+            save_launcher_prefs();
+        }
+        g_ui.original_compile_job = 0;
         g_ui.dlc_loaded = check_odst_dlc_installed();
-        g_ui.ready_to_play = wp != 0 && check_setup_ready(NULL, 0);
+        g_ui.ready_to_play = check_setup_ready(NULL, 0);
         refresh_disc_languages_win();
         update_button_states();
         return 0;
@@ -2807,7 +2915,10 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
         g_ui.ready_to_play = check_setup_ready(reason, 256);
         g_ui.dlc_loaded = check_odst_dlc_installed();
         if (g_ui.ready_to_play && !auto_start) {
-            ui_set_status(0, 0, L"Ready to play", L"Retail disc and Vulkan shaders cached.");
+            ui_set_status(0, 0, L"Ready to play",
+                          g_cfg.custom_shader_pack ? L"Retail disc and custom shader pack ready." :
+                          g_cfg.original_shaders ? L"Retail disc and Xbox 360 Shaders ready." :
+                          L"Retail disc ready.");
         } else {
             ui_set_status(0, 0, L"Set up Halo 3", reason[0] ? reason : L"Preparing Halo 3 data...");
         }
@@ -3228,7 +3339,8 @@ static int parse_args(int argc, wchar_t **argv) {
         } else if (_wcsicmp(a, L"--frame-stats") == 0 && v) { SetEnvironmentVariableW(L"HALO3_FRAME_STATS", v); i++;
 #endif
         } else if (_wcsicmp(a, L"--reextract") == 0) { g_cfg.reextract = 1;
-        } else if (_wcsicmp(a, L"--rebuild-shaders") == 0) { g_cfg.rebuild_shaders = 1;
+        } else if (_wcsicmp(a, L"--original-shaders") == 0) { g_cfg.original_shaders = 1; g_cfg.original_shaders_from_cli = 1;
+        } else if (_wcsicmp(a, L"--rebuild-shaders") == 0) { g_cfg.original_shaders = 1; g_cfg.original_shaders_from_cli = 1; g_cfg.rebuild_shaders = 1;
         } else if (_wcsicmp(a, L"--update") == 0) { g_cfg.do_update = 1;
         } else if (_wcsicmp(a, L"--no-update") == 0) { g_cfg.do_update = -1;
         } else if ((_wcsicmp(a, L"-j") == 0 || _wcsicmp(a, L"--jobs") == 0) && v) {

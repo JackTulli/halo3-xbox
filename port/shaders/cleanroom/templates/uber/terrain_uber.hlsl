@@ -184,6 +184,13 @@ float4 layer_weights_uber(float2 uv, uint w0)
     if (m1 != 2) total += channels.y;
     if (m2 != 2) total += channels.z;
     if (m3 != 2) total += channels.w;
+    if (total <= 0)
+    {
+        if (count == 4) return 0.25;
+        if (count == 3) return 1.0 / 3.0;
+        if (count == 2) return 0.5;
+        return 1.0;
+    }
     return channels / total;
 }
 
@@ -220,6 +227,13 @@ ColorPair albedo_ps(AlbedoFragment f)
     float3 bump = 0;
     float2 uv = f.uv.xy;
     bool has_detail_bump = (count < 4);
+    // Compute quad derivatives outside per-pixel non-uniform weight branches so SampleGrad
+    // stays well-defined at blend boundaries on mobile/tiled GPUs (Adreno/Mali/PowerVR).
+    float mipScale = exp2(ps_global_mip_bias);
+    float2 duv_dx = ddx(uv) * mipScale;
+    float2 duv_dy = ddy(uv) * mipScale;
+#define WT_UBER_SAMPLE(tex, samp, xform) \
+    tex.SampleGrad(samp, material_uv(uv, xform), duv_dx * (xform).xy, duv_dy * (xform).xy)
 
     // Active slot 0 (always count >= 1)
     if (count >= 1)
@@ -227,12 +241,12 @@ ColorPair albedo_ps(AlbedoFragment f)
         float wt = pick_weight(w, L0);
         if (wt > 0)
         {
-            float4 grain = MT_u2d_detail_0.SampleBias(MS_u2d_detail_0, material_uv(uv, MP_detail_xform_0), ps_global_mip_bias);
-            float4 paint = MT_u2d_base_0.SampleBias(MS_u2d_base_0, material_uv(uv, MP_base_xform_0), ps_global_mip_bias);
+            float4 grain = WT_UBER_SAMPLE(MT_u2d_detail_0, MS_u2d_detail_0, MP_detail_xform_0);
+            float4 paint = WT_UBER_SAMPLE(MT_u2d_base_0, MS_u2d_base_0, MP_base_xform_0);
             albedo += paint * grain * wt;
-            float2 slope = MT_u2d_bump_0.SampleBias(MS_u2d_bump_0, material_uv(uv, MP_bump_xform_0), ps_global_mip_bias).xy;
+            float2 slope = WT_UBER_SAMPLE(MT_u2d_bump_0, MS_u2d_bump_0, MP_bump_xform_0).xy;
             if (has_detail_bump)
-                slope += MT_u2d_extra_0.SampleBias(MS_u2d_extra_0, material_uv(uv, MP_extra_xform_0), ps_global_mip_bias).xy;
+                slope += WT_UBER_SAMPLE(MT_u2d_extra_0, MS_u2d_extra_0, MP_extra_xform_0).xy;
             bump += float3(slope, sqrt(1 - saturate(slope.x * slope.x + slope.y * slope.y))) * wt;
         }
     }
@@ -242,12 +256,12 @@ ColorPair albedo_ps(AlbedoFragment f)
         float wt = pick_weight(w, L1);
         if (wt > 0)
         {
-            float4 grain = MT_u2d_detail_1.SampleBias(MS_u2d_detail_1, material_uv(uv, MP_detail_xform_1), ps_global_mip_bias);
-            float4 paint = MT_u2d_base_1.SampleBias(MS_u2d_base_1, material_uv(uv, MP_base_xform_1), ps_global_mip_bias);
+            float4 grain = WT_UBER_SAMPLE(MT_u2d_detail_1, MS_u2d_detail_1, MP_detail_xform_1);
+            float4 paint = WT_UBER_SAMPLE(MT_u2d_base_1, MS_u2d_base_1, MP_base_xform_1);
             albedo += paint * grain * wt;
-            float2 slope = MT_u2d_bump_1.SampleBias(MS_u2d_bump_1, material_uv(uv, MP_bump_xform_1), ps_global_mip_bias).xy;
+            float2 slope = WT_UBER_SAMPLE(MT_u2d_bump_1, MS_u2d_bump_1, MP_bump_xform_1).xy;
             if (has_detail_bump)
-                slope += MT_u2d_extra_1.SampleBias(MS_u2d_extra_1, material_uv(uv, MP_extra_xform_1), ps_global_mip_bias).xy;
+                slope += WT_UBER_SAMPLE(MT_u2d_extra_1, MS_u2d_extra_1, MP_extra_xform_1).xy;
             bump += float3(slope, sqrt(1 - saturate(slope.x * slope.x + slope.y * slope.y))) * wt;
         }
     }
@@ -257,12 +271,12 @@ ColorPair albedo_ps(AlbedoFragment f)
         float wt = pick_weight(w, L2);
         if (wt > 0)
         {
-            float4 grain = MT_u2d_detail_2.SampleBias(MS_u2d_detail_2, material_uv(uv, MP_detail_xform_2), ps_global_mip_bias);
-            float4 paint = MT_u2d_base_2.SampleBias(MS_u2d_base_2, material_uv(uv, MP_base_xform_2), ps_global_mip_bias);
+            float4 grain = WT_UBER_SAMPLE(MT_u2d_detail_2, MS_u2d_detail_2, MP_detail_xform_2);
+            float4 paint = WT_UBER_SAMPLE(MT_u2d_base_2, MS_u2d_base_2, MP_base_xform_2);
             albedo += paint * grain * wt;
-            float2 slope = MT_u2d_bump_2.SampleBias(MS_u2d_bump_2, material_uv(uv, MP_bump_xform_2), ps_global_mip_bias).xy;
+            float2 slope = WT_UBER_SAMPLE(MT_u2d_bump_2, MS_u2d_bump_2, MP_bump_xform_2).xy;
             if (has_detail_bump)
-                slope += MT_u2d_bump_3.SampleBias(MS_u2d_bump_3, material_uv(uv, MP_bump_xform_3), ps_global_mip_bias).xy;
+                slope += WT_UBER_SAMPLE(MT_u2d_bump_3, MS_u2d_bump_3, MP_bump_xform_3).xy;
             bump += float3(slope, sqrt(1 - saturate(slope.x * slope.x + slope.y * slope.y))) * wt;
         }
     }
@@ -272,17 +286,19 @@ ColorPair albedo_ps(AlbedoFragment f)
         float wt = w.w;
         if (wt > 0)
         {
-            float4 grain = MT_u2d_extra_1.SampleBias(MS_u2d_extra_1, material_uv(uv, MP_extra_xform_1), ps_global_mip_bias);
-            float4 paint = MT_u2d_extra_0.SampleBias(MS_u2d_extra_0, material_uv(uv, MP_extra_xform_0), ps_global_mip_bias);
+            float4 grain = WT_UBER_SAMPLE(MT_u2d_extra_1, MS_u2d_extra_1, MP_extra_xform_1);
+            float4 paint = WT_UBER_SAMPLE(MT_u2d_extra_0, MS_u2d_extra_0, MP_extra_xform_0);
             albedo += paint * grain * wt;
-            float2 slope = MT_u2d_bump_3.SampleBias(MS_u2d_bump_3, material_uv(uv, MP_bump_xform_3), ps_global_mip_bias).xy;
+            float2 slope = WT_UBER_SAMPLE(MT_u2d_bump_3, MS_u2d_bump_3, MP_bump_xform_3).xy;
             bump += float3(slope, sqrt(1 - saturate(slope.x * slope.x + slope.y * slope.y))) * wt;
         }
     }
+#undef WT_UBER_SAMPLE
 
     albedo.rgb *= MP_global_albedo_tint.x * 4.59479;
     float3x3 basis = float3x3(f.t, f.b, f.n.xyz);
-    float3 world = mul(normalize(bump), basis);
+    float bumpLen2 = dot(bump, bump);
+    float3 world = mul(bumpLen2 > 1e-12 ? bump * rsqrt(bumpLen2) : float3(0, 0, 1), basis);
     ColorPair rt;
     rt.primary = albedo;
     rt.secondary = float4(world * .5 + .5, albedo.a);
@@ -416,7 +432,8 @@ float3 specular_light(Incident l, float3 normal_ws, float3 mirror_ws, float nv, 
 {
     if (dot(l.direction, normal_ws) > 0 && nv > 0)
     {
-        float cosine = max(dot(l.direction, mirror_ws), 0);
+        float cosine = dot(l.direction, mirror_ws);
+        if (cosine <= 0) return 0;
         return l.energy * (pow(cosine, gloss) * ((gloss + 1) / 6.2832));
     }
     return 0;
@@ -425,7 +442,9 @@ float3 specular_light(Incident l, float3 normal_ws, float3 mirror_ws, float nv, 
 float3 gloss_color(Surface s, float3 base, float nv)
 {
     float3 facing = lerp(s.tint.rgb, base, s.tint.a);
-    return lerp(facing, 1, pow(1 - saturate(nv), s.fresnel));
+    float edge = 1 - saturate(nv);
+    float fresnel = edge > 0 ? pow(edge, s.fresnel) : (s.fresnel <= 0 ? 1 : 0);
+    return lerp(facing, 1, fresnel);
 }
 
 #if WT_DYNAMIC
@@ -505,7 +524,8 @@ Probe read_probe(LitFragment f)
                              f.blue.wyz * float3(1, 1, -1));
     p.sun.energy = f.sun;
     float3 direction = (f.red.wyz * .212656 + f.green.wyz * .715158 + f.blue.wyz * .0721856) * float3(-1, -1, 1);
-    p.sun.direction = normalize(direction);
+    float norm2 = dot(direction, direction);
+    p.sun.direction = norm2 > 0 ? direction * rsqrt(norm2) : 0;
 #endif
 #endif
     return p;

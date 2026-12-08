@@ -93,7 +93,7 @@ static int prepare_dlc_selection(setup_char *dlc_root, setup_char *dest, setup_c
         setup_copy(stage, tmp);
         setup_copy(dlc_root, tmp);
         if (!set_setup_dlc_root(tmp) || (selected && !dlc_source_stamp(tmp, g_cfg.odst_dlc_src, 1))) return 0;
-        g_cfg.rebuild_shaders = 1;
+        if (g_cfg.original_shaders) g_cfg.rebuild_shaders = 1;
     }
     return 1;
 }

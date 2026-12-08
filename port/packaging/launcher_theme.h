@@ -9,10 +9,11 @@
 #include <string.h>
 
 enum {
-    UI_WIDTH = 800, UI_HEIGHT = 500,
-    UI_INP_X = 480, UI_INP_Y = 168, UI_INP_W = 230, UI_INP_H = 36,
-    UI_DRP_X = 716, UI_DRP_Y = 168, UI_DRP_W = 40, UI_DRP_H = 36,
-    UI_CHK_X = 480, UI_CHK_Y = 235, UI_CHK_W = 276, UI_CHK_H = 44
+    UI_WIDTH = 800, UI_HEIGHT = 554,
+    UI_INP_X = 480, UI_INP_Y = 166, UI_INP_W = 230, UI_INP_H = 36,
+    UI_DRP_X = 716, UI_DRP_Y = 166, UI_DRP_W = 40, UI_DRP_H = 36,
+    UI_CHK_X = 480, UI_CHK_Y = 228, UI_CHK_W = 276, UI_CHK_H = 44,
+    UI_ORIG_CHK_X = 480, UI_ORIG_CHK_Y = 282, UI_ORIG_CHK_W = 276, UI_ORIG_CHK_H = 58
 };
 
 enum {
@@ -25,12 +26,12 @@ enum {
 };
 
 typedef struct { int x, y, w, h; } UiRect;
-static const UiRect ui_primary = {44, 198, 382, 40}, ui_folder = {44, 246, 382, 40},
-    ui_change_iso = {44, 246, 185, 40}, ui_change_folder = {237, 246, 189, 40},
-    ui_odst = {44, 382, 382, 38}, ui_odst_narrow = {44, 382, 217, 38},
-    ui_rebuild = {269, 382, 157, 38}, ui_data = {480, 382, 276, 38},
-    ui_close = {668, 452, 108, 32}, ui_menu = {24, 452, 246, 32},
-    ui_status = {40, 100, 390, 188};
+static const UiRect ui_primary = {44, 218, 382, 40}, ui_folder = {44, 266, 382, 40},
+    ui_change_iso = {44, 266, 185, 40}, ui_change_folder = {237, 266, 189, 40},
+    ui_odst = {44, 436, 382, 38}, ui_odst_narrow = {44, 436, 217, 38},
+    ui_rebuild = {269, 436, 157, 38}, ui_data = {480, 436, 276, 38},
+    ui_close = {668, 506, 108, 32}, ui_menu = {24, 506, 246, 32},
+    ui_status = {40, 100, 390, 214};
 
 typedef struct {
     int w, h; // physical pixels
@@ -136,11 +137,11 @@ static inline void paint_backdrop(Surface *s, int error_only) {
             s->px[y * s->w + x] = bg;
         }
     }
-    paint_shape(s, (UiRect){24, 88, error_only ? 752 : 422, 218}, 16, 0x243a49, 0x152330, 0x4d6878, 1);
+    paint_shape(s, (UiRect){24, 88, error_only ? 752 : 422, error_only ? 218 : 272}, 16, 0x243a49, 0x152330, 0x4d6878, 1);
     if (!error_only) {
-        paint_shape(s, (UiRect){460, 88, 316, 218}, 16, 0x1a2834, 0x16212a, 0x344651, 0);
-        paint_shape(s, (UiRect){24, 320, 422, 116}, 16, 0x1a2834, 0x16212a, 0x344651, 0);
-        paint_shape(s, (UiRect){460, 320, 316, 116}, 16, 0x1a2834, 0x16212a, 0x344651, 0);
+        paint_shape(s, (UiRect){460, 88, 316, 272}, 16, 0x1a2834, 0x16212a, 0x344651, 0);
+        paint_shape(s, (UiRect){24, 374, 422, 116}, 16, 0x1a2834, 0x16212a, 0x344651, 0);
+        paint_shape(s, (UiRect){460, 374, 316, 116}, 16, 0x1a2834, 0x16212a, 0x344651, 0);
     }
 }
 

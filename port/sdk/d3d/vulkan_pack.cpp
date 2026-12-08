@@ -281,6 +281,12 @@ static VkShaderModule create_indexed_stage(s_vulkan_backend *vk, s_shader_pack *
 static VkShaderModule indexed_stage(s_vulkan_backend *vk, s_shader_pack *pack, uint32_t shader,
                                     const s_shader_pack_shader_info &info)
 {
+    // Keep the bone palette on its reflected uniform binding. The indexed
+    // variant adds another array lookup around Nodes[joint][row], which can
+    // lose the device on skinned draws under GPU validation.
+    if (info.stage == k_shader_pack_stage_vertex &&
+        (info.vertex_type == k_shader_pack_vertex_skinned || info.vertex_type == k_shader_pack_vertex_flat_skinned))
+        return VK_NULL_HANDLE;
     if (!vk->source_indexing || info.stage > k_shader_pack_stage_pixel || !info.binding_count ||
         info.binding_count > (info.stage ? k_source_pixel_indices : k_source_vertex_indices))
         return VK_NULL_HANDLE;
@@ -619,6 +625,11 @@ static s_vulkan_pipeline *pack_graphics_pipeline(s_vulkan_backend *backend, s_sh
                    : result == k_xenos_vertex_input_no_free_binding ? "no free binding for the null vertex buffer"
                                                                      : "too many inputs");
         return 0;
+    }
+    if (!backend->vertex_a2b10g10r10_snorm) {
+        for (uint32_t i = 0; i < vertex_input.attribute_count; ++i)
+            if (vertex_input.attributes[i].format == k_gpu_format_a2b10g10r10_snorm)
+                vertex_input.attributes[i].format = k_gpu_format_r8g8b8a8_snorm;
     }
     if (libraries && !water_patch) {
         VkPipelineLayout link_layout = pack_pipeline_layout(backend, pack, shaders, stage_count, true, tables);
