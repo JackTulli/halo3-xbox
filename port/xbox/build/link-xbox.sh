@@ -212,6 +212,6 @@ head -1 "$out/sse-alignment.log"
 "$nxdk/tools/cxbe/cxbe" -OUT:"$here/default.xbe" -TITLE:"Halo 3" -MODE:retail "$here/halo3.exe" > "$out/cxbe.log" 2>&1 \
   || { cat "$out/cxbe.log"; exit 1; }
 # cxbe limits the title to 64 MB; a 128 MB console's upper memory is the game's pool (nx_kernel.c reserve_pool_high)
-python3 "$repo/port/xbox/tools/xbe_flags.py" "$here/default.xbe"
+python3 "$repo/port/xbox/tools/xbe_flags.py" "$here/default.xbe" "${TITLE_ID:-4D5307E6}"
 ls -la "$here/halo3.exe" "$here/default.xbe"
 echo "link-xbox: $here/default.xbe"
