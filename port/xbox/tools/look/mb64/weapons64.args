@@ -1,0 +1,27 @@
+# weapons64.args (look64, 2026-12-03): the size of every weapon's textures on a console of 64 MB, first and third person
+# alike (--weapon-side, patch 01). Each line: a tag name pattern = the side in texels; the FIRST line that matches a
+# bitmap counts, so the exceptions come before the folders. What it sizes: the colour maps (base maps), change colour
+# maps, and the glows, screens and meters the console draws as a material's first map (the assault rifle's display, the
+# sniper rifle's scope screens, the carbine's meter). Bump, specular and other maps stay without data, the
+# self-illumination maps of materials that have a base map stay as they were (the console does not draw them).
+# Sizes are powers of two: the console's layout keeps DXT blocks and mipmaps only for power-of-two sides (96 would be
+# one level of 16-bit rows, 20 KB, more than 128 as DXT1 at 12 KB).
+#
+# the small ones at 64: the shotgun's ejected shell, pistols (but the needler and the mauler), the plasma rifle,
+# grenades, the objectives (flag, bomb, ball)
+--weapon-side=objects\weapons\rifle\shotgun\bitmaps\shell_eject*=64
+--weapon-side=objects\weapons\pistol\needler\*=128
+--weapon-side=objects\weapons\pistol\excavator\*=128
+--weapon-side=objects\weapons\pistol\*=64
+--weapon-side=objects\weapons\rifle\plasma_rifle\*=64
+--weapon-side=objects\weapons\grenade\*=64
+--weapon-side=objects\weapons\multiplayer\*=64
+# the full-size guns at 128: every other rifle (assault rifle, battle rifle, shotgun, SMG, sniper rifle, carbine, beam
+# rifle, spiker), the support weapons (rocket launcher, spartan laser, fuel rod, brute shot, sentinel beam), the sword
+# and the hammer, the detachable turrets (machine gun, missile pod, plasma cannon)
+--weapon-side=objects\weapons\rifle\*=128
+--weapon-side=objects\weapons\support_high\*=128
+--weapon-side=objects\weapons\support_low\*=128
+--weapon-side=objects\weapons\melee\*=128
+--weapon-side=objects\weapons\turret\*=128
+# (objects\weapons\lod\*, the far stand-ins, are left as they are: at most 128x32 authored, most already full size)

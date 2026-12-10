@@ -1,0 +1,46 @@
+# guardian68.args (look64, written by choose68.py): the level textures raised on this map at 64 MB, every one
+# a base map whose alpha nothing reads, so written DXT1 (look68.args' --dxt1 auto).
+# maps67's textures 4556 KB on 4 KB; with look68 + weapons64 and no raise 4192 KB
+# (--one-level's 372 KB taken off, estimated);
+# these raises add 324 KB (estimated): 4516 KB, 40 KB under maps67.
+# the map's main floor and wall at 256
+--raise=levels\multi\guardian\bitmaps\guardian_floor_a_dif=256
+--raise=levels\multi\guardian\bitmaps\guardian_wall_a_dif=256
+# more of the map's own floors and walls at 256, with what the budget had left
+--raise=levels\multi\guardian\bitmaps\guardian_centerroom_floor_dif=256
+--raise=levels\multi\guardian\bitmaps\guardian_floor_liftroom_a_dif=256
+# the first-person arms and the Spartan's body (every map)
+--raise=objects\characters\masterchief\bitmaps\masterchief=128
+--raise=objects\characters\masterchief\fp\bitmaps\efp_arms_x=128
+--raise=objects\characters\masterchief\fp\bitmaps\efp_mp_arms_x=128
+# raises that cost nothing on 4 KB pages
+--raise=levels\solo\070_waste\bitmaps\waste_panel_trim=128
+--raise=levels\solo\070_waste\bitmaps\waste_panel_wall_inset=128
+--raise=levels\solo\100_citadel\bitmaps\panel_wall_vert=128
+# to 128 while the budget lasts (the map's own folder, floors and walls, larger authored first)
+--raise=levels\multi\chill\bitmaps\chill_panel_door_trim_dif=128
+--raise=levels\multi\guardian\bitmaps\guardian_braces_side_dif=128
+--raise=levels\multi\guardian\bitmaps\guardian_braces_side_light_dif=128
+--raise=levels\multi\guardian\bitmaps\guardian_columns_multiple_dif=128
+--raise=levels\multi\guardian\bitmaps\guardian_manconnon_diff=128
+--raise=levels\multi\guardian\bitmaps\guardian_metal_generic_dif=128
+--raise=levels\multi\guardian\bitmaps\guardian_outside_finger_a_dif=128
+--raise=levels\multi\guardian\bitmaps\guardian_railings_dif=128
+--raise=levels\multi\guardian\bitmaps\guardian_treehanger_side_dif=128
+--raise=levels\multi\salvation\bitmaps\panel_cust_arch_int_dif=128
+--raise=levels\multi\salvation\bitmaps\panel_floor_hex_dif_int=128
+--raise=levels\multi\salvation\bitmaps\panel_simple_dif=128
+--raise=levels\multi\salvation\bitmaps\panel_tech_trim_dif=128
+--raise=levels\multi\salvation\bitmaps\waste_beam_diffuse=128
+--raise=levels\multi\salvation\bitmaps\waste_wall_wedge_diffuse=128
+--raise=levels\solo\070_waste\bitmaps\light_plate=128
+--raise=levels\solo\070_waste\bitmaps\waste_panel_wall=128
+--raise=levels\solo\100_citadel\bitmaps\cit_panel_mast_c=128
+--raise=levels\solo\100_citadel\bitmaps\cit_ringplatform_lights_diffuse=128
+--raise=levels\solo\100_citadel\bitmaps\panel_hall_doorway=128
+--raise=levels\solo\100_citadel\bitmaps\panel_poop_ramp=128
+# the map's own objects, then the vehicles, to 128 with what was left
+--raise=objects\vehicles\shade\bitmaps\blown_open_shade=128
+--raise=objects\vehicles\shade\bitmaps\shade=128
+--raise=objects\vehicles\shade\bitmaps\torn_up_shade=128
+--raise=objects\vehicles\wraith\bitmaps\wraith_blown_open=128

@@ -18,6 +18,15 @@
 
 #include "xma_decoder.h"
 
+#ifdef _WIN32 /* (the converter for Windows: mingw-w64 has no aligned_alloc) */
+#include <malloc.h>
+#define h3s_aligned_alloc(alignment, size) _aligned_malloc((size), (alignment))
+#define h3s_aligned_free _aligned_free
+#else
+#define h3s_aligned_alloc aligned_alloc
+#define h3s_aligned_free free
+#endif
+
 /* data: the chunks' bytes one after another; sizes: each chunk's; stream: which XMA stream of a multi-stream sound
    (quad: two stereo streams, front and rear; 5.1: three, front, centre and LFE, rear -- their packets interleaved by
    the packets' skip counts), channels: that stream's (1 or 2); out: channels x capacity floats, planar. Returns the
@@ -27,7 +36,7 @@ long h3s_decode_stream(const unsigned char *data, const unsigned *sizes, unsigne
 {
 	static float samples[2 * XMA_SAMPLES_PER_FRAME];
 	static unsigned char bits[XMA_FRAME_BUFFER_BYTES];
-	xma_decoder *decoder = (xma_decoder *)aligned_alloc(16, (xma_decoder_size() + 15) & ~15u);
+	xma_decoder *decoder = (xma_decoder *)h3s_aligned_alloc(16, (xma_decoder_size() + 15) & ~15u);
 	unsigned long produced = 0; /* decoder output samples, before the delay is taken off */
 	unsigned chunk, offset = 0;
 
@@ -69,7 +78,7 @@ long h3s_decode_stream(const unsigned char *data, const unsigned *sizes, unsigne
 		}
 	}
 full:
-	free(decoder);
+	h3s_aligned_free(decoder);
 	return produced > XMA_DECODER_DELAY ? (long)(produced - XMA_DECODER_DELAY) : 0;
 }
 

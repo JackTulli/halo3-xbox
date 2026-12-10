@@ -142,8 +142,37 @@ def file_body_checksum(f):
         value = xor_words(chunk[:len(chunk) & ~7], value)
 
 
+_DEFLATE_LIB = None
+
+
+def _deflate_lib():
+    """The library $H3X_DEFLATE_LIB names (h3x_deflate.c with zlib 1.3: the converter's packages), else None."""
+    global _DEFLATE_LIB
+    if _DEFLATE_LIB is None:
+        _DEFLATE_LIB = False
+        path = os.environ.get("H3X_DEFLATE_LIB")
+        if path:
+            import ctypes
+            lib = ctypes.CDLL(path)
+            lib.h3x_deflate.restype = ctypes.c_long
+            lib.h3x_deflate.argtypes = [ctypes.c_char_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_char_p, ctypes.c_ulong]
+            _DEFLATE_LIB = lib
+    return _DEFLATE_LIB or None
+
+
 def deflate(data, level=9):
-    """A raw deflate stream shaped as the retail ones: no data block is final, an empty fixed block ends it."""
+    """A raw deflate stream shaped as the retail ones: no data block is final, an empty fixed block ends it.
+    (With $H3X_DEFLATE_LIB: the same calls through zlib 1.3 itself, so that every computer writes the same bytes.)"""
+    lib = _deflate_lib()
+    if lib is not None:
+        import ctypes
+        data = bytes(data)
+        capacity = len(data) + (len(data) >> 12) + (len(data) >> 14) + (len(data) >> 25) + 64
+        out = ctypes.create_string_buffer(capacity)
+        size = lib.h3x_deflate(data, len(data), level, out, capacity)
+        if size < 0:
+            raise HashError("deflate failed")
+        return out.raw[:size]
     co = zlib.compressobj(level, zlib.DEFLATED, -15)
     out = co.compress(data)
     out += co.flush(zlib.Z_BLOCK)   # ends the last data block without marking it final

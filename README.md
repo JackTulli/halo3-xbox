@@ -10,6 +10,20 @@ offline into something a console with 64 or 128 MB can load, and pack a disc ima
 
 This is a work in progress. The builds are tested in [xemu](https://xemu.app) and on a real 128 MB console.
 
+## Making a disc
+
+Download the **disc converter** from the [releases](https://github.com/JackTulli/halo3-xbox/releases). It is a
+program with a window: give it your Halo 3 for Xbox 360 disc image, choose your console (128 MB, or a stock
+64 MB), and it converts every map and sound bank and writes a disc image for xemu (or to burn), a folder for the
+console's hard disk, or both. It runs on Windows (unzip, run `Halo3XboxConverter.exe`), Linux and macOS
+(`python3 Halo3XboxConverter.py`). The whole game takes 2 to 3 hours and about 7.5 GB of free space (multiplayer
+alone: under an hour and 3 GB). No game data comes with it.
+
+<img src="port/xbox/converter/screenshot.png" alt="The disc converter's window" width="560">
+
+[port/xbox/converter/README.md](port/xbox/converter/README.md) has the details. The sections under
+[Building](#building) do the same by hand.
+
 | | |
 |---|---|
 | ![Title menu](port/xbox/screenshots/title-menu.jpg) | ![Campaign lobby](port/xbox/screenshots/campaign-lobby.jpg) |

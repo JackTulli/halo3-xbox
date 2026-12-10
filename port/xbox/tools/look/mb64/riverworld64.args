@@ -1,0 +1,25 @@
+# riverworld64.args: Valhalla for a console of 64 MB (fit64), after base64.args and cut64.args.
+# The sky model and the far sky bitmaps (the console draws its gradient, as on 128 MB)
+--drop=levels\multi\riverworld\sky\*
+--drop=levels\multi\snowbound\sky\bitmaps\stars
+--drop=levels\reference\lighting_reference\sky\bitmaps\clouds_altocumulus
+# what Valhalla's scenario never places (the paging agent's riverworld.64.map, h3place.py): the Scorpion, Hornet, Ghost
+# and Chopper of its vehicle palette, the weapons only Forge places there (needler, sentinel beam, beam rifle), and the
+# Wraith's anti-air turret (only its variant 1 carries it; Valhalla's two Wraiths are variant 0)
+--drop=objects\vehicles\scorpion\*
+--drop=objects\vehicles\hornet\*
+--drop=objects\vehicles\ghost\*
+--drop=objects\vehicles\brute_chopper\*
+--drop=objects\weapons\pistol\needler\*
+--drop=objects\weapons\support_low\sentinel_gun\*
+--drop=objects\weapons\rifle\beam_rifle\*
+--drop=objects\vehicles\wraith\turrets\anti_air\*
+# the level's own effects with no part in play: the towers' pulse and the waterfall's three parts (the man cannons'
+# effects stay: they show where a cannon throws)
+--cut=levels\multi\riverworld\fx\tower_pulse\*
+--cut=levels\multi\riverworld\fx\waterfall\*
+# the pallets under the Warthogs at the bases (props: the Warthog is placed on the ground under them)
+--cut=objects\scenery\human\military\warthog_drop_palette\*
+--cut=objects\scenery\human\military\mongoose_drop_palette\*
+# kept: the pine trees (cover in play, with collision), the nut blockers (they close a route), the man cannons,
+# every objective's markers, the turret, the Banshees, Warthogs, Mongooses and Wraiths

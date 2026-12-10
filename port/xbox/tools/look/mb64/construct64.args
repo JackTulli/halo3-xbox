@@ -1,0 +1,6 @@
+# construct64.args: Construct for a console of 64 MB (fit64), after base64.args and cut64.args.
+# Cut: the waterfall borrowed from 070_waste's sky (a backdrop: drawn and nothing else) and the crashed briefcase prop.
+# Kept: the lifts (construct_lift_lg/_sm) and the grav lift's effect, the energy beams' bases, every objective marker,
+# the 13 Forerunner power cores as human fusion coils (cut64.args: one explosive type a map).
+--cut=levels\solo\070_waste\sky\waterfall\*
+--cut=objects\levels\solo\020_base\computer_briefcase_small\*

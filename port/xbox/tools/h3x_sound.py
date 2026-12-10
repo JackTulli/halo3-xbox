@@ -207,11 +207,13 @@ ANNOUNCER_LANGUAGE = "en"
 
 
 def dsp():
-    """h3x_sound_dsp.so, built (again when a source is newer) with the host's C compiler."""
+    """h3x_sound_dsp.so, built (again when a source is newer) with the host's C compiler; or the library
+    $H3X_SOUND_LIB names, built beforehand (the converter's packages: h3x_sound_dsp.dll on Windows)."""
     sources = [os.path.join(HERE, "h3x_sound_dsp.c"),
                os.path.join(HERE, "..", "..", "sdk", "audio", "xma_decoder.c")]
-    out = os.path.join(os.environ.get("H3X_SOUND_BUILD", HERE), "h3x_sound_dsp.so")
-    if not os.path.exists(out) or any(os.path.getmtime(s) > os.path.getmtime(out) for s in sources):
+    out = os.environ.get("H3X_SOUND_LIB") or os.path.join(os.environ.get("H3X_SOUND_BUILD", HERE), "h3x_sound_dsp.so")
+    if not os.environ.get("H3X_SOUND_LIB") and (
+            not os.path.exists(out) or any(os.path.getmtime(s) > os.path.getmtime(out) for s in sources)):
         subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-DPORT_MS_ABI=", "-I", os.path.dirname(sources[1]),
                         "-o", out] + sources + ["-lm"], check=True)
     lib = ctypes.CDLL(out)
@@ -284,8 +286,13 @@ class Sound:
         return bytes(out)
 
 
+RADIO_SQUELCH = True    # (--radio-squelch off: the multiplayer maps' banks leave the dsp_effects rule out, as they were made)
+
+
 def rule_for(sound):
     for pattern, sound_class, kind in RULES:
+        if not RADIO_SQUELCH and pattern == "sound\\dsp_effects\\*":
+            continue
         classes = sound_class if isinstance(sound_class, tuple) else (sound_class,)
         if fnmatch.fnmatchcase(sound.name, pattern) and (sound_class is None or sound.sound_class in classes):
             if kind in LIMITS and kind not in ("footstep", "fire", "ui", "melee", "reload", "effect"):
@@ -513,7 +520,12 @@ def main():
                         help="the AI's combat dialogue: every voice, each family's first voice, or none")
     parser.add_argument("--chatter-rate", type=int, default=STREAMED_KINDS["chatter"][1])
     parser.add_argument("--no-streamed", action="store_true", help="the resident sets and the menu's music only")
+    parser.add_argument("--radio-squelch", choices=["on", "off"], default="on",
+                        help="keep the radio squelch around radioed lines (sound\\dsp_effects: the campaign's story); "
+                             "the multiplayer maps' and the main menu's banks were made without it")
     options = parser.parse_args()
+    global RADIO_SQUELCH
+    RADIO_SQUELCH = options.radio_squelch == "on"
     lines = []
 
     def log(text):

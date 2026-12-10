@@ -1,0 +1,40 @@
+# base64.args: what every multiplayer map converted for a console of 64 MB shares (fit64). The page cache's GPU part
+# (port/xbox/SMALL_CONSOLE.md, the page cache split) is about 15-18 MB there, and everything the processor alone reads
+# (animations, collision) is paged from the hard disk, so the GPU's pages (textures, geometry) are the budget.
+#
+# No sound data in the map: the sound bank (<map>.h3s) plays what a 64 MB console plays (music, weapons, footsteps).
+--sound=none
+# the HUD and the menus: 128, halved twice more over 32 (a 64 MB console's menu is the cut-down one)
+--ui-side=128
+--ui-halve=2
+--side=ui\halox\common\common_bitmaps\emblems=none
+--side=ui\halox\start_menu\panes\common\start_menu_emblems_ui=none
+--side=ui\halox\director\*=none
+# the level's surfaces at 64, first person at 64; the small maps at the policy's defaults (detail, self-illumination,
+# change colour, alpha test 32: team colours and see-through edges stay), bump maps none
+--texture-side=64
+--fp-side=64
+--policy=bump=none
+# the baked light at 256 (1024 retail): the level stays lit as on the Xbox 360, coarser
+--lightmap-side=256
+# the level's own vertices cut to what the console reads (h3x_geometry.py: world 32 -> 20 bytes, instances 24 -> 12,
+# per-vertex light 20 -> 8 bytes, its first two words): the program's geometry sampler reads the stripped layouts
+# (h3_campaign.py parts 1-2 and 9, in the camp tree and so in fit64's; disc 63's small maps are converted so)
+--geometry-strip=all
+--geometry-light-words=0,1
+# no Elite (8.4 MB of Valhalla at tier a's sizes): a player who picks it is drawn as a Spartan (--drop-alias)
+--drop=objects\characters\elite\*
+--drop=objects\characters\dervish\*
+# no Forge on a 64 MB console (the program has none): no monitor either; the player representation that named it
+# becomes the Spartan (--drop-alias)
+--drop=objects\characters\monitor\*
+# no birds, no first-person graphs of weapons the map never places (the objectives' and the starting weapons stay)
+--drop-flocks
+--drop-unplaced-fp
+--keep-weapons=assault_rifle,battle_rifle,magnum,smg,flag,ball,assault_bomb
+# the Spartan with one permutation of each armour region; no dual wielding; the Spartan's vehicle and sword modes
+--one-permutation=objects\characters\masterchief\mp_masterchief\mp_masterchief
+--no-dual-wield
+--drop-animations=objects\characters\masterchief\masterchief=mongoose_*,turret_*,*:turret,*:sword
+# (--tags-trim, 256 KB of tag section, only where it works: Epitaph's salvation64.args. On Valhalla, Construct and
+# Narrows h3x_tagpack.py stops at a word outside the tables that points below the moved part.)

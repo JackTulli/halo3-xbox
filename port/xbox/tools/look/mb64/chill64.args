@@ -1,0 +1,4 @@
+# chill64.args: Cold Storage for a console of 64 MB (fit64), after base64.args and cut64.args.
+# Cut: the 166 icicles (Snowbound's, breakable decoration).
+# Kept: the man cannons and their effects, every objective marker (cut64.args takes the military props).
+--cut=objects\levels\multi\snowbound\icicle_*

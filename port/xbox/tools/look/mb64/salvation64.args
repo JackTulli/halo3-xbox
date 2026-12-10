@@ -1,0 +1,14 @@
+# salvation64.args: Epitaph for a console of 64 MB (fit64), after base64.args and cut64.args.
+# The tags only Forge, custom-game options, the Elite and Forge mode reach (the list of the 64 MB Epitaph that played
+# 25 minutes on 2026-11-30/12-01: tools/h3refs.py stages A-D): equipment of custom games (regenerator, bubble shield,
+# grav lift, trip mine, flare, radar jammer), the sentinel beam's first person, teleporters, powerups and holo panels
+# no default game places.
+--drop-list=look/mb64/salvation.drop.txt
+# the tag section starts 256 KB later (the play tag's tables move up: h3x_tagpack.py)
+--tags-trim
+# the level's own objects with no part in play: the six flickering holograms, the altar's hologram and the two light
+# shafts (they are drawn and nothing else). Kept: the force fields (large_field, small_field: they block shots and
+# players), the jump pads, the grav platform and its volume, the lifts' effects (they show where a lift is).
+--cut=objects\levels\multi\salvation\jittery_holo*
+--cut=objects\levels\multi\salvation\holy_light_*
+--cut=objects\levels\multi\salvation\altar_holo\*

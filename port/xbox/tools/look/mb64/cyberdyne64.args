@@ -1,0 +1,12 @@
+# cyberdyne64.args: The Pit for a console of 64 MB (fit64), after base64.args and cut64.args.
+# Cut (props with no part in play): the speakers, monitors and sinks, the security cameras, the firing range's brute and
+# jackal targets and the forklift.
+# Kept: the armory shelves (cover, with collision), the jump fans, the lift pads (cyber_pad) and their effects, the
+# machine-gun turrets, the Warthogs, every objective marker.
+--cut=objects\levels\multi\cyberdyne\cyber_speaker\*
+--cut=objects\levels\solo\020_base\monitor_*
+--cut=objects\levels\solo\020_base\sink\*
+--cut=objects\levels\multi\cyberdyne\security_camera\*
+--cut=objects\levels\multi\cyberdyne\brute_target\*
+--cut=objects\levels\multi\cyberdyne\jackal_target\*
+--cut=objects\vehicles\civilian\forklift\*

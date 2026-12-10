@@ -1,0 +1,10 @@
+# guardian64.args: Guardian for a console of 64 MB (fit64), after base64.args and cut64.args.
+# Cut (drawn and nothing else): the Earth hologram, the light shaft over the middle, Epitaph's flickering holograms and
+# the jungle vines without shadows.
+# Kept: the man cannons (ii, iii) and their effects, the mini lift, the lift's light (it shows where the lift is),
+# the explosives (no human fusion coil here: the Covenant batteries, which the two power cores become; cut64.args),
+# every objective marker.
+--cut=objects\halograms\*
+--cut=objects\levels\multi\guardian\holy_light_guardian\*
+--cut=objects\levels\multi\salvation\jittery_holo*
+--cut=objects\levels\solo\010_jungle\foliage\plant_vine_*

@@ -36,6 +36,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import h3x_cut  # noqa: E402
 import h3x_native  # noqa: E402  (channels() and decode_stored() for the RETAIL side only)
 import h3x_pixels as pixels  # noqa: E402
+import h3x_policy  # noqa: E402  (look64: alpha_unused, the bitmaps whose alpha a DXT1 may drop)
 import h3x_textures  # noqa: E402
 import h3x_xenos as xenos  # noqa: E402
 from h3x_texcheck import Side  # noqa: E402
@@ -184,7 +185,7 @@ def colours(name, word, width, height, rows):
             [(v >> 12) * 17 for v in words]]
 
 
-def power2_difference(a, retail_rows, code, meaning, fmt, word, w, h, rows):
+def power2_difference(a, retail_rows, code, meaning, fmt, word, w, h, rows, channels=4):
     """--npot power2: a level of a texture the converter resampled to sides that are powers of two, against the retail
     texture, by this file's own sampling (not the converter's filter): every third texel of the level (every texel
     of a small one), each compared with the mean of a 4x4 grid of points spread over the texel's place in the
@@ -203,7 +204,7 @@ def power2_difference(a, retail_rows, code, meaning, fmt, word, w, h, rows):
     for y in range(0, h, step):
         lines = [min(sh - 1, int((y + (k + 0.5) / 4.0) * sh / h)) * sw for k in range(4)]
         for i, x in enumerate(range(0, w, step)):
-            for c in range(4):
+            for c in range(channels):     # (look64: 3 for a DXT1 whose retail alpha nothing reads)
                 plane = source[c]
                 mean = sum(plane[line + column] for line in lines for column in columns[i]) / 16.0
                 d = abs(mean - actual[c][y * w + x])
@@ -389,6 +390,8 @@ def main():
     maps_dir = options.maps_dir or os.path.dirname(os.path.abspath(options.retail))
     old = Side(options.retail, maps_dir)
     new = Side(options.converted, os.path.dirname(os.path.abspath(options.converted)))
+    # (look64) the bitmaps whose alpha nothing the console draws reads: a DXT1 made from one may drop its alpha
+    unused = h3x_policy.alpha_unused(options.retail, {t.tag: t.users for t in old.textures.values()})
     results = Counter()
     failures = []
     by_format = defaultdict(lambda: [0, 0.0, 0, 0, 0])   # textures, largest mean, largest difference, levels, made levels
@@ -413,7 +416,9 @@ def main():
             continue
         linear = bool(b.width & (b.width - 1) or b.height & (b.height - 1))
         full = 1 if linear else max(b.width, b.height).bit_length()
-        if b.levels != full or (linear and BYTES[fmt][1]):
+        # (look64) --one-level: a texture of sides that are powers of two may hold level 0 alone
+        one_level = b.levels == 1 and not linear and full > 1
+        if (b.levels != full and not one_level) or (linear and BYTES[fmt][1]):
             failures.append(f"{name}: {b.levels} levels of {b.width}x{b.height} {fmt}, the layout has {full}")
             continue
         levels, used = read_levels(fmt, b.width, b.height, b.levels, data)
@@ -462,6 +467,11 @@ def main():
         retail_word = (a.d3d_format & ~0x3F & ~0x1FFC0) | code
         same_blocks = fmt in ("DXT1", "DXT3", "DXT5") and code in (18, 19, 20) and direct_format(retail_word) == fmt
         same_texels = not BYTES[fmt][1] and code in (2, 10, 6, 15) and direct_format(retail_word) == fmt
+        # (look64) a DXT1 made from a texture with an alpha (--dxt1): its colours must be the retail ones (from the
+        # retail DXT5 or DXT3 blocks: exactly), its alpha 255 where the retail alpha is not only for a bitmap whose
+        # alpha nothing reads
+        dxt1_from_alpha = fmt == "DXT1" and meaning is not None and meaning[3] != ONE and code != 18
+        alpha_ignored = dxt1_from_alpha and a.tag in unused
         worst_mean = worst = 0      # the mean is over all the texture's compared texels, not its worst level's
         weight = 0
         made = 0
@@ -469,7 +479,8 @@ def main():
         ok = True
         for level, (w, h, rows) in enumerate(levels):
             if power2:
-                summed, count, largest = power2_difference(a, retail_rows, code, meaning, fmt, word, w, h, rows)
+                summed, count, largest = power2_difference(a, retail_rows, code, meaning, fmt, word, w, h, rows,
+                                                           3 if alpha_ignored else 4)     # (look64)
                 # (weighted as the other textures' levels are: by the level's texels)
                 worst_mean += summed / count * w * h
                 weight += w * h
@@ -501,6 +512,18 @@ def main():
                 made += 1
             expected = pixels.Image(w, h, h3x_native.colour_planes(stored, meaning))
             actual = pixels.Image(w, h, colours(fmt, word, w, h, rows))
+            if dxt1_from_alpha:     # (look64)
+                if alpha_ignored:
+                    expected = pixels.Image(w, h, expected.planes[:3] + [[255] * (w * h)])
+                elif any(v != 255 for v in expected.planes[3]):
+                    failures.append(f"{name}: DXT1, but its retail alpha is not 255 everywhere and something reads it")
+                    ok = False
+                    break
+                if code in (19, 20) and from_level < a.levels and pixels.difference(
+                        pixels.Image(w, h, expected.planes[:3]), pixels.Image(w, h, actual.planes[:3]))[1]:
+                    failures.append(f"{name}: level {level} is DXT1 whose colours are not the retail blocks' colours")
+                    ok = False
+                    break
             mean, largest = pixels.difference(expected, actual)
             worst_mean += mean / 255.0 * w * h
             weight += w * h
@@ -511,6 +534,10 @@ def main():
         kind = fmt + (f" resampled from {xenos.FORMAT_NAMES.get(a.d3d_format & 63, '?')} (--npot power2)" if power2 else
                       " from the same blocks" if same_blocks else " from the same texels" if same_texels else
                       f" from {xenos.FORMAT_NAMES.get(a.d3d_format & 63, '?')}")
+        if one_level:       # (look64) --one-level
+            kind += " (level 0 alone)"
+        if dxt1_from_alpha:     # (look64)
+            kind += " (alpha read by nothing)" if alpha_ignored else " (alpha all 255)"
         row = by_format[kind]
         row[0] += 1
         row[1] = max(row[1], worst_mean)

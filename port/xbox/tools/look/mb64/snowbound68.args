@@ -1,0 +1,53 @@
+# snowbound68.args (look64, written by choose68.py): the level textures raised on this map at 64 MB, every one
+# a base map whose alpha nothing reads, so written DXT1 (look68.args' --dxt1 auto).
+# maps67's textures 4596 KB on 4 KB; with look68 + weapons64 and no raise 4160 KB
+# (--one-level's 396 KB taken off, estimated);
+# these raises add 384 KB (estimated): 4544 KB, 52 KB under maps67.
+# the map's main floor and wall at 256
+--raise=levels\multi\snowbound\bitmaps\cov_throne=256
+--raise=levels\multi\snowbound\bitmaps\metal\fs_panel_f_purple_dif=256
+# more of the map's own floors and walls at 256, with what the budget had left
+--raise=levels\multi\snowbound\bitmaps\cov_metalplates_icy_blend=256
+--raise=levels\multi\snowbound\bitmaps\lights\fs_light_floorstrip=256
+--raise=levels\multi\snowbound\bitmaps\rock_cliff_dif=256
+--raise=levels\multi\snowbound\bitmaps\rock_icy_blend=256
+# the first-person arms and the Spartan's body (every map)
+--raise=objects\characters\masterchief\bitmaps\masterchief=128
+--raise=objects\characters\masterchief\fp\bitmaps\efp_arms_x=128
+--raise=objects\characters\masterchief\fp\bitmaps\efp_mp_arms_x=128
+# raises that cost nothing on 4 KB pages
+--raise=levels\multi\snowbound\bitmaps\cov_scallop_dif=128
+--raise=levels\multi\snowbound\bitmaps\lights\fs_cov_light_strips_narrow_a=128
+--raise=levels\shared\bitmaps\forerunner\industrial\tech\panel_wide_dif=128
+# to 128 while the budget lasts (the map's own folder, floors and walls, larger authored first)
+--raise=levels\multi\snowbound\bitmaps\cable_wrap=128
+--raise=levels\multi\snowbound\bitmaps\cov_battery=128
+--raise=levels\multi\snowbound\bitmaps\cov_grate_b_dif=128
+--raise=levels\multi\snowbound\bitmaps\cov_metalsquare_grey=128
+--raise=levels\multi\snowbound\bitmaps\cov_strip_cable=128
+--raise=levels\multi\snowbound\bitmaps\cov_tech_machine_diffuse=128
+--raise=levels\multi\snowbound\bitmaps\floors\fs_rubber_trim_a_dif=128
+--raise=levels\multi\snowbound\bitmaps\for_metal_greytech_dif=128
+--raise=levels\multi\snowbound\bitmaps\metal\fs_cov_purple=128
+--raise=levels\multi\snowbound\bitmaps\metal\fs_strip_a_purple=128
+--raise=levels\multi\snowbound\bitmaps\metal\fs_strip_b_purple=128
+--raise=levels\multi\snowbound\bitmaps\tech\fs_cov_machine_b=128
+--raise=levels\multi\snowbound\bitmaps\tech\fs_stainedglass_dif=128
+--raise=levels\shared\bitmaps\covenant\industrial\metals\cov_purple=128
+--raise=levels\shared\bitmaps\forerunner\industrial\metals\panel_f_dif=128
+--raise=levels\shared\bitmaps\forerunner\industrial\metals\panels_generator_dif=128
+--raise=levels\shared\bitmaps\forerunner\industrial\metals\wall_bigtrim_dif=128
+--raise=levels\shared\bitmaps\forerunner\industrial\tech\tech_grate_a_dif=128
+# the map's own objects, then the vehicles, to 128 with what was left
+--raise=objects\vehicles\brute_chopper\bitmaps\brute_chopper_damage=128
+--raise=objects\vehicles\ghost\bitmaps\blown_open=128
+--raise=objects\vehicles\ghost\bitmaps\ghost=128
+--raise=objects\vehicles\mauler\bitmaps\blown_open_mauler=128
+--raise=objects\vehicles\shade\bitmaps\blown_open_shade=128
+--raise=objects\vehicles\shade\bitmaps\shade=128
+--raise=objects\vehicles\shade\bitmaps\torn_up_shade=128
+--raise=objects\vehicles\wraith\bitmaps\wraith_blown_open=128
+--raise=objects\vehicles\wraith\bitmaps\wraith_torn_up=128
+--raise=objects\vehicles\wraith\turrets\anti_air\bitmaps\anti_air=128
+--raise=objects\vehicles\wraith\turrets\anti_infantry\bitmaps\anti_infantry=128
+--raise=objects\vehicles\wraith\turrets\mortar\bitmaps\mortar=128

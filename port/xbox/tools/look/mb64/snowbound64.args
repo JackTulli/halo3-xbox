@@ -1,0 +1,6 @@
+# snowbound64.args: Snowbound for a console of 64 MB (fit64), after base64.args and cut64.args.
+# Cut: the 174 icicles (breakable decoration).
+# Kept: the shield doors (airlock fields: they close routes), the defenders and their mounts, the Ghost, every objective
+# marker. (cut64.args takes the covenant crates and antennae; Snowbound has no human fusion coil, so its Covenant
+# plasma batteries are its one explosive type, which its Forerunner power cores become.)
+--cut=objects\levels\multi\snowbound\icicle_*

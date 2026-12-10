@@ -1,0 +1,26 @@
+# campaign_look.args (night camp, 2026-12-03): a campaign level on a 128 MB console, after @look/tier_a.args (the
+# camp010.sh / conv_level.sh options). A campaign level's page cache is the large pager's (Sierra 117: 107 MB held
+# for 72 MB necessary at tier a; Crow's Nest 101 MB for 71 MB), so it can take tier c's first person and ground, and
+# the campaign's own characters, which tier a leaves at --texture-side 64 (a Marine's or Sergeant Johnson's face, a
+# Brute's armour and Cortana in the cinematics were 64 x 64), at the Spartan's sizes.
+# Options after a file win where they hold one value (--fp-budget); --policy for a class: the later wins; --raise:
+# the first that matches counts, and tier_a's masterchief/elite raises come first.
+
+# tier c's first person (every first-person weapon at 256) and ground (each terrain material's grain at 512)
+--fp-budget=3
+--policy=terrain=512
+
+# the campaign's characters: Marines and Sergeant Johnson, Brutes, Grunts, Jackals, Cortana, the Prophet of Truth
+--raise=objects\characters\marine\*=256
+--raise=objects\characters\brute\*=256
+--raise=objects\characters\grunt\*=256
+--raise=objects\characters\jackal\*=256
+--raise=objects\characters\cortana\*=256
+--raise=objects\characters\truth\*=256
+--raise=objects\characters\*=128
+# the cinematics' own models (people, the Pelican's crew and props)
+--raise=objects\cinematics\*=256
+# vehicles (the Pelican and the Phantoms of the cinematics), the weapons as others carry them, the equipment
+--raise=objects\vehicles\*=128
+--raise=objects\weapons\*=128
+--raise=objects\equipment\*=128

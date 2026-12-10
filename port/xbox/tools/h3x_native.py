@@ -295,7 +295,7 @@ def dxn_to_dxt5(rows):
     return bytes(out)
 
 
-def build(d3d_format, full_width, full_height, drop, source_levels, read):
+def build(d3d_format, full_width, full_height, drop, source_levels, read, dxt1=None):
     """The texture in the console's layout. full_width, full_height: the retail texture's; its level `drop` is the
     new level 0; source_levels: how many levels the retail texture has; read(level) -> that retail level's blocks in
     row order, as stored. Returns (bytes, format name, level count, the new format word)."""
@@ -338,8 +338,79 @@ def build(d3d_format, full_width, full_height, drop, source_levels, read):
                 rows = pixels.encode(code, made if code not in (15,) else
                                      pixels.Image(lw, lh, [[(v + 8) // 17 for v in p] for p in made.planes], 4))
             data = dxn_to_dxt5(rows) if how == "dxn" else rows
-        out.append(lay_out_level(name, lw, lh, data, linear))
-    return b"".join(out), name, count, format_word(name, constants)
+        out.append((lw, lh, data))
+    # (look64) --dxt1: DXT5 or DXT3 made DXT1 where the alpha is not wanted (settle_dxt1)
+    name, out, word = settle_dxt1(name, out, dxt1, format_word(name, constants))
+    return b"".join(lay_out_level(name, lw, lh, data, linear) for lw, lh, data in out), name, count, word
+
+
+# ---- (look64) --one-level: level 0 alone where its mipmaps take a 4 KB page of their own ----
+
+def level0_bytes(name, width, height):
+    """The bytes of level 0 of a width x height texture of this format in the console's layout (swizzled or blocks)."""
+    _, size, blocks, _ = FORMATS[name]
+    return ((width + 3) // 4) * ((height + 3) // 4) * size if blocks else width * height * size
+
+
+def one_level_saves(name, width, height):
+    """True when level 0 of a width x height texture of this format alone takes fewer 4 KB pages than its chain."""
+    _, size, blocks, _ = FORMATS[name]
+    chain = 0
+    for level in range(max(width, height).bit_length()):
+        w, h = max(width >> level, 1), max(height >> level, 1)
+        chain += ((w + 3) // 4) * ((h + 3) // 4) * size if blocks else w * h * size
+    return (level0_bytes(name, width, height) + 4095) // 4096 < (chain + 4095) // 4096
+
+
+# ---- (look64) --dxt1: DXT1 from DXT5 or DXT3 where the alpha is not wanted ----
+
+def dxt_alpha_opaque(rows, name):
+    """True if every texel of these DXT5 or DXT3 blocks (row order, 16 bytes a block) has alpha 255."""
+    if name == "DXT3":
+        return all(rows[o:o + 8] == b"\xff" * 8 for o in range(0, len(rows), 16))
+    for o in range(0, len(rows), 16):
+        palette = pixels._alpha_palette(rows[o], rows[o + 1])
+        bad = [k for k in range(8) if palette[k] != 255]
+        if not bad:
+            continue
+        if len(bad) == 8:
+            return False
+        codes = int.from_bytes(rows[o + 2:o + 8], "little")
+        for i in range(16):
+            if (codes >> (3 * i)) & 7 in bad:
+                return False
+    return True
+
+
+def dxt_to_dxt1(rows):
+    """DXT5 or DXT3 blocks (16 bytes, row order) -> DXT1 blocks of the same colours, alpha 255: each block's colour
+    half, which DXT5 and DXT3 always read in DXT1's four-colour mode. DXT1 reads four colours only when the first end
+    is the larger: where it is not, the ends trade places and every code its partner (0 and 1, 2 and 3: the two
+    thirds trade too, (2a + b) / 3 being (b + 2a) / 3); where both ends are one colour, every code 0 (all four codes
+    are that colour in DXT5, and code 3 would be DXT1's transparent black)."""
+    out = bytearray(len(rows) // 2)
+    for o in range(0, len(rows), 16):
+        c0 = rows[o + 8] | rows[o + 9] << 8
+        c1 = rows[o + 10] | rows[o + 11] << 8
+        codes = int.from_bytes(rows[o + 12:o + 16], "little")
+        if c0 < c1:
+            c0, c1, codes = c1, c0, codes ^ 0x55555555
+        elif c0 == c1:
+            codes = 0
+        p = o // 2
+        out[p:p + 8] = bytes((c0 & 255, c0 >> 8, c1 & 255, c1 >> 8)) + codes.to_bytes(4, "little")
+    return bytes(out)
+
+
+def settle_dxt1(name, levels, dxt1, word):
+    """levels: [(width, height, row-order blocks)] of a texture about to be laid out. A DXT5 or DXT3 texture becomes
+    DXT1 when dxt1 is "unused" (nothing the console draws reads its alpha: h3x_policy.alpha_unused) or "opaque" and
+    its alpha is 255 in every level. Returns (name, levels, format word)."""
+    if name not in ("DXT5", "DXT3") or dxt1 not in ("unused", "opaque"):
+        return name, levels, word
+    if dxt1 == "opaque" and not all(dxt_alpha_opaque(data, name) for _, _, data in levels):
+        return name, levels, word
+    return "DXT1", [(w, h, dxt_to_dxt1(data)) for w, h, data in levels], format_word("DXT1")
 
 
 # ---- --npot power2: a texture whose sides are not powers of two, made one whose sides are ----
@@ -359,7 +430,7 @@ def power2_size(width, height, limit):
     return (a, b) if width >= height else (b, a)
 
 
-def build_power2(d3d_format, full_width, full_height, source_levels, read, width, height):
+def build_power2(d3d_format, full_width, full_height, source_levels, read, width, height, dxt1=None):
     """As build(), for a texture whose sides are not powers of two (--npot power2): level 0 is the smallest retail
     level that is no smaller than width x height on either side (the largest, if none is), resampled to width x
     height (h3x_pixels.resize); the levels under it are made by halving. Written as any texture with sides that are
@@ -381,5 +452,7 @@ def build_power2(d3d_format, full_width, full_height, source_levels, read, width
         lw, lh = max(width >> level, 1), max(height >> level, 1)
         if level:
             image = pixels.halve(image)
-        out.append(lay_out_level(name, lw, lh, encode_plain(name, lw, lh, image.planes), False))
-    return b"".join(out), name, count, format_word(name, constants)
+        out.append((lw, lh, encode_plain(name, lw, lh, image.planes)))
+    # (look64) --dxt1: DXT5 or DXT3 made DXT1 where the alpha is not wanted (settle_dxt1)
+    name, out, word = settle_dxt1(name, out, dxt1, format_word(name, constants))
+    return b"".join(lay_out_level(name, lw, lh, data, False) for lw, lh, data in out), name, count, word

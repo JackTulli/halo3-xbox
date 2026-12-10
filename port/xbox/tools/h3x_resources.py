@@ -982,6 +982,21 @@ def main():
                         help="a larger limit for the colour maps (policy classes base and other) of the bitmap tags whose "
                              "name matches: a family of models by its path (--raise 'objects\\vehicles\\*=128'), whose "
                              "bump and other maps keep what their classes give them (may be repeated; the first match counts)")
+    parser.add_argument("--one-level", action="append", default=[], metavar="GROUP",
+                        help="(look64) a texture in the console's layout all of whose users are tags of these "
+                             "groups (prt3, decs, lens, ...; commas or repeated) keeps level 0 alone where its "
+                             "mipmaps take a 4 KB page of their own")
+    # (look64, 2026-12-03)
+    parser.add_argument("--dxt1", choices=("off", "opaque", "auto"), default="off",
+                        help="a DXT5 or DXT3 texture written in the console's layout becomes DXT1 (half the bytes, the "
+                             "same colours, alpha 255): opaque: when its alpha is 255 in every level it keeps; auto: "
+                             "also when nothing the console draws reads its alpha (h3x_policy.alpha_unused: only "
+                             "opaque common shaders without the alpha test use it, as their base map); off (default)")
+    parser.add_argument("--weapon-side", action="append", default=[], metavar="GLOB=N",
+                        help="the size of the weapons' textures the console draws, first and third person alike: "
+                             "the colour and change colour maps, and the glows, screens and meters drawn as a "
+                             "material's first map (h3x_policy.first_maps), of the bitmap tags whose name matches, "
+                             "whatever their class and --fp-side give (may be repeated; the first match counts)")
     parser.add_argument("--npot", choices=("power2", "power2-down", "rows"), default="power2",
                         help="a 3D surface's texture whose sides are not powers of two (768, 640, 384): power2 (default): "
                              "resampled to the largest powers of two within its limit, with all its levels and its blocks; "
@@ -1009,6 +1024,10 @@ def main():
     try:
         options.side = [(text.rsplit("=", 1)[0], int(text.rsplit("=", 1)[1])) for text in options.side]
         options.raise_side = [(text.rsplit("=", 1)[0], int(text.rsplit("=", 1)[1])) for text in options.raise_side]
+        # (look64) --weapon-side GLOB=N
+        options.weapon_side = [(text.rsplit("=", 1)[0], int(text.rsplit("=", 1)[1])) for text in options.weapon_side]
+        # (look64) --one-level GROUP[,GROUP...]
+        options.one_level = {g.lower() for text in options.one_level for g in text.split(",") if g}
     except (IndexError, ValueError):
         parser.error("--side and --raise take GLOB=N")
     lines = []

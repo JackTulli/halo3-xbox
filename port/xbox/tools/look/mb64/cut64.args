@@ -1,0 +1,25 @@
+# cut64.args: the objects every 64 MB multiplayer map leaves out (h3x_objcut.py, fit64). Cut means: no placement of
+# any kind, no entry in Forge's lists, no data for the resources only they lead to (models, textures, animations);
+# their collision and physics models stay as bytes of the tag section, which a 64 MB console pages from the disk and
+# never touches once nothing is placed.
+#
+# props and crates with no part in play: barrels, drums, generators, radios, stools, ammo crates, cones, sawhorses,
+# pallets, jersey barriers, packing crates, antenna masts, the resupply capsules and their panels, sword holders
+--cut=objects\gear\*
+# Forge's blocks and walls (each map's default variant places two of each, out of play)
+--cut=objects\multi\box_*
+--cut=objects\multi\wall_*
+# ambient sounds placed in the level (no sound data on a 64 MB map: the bank has none of them)
+--cut=sound\*
+# kept whatever the patterns above say: ONE explosive type a map (they explode: a weapon in play). The human fusion
+# coil where the map holds it: every other coil, the Covenant plasma battery, the Forerunner power cores (the same
+# fusion coil explosion) and the propane tank become it (Construct's 13 power cores, Shrine's 2 batteries)
+--keep=objects\gear\human\military\fusion_coil\fusion_coil
+--repoint=objects\gear\*fusion_coil*=objects\gear\human\military\fusion_coil\fusion_coil
+--repoint=objects\gear\covenant\military\battery\battery=objects\gear\human\military\fusion_coil\fusion_coil
+--repoint=objects\gear\forerunner\power_core_for*=objects\gear\human\military\fusion_coil\fusion_coil
+--repoint=objects\gear\human\industrial\propane_tank\propane_tank=objects\gear\human\military\fusion_coil\fusion_coil
+# where it does not (Guardian, Snowbound: --repoint passes over a target the map lacks, and the first that takes a
+# name wins), the Covenant plasma battery, which the power cores become
+--keep=objects\gear\covenant\military\battery\battery
+--repoint=objects\gear\forerunner\power_core_for*=objects\gear\covenant\military\battery\battery

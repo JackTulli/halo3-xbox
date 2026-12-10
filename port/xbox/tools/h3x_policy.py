@@ -214,6 +214,90 @@ def allowance(classes, sizes, options):
     return best[1], best[2], best[3]
 
 
+# ---- (look64, 2026-12-03) whose alpha the console reads, and the maps it draws as a material's first ----
+
+_DETAILS = {}
+
+
+def material_details(path):
+    """bitmap tag index -> [(group, parameter, blend mode, flags, material tag name, the material has a base map,
+    the texture's index in the material)]: every use by a material's postprocess block. Blend mode and flags at
+    +0x68 of the postprocess block, as render_mesh.cpp reads them (alpha_blend_mode; flags & 2 the alpha test)."""
+    if path in _DETAILS:
+        return _DETAILS[path]
+    import h3mat
+    materials = h3mat.Materials(path)
+    strings = materials.strings
+    raw = {}
+    for tag in materials.tags.values():
+        if tag[1] == "rmt2":
+            o = materials.map.at(tag[3], 0x78)
+            count, at = materials.block(o + 0x6C)
+            raw[tag[0]] = [struct.unpack_from(">I", materials.t, at + 4 * i)[0] for i in range(count)] if at is not None else []
+    ids = Counter(value for values in raw.values() for value in values)
+    shift = 0x75A
+    anchor = [i for i, s in enumerate(strings) if s == "base_map"]
+    if anchor and ids and not any(v >> 16 == 0 and v + shift < len(strings) and strings[v + shift] == "base_map" for v in ids):
+        shift = anchor[0] - ids.most_common(1)[0][0]
+
+    def text(value):
+        at = (value & 0xFFFF) + shift
+        return strings[at] if (value >> 16) & 0xFF == 0 and 0 <= at < len(strings) else f"?{value:08x}"
+
+    out = defaultdict(list)
+    for tag in materials.tags.values():
+        group = tag[1]
+        if not group.startswith("rm") or group in NOT_MATERIALS:
+            continue
+        o = materials.map.at(tag[3], 0x34)
+        if o is None:
+            continue
+        count, at = materials.block(o + 0x28)
+        if at is None:
+            continue
+        _, _, template = materials.reference(at)
+        names = [text(value) for value in raw.get(template[0], [])] if template else []
+        texture_count, textures_at = materials.block(at + 0x10)
+        blend, flags = struct.unpack_from(">ii", materials.t, at + 0x68)
+        found = []
+        for i in range(texture_count if textures_at is not None else 0):
+            _, handle, bitmap = materials.reference(textures_at + i * 0x18)
+            found.append((i, names[i] if i < len(names) else f"#{i}", bitmap))
+        has_base = any(bitmap and name.lower().startswith("base_map") for i, name, bitmap in found)
+        for i, name, bitmap in found:
+            if bitmap:
+                out[bitmap[0]].append((group, name, blend, flags, tag[2], has_base, i))
+    _DETAILS[path] = out
+    return out
+
+
+def alpha_unused(path, users):
+    """The bitmap tags whose alpha the console's renderer never reads: every use is the base map of a common shader
+    ('rmsh') that is opaque (blend mode 0), without the alpha test (flags & 2) and not a sky's, and no tag but
+    materials names the bitmap (users: bitmap tag index -> the groups of the tags that name it). The renderer reads
+    a base map's alpha to cut out (the alpha test), to blend, and on the sky's layers; a glow's weight is the alpha
+    of a material's first map when it has no base map (render_mesh.cpp, port/xbox/render/xr_game.c); the frame keeps
+    no alpha of its own."""
+    slash = chr(92)
+    out = set()
+    for tag, uses in material_details(path).items():
+        groups = users.get(tag)
+        if not uses or groups is None or any(not (g.startswith("rm") and g not in NOT_MATERIALS) for g in groups):
+            continue
+        if all(group == "rmsh" and name.lower().startswith("base_map") and blend == 0 and not flags & 2 and
+               slash + "sky" + slash not in (material or "").lower() for group, name, blend, flags, material, _, _ in uses):
+            out.add(tag)
+    return out
+
+
+def first_maps(path):
+    """The bitmap tags drawn as the first map of a material that has no base map: the glows, screens and meters that
+    render_mesh.cpp port_xbox_shader_options draws from a constant-albedo material's texture 0 (the assault rifle's
+    display, the sniper rifle's scope screen, the carbine's and plasma weapons' meters)."""
+    return {tag for tag, uses in material_details(path).items()
+            if any(index == 0 and not has_base for _, _, _, _, _, has_base, index in uses)}
+
+
 def main():
     from h3x_map import MapFile
     path = sys.argv[1]

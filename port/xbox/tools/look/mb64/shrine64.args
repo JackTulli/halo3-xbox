@@ -1,0 +1,15 @@
+# shrine64.args: Sandtrap for a console of 64 MB (fit64), after base64.args and cut64.args.
+# Cut: the crashed frigate (a backdrop model: drawn and nothing else), the 35 marine beacons, the vehicle pallets, the
+# crashed briefcase.
+# Kept: the sandbag walls and the large barricades (cover in play: kept from cut64.args' objects\gear\*), the large
+# packing crates (cover), the Phantom wreck's pieces (cover with collision), the Elephants, the defenders, the Banshee,
+# Choppers, Mongooses, Warthogs and turrets, the jump pads, every objective marker.
+--cut=objects\cinematics\human\frigate\*
+--cut=objects\levels\multi\shrine\marinebeacon\*
+--cut=objects\scenery\human\military\*_drop_palette\*
+--cut=objects\levels\solo\020_base\computer_briefcase_small\*
+--keep=objects\gear\human\military\sandbag_*
+--keep=objects\gear\human\military\barricade_large\*
+--keep=objects\gear\human\military\crate_packing_giant\*
+# the covenant plasma batteries explode like the fusion coils: one explosive type, the human coil
+--repoint=objects\gear\covenant\military\battery\*=objects\gear\human\military\fusion_coil\fusion_coil

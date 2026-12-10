@@ -1,0 +1,21 @@
+# salvation68.args (look64, written by choose68.py): the level textures raised on this map at 64 MB, every one
+# a base map whose alpha nothing reads, so written DXT1 (look68.args' --dxt1 auto).
+# maps67's textures 3552 KB on 4 KB; with look68 + weapons64 and no raise 3172 KB
+# (--one-level's 352 KB taken off, estimated);
+# these raises add 208 KB (estimated): 3380 KB, 172 KB under maps67.
+# the map's main floor and wall at 256
+--raise=levels\multi\salvation\bitmaps\panel_cust_arch_int_dif=256
+--raise=levels\multi\salvation\bitmaps\panel_plate_dif=256
+# more of the map's own floors and walls at 256, with what the budget had left
+--raise=levels\multi\salvation\bitmaps\panel_floor_hex_dif=256
+--raise=levels\multi\salvation\bitmaps\panel_tech_trim_dif=256
+--raise=levels\multi\salvation\bitmaps\waste_wall_wedge_diffuse=256
+# the first-person arms and the Spartan's body (every map)
+--raise=objects\characters\masterchief\bitmaps\masterchief=128
+--raise=objects\characters\masterchief\fp\bitmaps\efp_arms_x=128
+--raise=objects\characters\masterchief\fp\bitmaps\efp_mp_arms_x=128
+# to 128 while the budget lasts (the map's own folder, floors and walls, larger authored first)
+--raise=levels\multi\salvation\bitmaps\waste_beam_diffuse=128
+--raise=objects\levels\multi\salvation\bitmaps\altar_holo_projector_dif=128
+# the map's own objects, then the vehicles, to 128 with what was left
+--raise=objects\levels\multi\salvation\bitmaps\grav_platform_dif=128

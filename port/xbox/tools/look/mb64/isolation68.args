@@ -1,0 +1,39 @@
+# isolation68.args (look64, written by choose68.py): the level textures raised on this map at 64 MB, every one
+# a base map whose alpha nothing reads, so written DXT1 (look68.args' --dxt1 auto).
+# maps67's textures 4944 KB on 4 KB; with look68 + weapons64 and no raise 4532 KB
+# (--one-level's 396 KB taken off, estimated);
+# these raises add 272 KB (estimated): 4804 KB, 140 KB under maps67.
+# the map's main floor and wall at 256
+--raise=levels\multi\isolation\bitmaps\cust_wall_throne_dif=256
+--raise=levels\multi\riverworld\bitmaps\cliff_rock_base_brown=256
+# more of the map's own floors and walls at 256, with what the budget had left
+--raise=levels\multi\isolation\bitmaps\cust_wall_top_dif=256
+--raise=levels\multi\isolation\bitmaps\cust_wall_trim_dif=256
+# the first-person arms and the Spartan's body (every map)
+--raise=objects\characters\masterchief\bitmaps\masterchief=128
+--raise=objects\characters\masterchief\fp\bitmaps\efp_arms_x=128
+--raise=objects\characters\masterchief\fp\bitmaps\efp_mp_arms_x=128
+# raises that cost nothing on 4 KB pages
+--raise=levels\multi\deadlock\bitmaps\deadlock_tree_barkc=128
+--raise=levels\multi\isolation\bitmaps\cust_fins_front_dif=128
+--raise=levels\multi\isolation\bitmaps\tech_for_lines_dif=128
+# to 128 while the budget lasts (the map's own folder, floors and walls, larger authored first)
+--raise=levels\multi\salvation\bitmaps\waste_beam_diffuse=128
+--raise=levels\shared\bitmaps\flood\flood_temp_skin2=128
+--raise=levels\solo\110_hc\bitmaps\flood\floodplate_a=128
+--raise=levels\solo\110_hc\bitmaps\flood\floodplate_b=128
+--raise=levels\solo\110_hc\bitmaps\flood\floodplate_c=128
+# the map's own objects, then the vehicles, to 128 with what was left
+--raise=objects\vehicles\banshee\bitmaps\banshee=128
+--raise=objects\vehicles\banshee\bitmaps\blown_open_banshee=128
+--raise=objects\vehicles\banshee\bitmaps\torn_up_banshee=128
+--raise=objects\vehicles\brute_chopper\bitmaps\brute_chopper_damage=128
+--raise=objects\vehicles\ghost\bitmaps\blown_open=128
+--raise=objects\vehicles\ghost\bitmaps\ghost=128
+--raise=objects\vehicles\ghost\bitmaps\torn_up=128
+--raise=objects\vehicles\mauler\bitmaps\blown_open_mauler=128
+--raise=objects\vehicles\warthog\bitmaps\hub=128
+--raise=objects\vehicles\warthog\bitmaps\warthog_damage=128
+--raise=objects\vehicles\warthog\turrets\gauss\bitmaps\gauss=128
+--raise=objects\vehicles\warthog\turrets\gauss\bitmaps\gauss_extra=128
+--raise=objects\vehicles\wraith\bitmaps\wraith_blown_open=128

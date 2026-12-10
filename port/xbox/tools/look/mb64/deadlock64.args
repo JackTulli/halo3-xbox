@@ -1,0 +1,19 @@
+# deadlock64.args: High Ground for a console of 64 MB (fit64), after base64.args and cut64.args.
+# Cut (drawn and nothing else): the falling leaves, the office table, the Mongoose pallets, the fired resupply capsules
+# (cut64.args takes their panels), the loose tires.
+# Kept: the gate and its lever and monitors, the chain-link gates, the pipe blocks and the wall hatch (each closes or
+# opens a route), the nut blockers, the armory shelves (cover inside the base), the Ghosts, Mongooses and the turret,
+# every objective marker.
+--cut=levels\shared\widgets\deadlock_leaves*
+--cut=objects\gear\human\residential\*
+--cut=objects\scenery\human\military\mongoose_drop_palette\*
+--cut=objects\vehicles\warthog\garbage\tire\*
+# FORGE-ONLY VEHICLES (a 64 MB cut of a feature, not of decoration): no game type places a Warthog, Chopper, Prowler,
+# Wraith or Scorpion on High Ground; only Forge offers them, and their models alone are 2.8 MB of the page cache's
+# memory part (biggest64.py), which the map is over by 1.8 MB at HALO3_XBOX_TAG_MEMORY_KB=3072. Forge keeps the Ghost
+# and the Mongoose, which the game types place.
+--cut-forge-only=objects\vehicles\warthog\*
+--cut-forge-only=objects\vehicles\brute_chopper\*
+--cut-forge-only=objects\vehicles\mauler\*
+--cut-forge-only=objects\vehicles\wraith\*
+--cut-forge-only=objects\vehicles\scorpion\*

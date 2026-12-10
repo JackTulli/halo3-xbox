@@ -1,0 +1,14 @@
+# mainmenu64.args: the main menu for a console of 64 MB (fit64; the options of small64's menu, which
+# played on the 64 MB rig): no sound data (the bank plays the menu's music), the HUD/menu bitmaps halved once, no bump
+# data, emblems at 32, no Elite in the menu's scene (its three Elite bipeds are not placed).
+--sound=none
+--ui-halve=1
+--policy=bump=none
+--side=ui\halox\common\common_bitmaps\emblems=32
+--side=ui\halox\start_menu\panes\common\start_menu_emblems_ui=32
+--drop=objects\characters\elite\*
+--drop=objects\characters\dervish\*
+--drop=levels\ui\mainmenu\objects\elite_cheap\*
+--unplace=objects\characters\elite\*
+--unplace=objects\characters\dervish\*
+--unplace=levels\ui\mainmenu\objects\elite_cheap\*

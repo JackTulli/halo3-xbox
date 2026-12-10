@@ -1,0 +1,26 @@
+# zanzibar64.args: Last Resort for a console of 64 MB (fit64), after base64.args and cut64.args.
+# Cut (drawn and nothing else): the dome lights, the hinge lights, the crane, the awnings, the palm bushes, the vehicle
+# pallets, the forklift.
+# Kept: the sandbag walls and large packing crates (cover: kept from cut64.args' objects\gear\*), the battle shields,
+# the palm trees (cover, with collision), the wind wheel (it kills), the house gate, its control and the barricade
+# (routes), the Ghost, Mongooses, Warthog and turrets, every objective marker.
+--cut=objects\levels\multi\zanzibar\dome_light\*
+--cut=objects\levels\multi\zanzibar\hinge_light\*
+--cut=objects\levels\multi\zanzibar\main_crane\*
+--cut=objects\levels\multi\zanzibar\awning_def\*
+--cut=objects\levels\multi\zanzibar\foliage\plant_bush_*
+--cut=objects\levels\solo\010_jungle\foliage\plant_bush_*
+--cut=objects\scenery\human\military\*_drop_palette\*
+--cut=objects\vehicles\civilian\forklift\*
+# FORGE-ONLY VEHICLES (a 64 MB cut of a feature, not of decoration): no game type places a Scorpion or a Gauss
+# Warthog on Last Resort; only Forge offers them (0.9 MB of the page cache's memory part, biggest64.py, which the map is
+# over by 1.0 MB at HALO3_XBOX_TAG_MEMORY_KB=3072). The placed Warthog keeps its chaingun and troop bed.
+--cut-forge-only=objects\vehicles\scorpion\*
+--cut-forge-only=objects\vehicles\warthog\turrets\gauss\*
+--cut-forge-only=objects\vehicles\warthog\warthog_gauss*
+# and the equipment only Forge offers here (the trip mine and the regenerator: no game type places them; 0.1 MB more
+# off the memory part, which the vehicles above left 101 KB over)
+--cut-forge-only=objects\equipment\tripmine*
+--cut-forge-only=objects\equipment\regenerator*
+--keep=objects\gear\human\military\sandbag_*
+--keep=objects\gear\human\military\crate_packing_giant\*

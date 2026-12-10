@@ -1,0 +1,76 @@
+# zanzibar68.args (look64, written by choose68.py): the level textures raised on this map at 64 MB, every one
+# a base map whose alpha nothing reads, so written DXT1 (look68.args' --dxt1 auto).
+# maps67's textures 5584 KB on 4 KB; with look68 + weapons64 and no raise 4912 KB
+# (--one-level's 400 KB taken off, estimated);
+# these raises add 576 KB (estimated): 5488 KB, 96 KB under maps67.
+# the map's main floor and wall at 256
+--raise=levels\multi\zanzibar\bitmaps\seawallpavingstones_diff=256
+--raise=levels\multi\zanzibar\bitmaps\zan_concrete_wall_a_dif=256
+# more of the map's own floors and walls at 256, with what the budget had left
+--raise=levels\multi\zanzibar\bitmaps\beach_rock_rough=256
+--raise=levels\multi\zanzibar\bitmaps\metal_floorplate_a_01=256
+--raise=levels\multi\zanzibar\bitmaps\metal_floorplate_b_01=256
+# the first-person arms and the Spartan's body (every map)
+--raise=objects\characters\masterchief\fp\bitmaps\efp_arms_x=128
+--raise=objects\characters\masterchief\fp\bitmaps\efp_mp_arms_x=128
+# raises that cost nothing on 4 KB pages
+--raise=levels\multi\zanzibar\bitmaps\palm_frond_a_dif=128
+--raise=levels\solo\010_jungle\bitmaps\tree_barkb=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_b_trim=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_c_walkway_trim=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_factory_outerpanel_c=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_floortrim_01=128
+# to 128 while the budget lasts (the map's own folder, floors and walls, larger authored first)
+--raise=levels\multi\deadlock\bitmaps\deadlock_concrete_rubble_dif=128
+--raise=levels\multi\deadlock\bitmaps\deadlock_concrete_wall_d=128
+--raise=levels\multi\zanzibar\bitmaps\campforman_diffuse=128
+--raise=levels\multi\zanzibar\bitmaps\cowling_dif=128
+--raise=levels\multi\zanzibar\bitmaps\hb_lightfix_03_diffuse=128
+--raise=levels\multi\zanzibar\bitmaps\metal_doodad_a=128
+--raise=levels\multi\zanzibar\bitmaps\metal_factory_ibeam_diff=128
+--raise=levels\multi\zanzibar\bitmaps\palmtree_bark=128
+--raise=levels\multi\zanzibar\bitmaps\seawallbrickrubble_diff=128
+--raise=levels\multi\zanzibar\bitmaps\seawalltrimstone02_diff=128
+--raise=levels\multi\zanzibar\bitmaps\seawalltrimstone_diff=128
+--raise=levels\multi\zanzibar\bitmaps\seawallwalktrim_diff=128
+--raise=levels\multi\zanzibar\bitmaps\zan_cementlot_overlay=128
+--raise=levels\multi\zanzibar\bitmaps\zan_metal_red_streak_topcrud_a_dif=128
+--raise=levels\multi\zanzibar\bitmaps\zan_transformer=128
+--raise=levels\multi\zanzibar\bitmaps\zangen01_dif=128
+--raise=levels\shared\bitmaps\multi\metal_greytech=128
+--raise=levels\shared\bitmaps\nature\earth_vegetation\bark_jungle4=128
+--raise=levels\solo\010_jungle\bitmaps\metal\metal_rust_detail=128
+--raise=levels\solo\010_jungle\bitmaps\tech\tech_generator=128
+--raise=levels\solo\010_jungle\bitmaps\tree_barka=128
+--raise=levels\solo\020_base\bitmaps\hb_lightfix_03_diffuse=128
+--raise=levels\solo\020_base\bitmaps\hb_metal_green=128
+--raise=levels\solo\020_base\bitmaps\hb_metal_red=128
+--raise=levels\solo\030_outskirts\bitmaps\rusty_pipe_dif=128
+--raise=levels\solo\040_voi\bitmaps\concrete\asphalt_a_diffuse=128
+--raise=levels\solo\040_voi\bitmaps\concrete\concrete_d_bottomtrim=128
+--raise=levels\solo\040_voi\bitmaps\metals\docktower_unwrap_a=128
+--raise=levels\solo\040_voi\bitmaps\metals\hb_metal_steel_grey=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_d_painted_yellow=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_doodad_a=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_e_factory_wall_support_a=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_factory_outerpanel_a=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_factory_outerpanel_d=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_factory_outerpanel_f=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_factory_outerpanel_g=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_factory_outerpanel_i=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_floorplate_a_01=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_g_yellowstripes=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_i_generic_cruddy=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_k_wireholder_inset_overframe=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_l_generic_boltedge=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_m_cooling_conditioner=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_panel_garage_door=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_rustbucket_b=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_small_door_unwrap=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_trim_c=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_trim_d=128
+--raise=levels\solo\040_voi\bitmaps\tech\metal_panel_human_tech_a=128
+--raise=objects\levels\multi\zanzibar\bitmaps\zan_nosecone=128
+# the map's own objects, then the vehicles, to 128 with what was left
+--raise=objects\levels\multi\zanzibar\bitmaps\big_wheel=128
+--raise=objects\levels\multi\zanzibar\bitmaps\carbon_blade=128

@@ -78,7 +78,7 @@ def write_level(layout, level, layer, out, address, blocks):
 class Shape:
     """What becomes of one texture of a resource."""
     __slots__ = ("texture", "drop", "width", "height", "levels", "method", "halvings", "cls", "word", "native", "filtered",
-                 "power2")
+                 "power2", "dxt1")
 
     def __init__(self, texture):
         self.texture = texture
@@ -87,6 +87,7 @@ class Shape:
         self.cls, self.word, self.native = "", texture.d3d_format, None
         self.filtered = False       # made from level 0 by the box filter alone, not from the retail texture's own levels
         self.power2 = False         # --npot power2: resampled to sides that are powers of two (h3x_native.build_power2)
+        self.dxt1 = None            # (look64) --dxt1: "unused" or "opaque" (h3x_native.settle_dxt1)
 
 
 class Cut:
@@ -225,6 +226,16 @@ def allowances(textures, options, classes, sizes):
         elif t.tag in getattr(options, "first_person_all", ()) and cls in ("base", "self_illum", "other", "change_color") \
                 and isinstance(limit, int) and not by_area and limit < getattr(options, "fp_floor", 0):
             cls, limit = "first_person", options.fp_floor
+        # (look64) --weapon-side GLOB=N: the weapons' textures the console draws, first and third person alike:
+        # their colour and change colour maps and the glows, screens and meters drawn as a material's first map
+        # (h3x_policy.first_maps), at N whatever their class and --fp-side give. The first match counts.
+        if getattr(options, "weapon_side", None) and t.type == 0 and t.pair_index is None and isinstance(limit, int) \
+                and not by_area and (cls in ("base", "other", "change_color", "first_person") or
+                                     t.tag in getattr(options, "drawn_first_maps", ())):
+            for pattern, side in options.weapon_side:
+                if fnmatch.fnmatchcase(t.tag_name.lower(), pattern.lower()):
+                    cls, limit = "weapon", side
+                    break
         if t.pair_index is not None and isinstance(limit, int) and not by_area:
             limit = min(limit, options.pair_side)
         allow[id(t)] = (cls, limit, by_area)
@@ -245,6 +256,11 @@ def allowances(textures, options, classes, sizes):
             else:
                 authored.add(at)
     return allow, authored, shared
+
+
+# (look64) --one-level: the shapes that keep level 0 alone, by id (shape_of marks them, build() keeps it; the
+# shape is kept here too, so that its id is never reused by another shape while the conversion runs)
+_ONE_LEVEL = {}
 
 
 def shape_of(texture, options, lone, classes, sizes, allow):
@@ -311,6 +327,13 @@ def shape_of(texture, options, lone, classes, sizes, allow):
         shape.drop, shape.width, shape.height, shape.method = drop, width, height, "native"
         shape.levels = h3x_native.level_count(width, height)
         shape.native = h3x_native.target(t.d3d_format, width, height)
+        # (look64) --one-level GROUP: an effect's texture (every user of one of these groups) keeps level 0
+        # alone where its mipmaps take a 4 KB page of their own
+        if getattr(options, "one_level", None) and shape.levels > 1 and getattr(t, "users", None) and \
+                all(u.lower() in options.one_level for u in t.users) and \
+                h3x_native.one_level_saves(shape.native[0], width, height):
+            _ONE_LEVEL[id(shape)] = shape
+            shape.levels = 1        # (the plan's shared bitmap_data records count it so)
         return shape
     if drop <= t.levels - 1:
         levels, method, halvings = t.levels - drop, "copy", 0
@@ -346,6 +369,12 @@ def plan(m, textures, options, fixups):
         sizes = h3x_policy.table(options)
         if getattr(options, "fp_side", 0) > options.texture_side:
             options.first_person_bitmaps, options.first_person_models = first_person(m, textures, options, classes, sizes)
+    # (look64) the maps drawn as a material's first map (--weapon-side), the bitmaps whose alpha nothing reads (--dxt1)
+    if classes is not None and getattr(options, "weapon_side", None):
+        options.drawn_first_maps = h3x_policy.first_maps(m.path)
+    alpha_free = set()
+    if classes is not None and getattr(options, "dxt1", "off") == "auto":
+        alpha_free = h3x_policy.alpha_unused(m.path, {t.tag: t.users for t in textures})
     allow, authored, shared = allowances(textures, options, classes, sizes)
     uncounted = set()
     cuts = []
@@ -416,6 +445,11 @@ def plan(m, textures, options, fixups):
             strings = [c for c in candidates if isinstance(c, str)]
             first = strings[0] if strings else max(candidates, key=lambda c: c.drop)
             shapes = [first]
+            # (look64) --one-level: only when every bitmap that shares the resource is an effect's
+            if not strings and _ONE_LEVEL.get(id(first)) is first and \
+                    any(_ONE_LEVEL.get(id(c)) is not c for c in candidates):
+                del _ONE_LEVEL[id(first)]
+                first.levels = h3x_native.level_count(first.width, first.height)
         problem = next((s for s in shapes if isinstance(s, str)), None)
         if problem:
             cut.reason = problem
@@ -435,6 +469,9 @@ def plan(m, textures, options, fixups):
         cut.shapes = shapes
         cut.method = "native" if shapes[0].method == "native" else \
             "resample" if any(s.method == "resample" for s in shapes) else "copy"
+        # (look64) --dxt1: which DXT5 or DXT3 texture may become DXT1 (h3x_native.settle_dxt1)
+        if cut.method == "native" and getattr(options, "dxt1", "off") != "off":
+            shapes[0].dxt1 = "unused" if alpha_free and all(x.tag in alpha_free for x in group) else "opaque"
         # a texture resampled to powers of two no longer has the shape its bitmap_data states: the record keeps the
         # retail width and height (sprites, lens flares and light gels take a bitmap's proportions from them)
         if any(s.power2 for s in shapes):
@@ -515,11 +552,16 @@ def build(cut, primary, secondary):
                 return read_level(source, level, 0, parts[part], address)
             if shape.power2:
                 data, name, count, word = h3x_native.build_power2(t.d3d_format, t.width, t.height, t.levels, read,
-                                                                  shape.width, shape.height)
+                                                                  shape.width, shape.height, dxt1=shape.dxt1)
             else:
                 data, name, count, word = h3x_native.build(t.d3d_format, t.width, t.height, shape.drop,
-                                                           1 if shape.filtered else t.levels, read)
+                                                           1 if shape.filtered else t.levels, read, dxt1=shape.dxt1)
             shape.levels, shape.word = count, word
+            if shape.native and name != shape.native[0]:     # (look64) --dxt1
+                shape.native = (name, "dxt1 " + shape.dxt1)
+            if _ONE_LEVEL.get(id(shape)) is shape and count > 1:     # (look64) --one-level: level 0 alone
+                data = data[:h3x_native.level0_bytes(name, shape.width, shape.height)]
+                shape.levels = 1
             cut.new_primary = len(data)
             return data
         target = xenos.Layout(t.d3d_format, t.type, shape.width, shape.height, t.depth, shape.levels)
@@ -618,7 +660,17 @@ def summary(cuts, required, log):
     for cut in cuts:
         if cut.method == "native":
             formats[cut.shapes[0].native[0] + (" (decoded)" if cut.shapes[0].native[1] == "decode" else
-                                              " (from DXN)" if cut.shapes[0].native[1] == "dxn" else "")] += 1
+                                              " (from DXN)" if cut.shapes[0].native[1] == "dxn" else
+                                              " (--dxt1, its alpha read by nothing)" if cut.shapes[0].native[1] == "dxt1 unused" else
+                                              " (--dxt1, its alpha all 255)" if cut.shapes[0].native[1] == "dxt1 opaque" else "")] += 1
+    # (look64) what --dxt1 saved: a DXT5 or DXT3 texture is twice its DXT1's bytes
+    made = [c for c in cuts if c.method == "native" and c.shapes[0].native and str(c.shapes[0].native[1]).startswith("dxt1 ")]
+    if made:
+        r4 = lambda n: (n + 4095) & ~4095   # noqa: E731
+        unused = sum(1 for c in made if c.shapes[0].native[1] == "dxt1 unused")
+        log(f"--dxt1: {len(made)} textures DXT1 instead of DXT5 or DXT3 ({unused} whose alpha nothing reads, "
+            f"{len(made) - unused} whose alpha is all 255): "
+            f"{sum(r4(2 * c.new_primary) - r4(c.new_primary) for c in made) // 1024} KB less on 4 KB")
     if formats:
         log("console layout, by format: " + ", ".join(f"{name} {count}" for name, count in formats.most_common()))
     whole = Counter()

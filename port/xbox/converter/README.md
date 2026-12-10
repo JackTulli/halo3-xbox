@@ -1,0 +1,101 @@
+# The disc converter
+
+A program with a window that turns **your own** Halo 3 for Xbox 360 into a disc for the original Xbox. It
+converts every map and sound bank the way the tested discs were made, adds the console program, and writes a
+disc image (`.iso`), a folder for the console's hard disk, or both.
+
+No game data comes with the converter. It reads everything from your copy of Halo 3.
+
+![The converter's window](screenshot.png)
+
+## What you need
+
+- **Halo 3 for Xbox 360**: a disc image (`.iso`) of your disc, or a folder with the disc's files
+  (`default.xex` and the `maps` folder).
+- **Free disk space**: about 7.5 GB for the whole game as a disc image (10.5 GB with the hard-disk folder as
+  well), or 3 GB for a multiplayer disc (the 64 MB console's). The converter says how much it needs before it
+  starts.
+- **Time**: about 2 to 3 hours for the whole game on a 4-core PC, and about 45 minutes for multiplayer only.
+  You can use the PC meanwhile. If you stop it, the maps already converted are kept, and the next run goes on
+  from there.
+
+## Running it
+
+**Windows**: unzip `Halo3XboxConverter-<version>-windows.zip` anywhere and run `Halo3XboxConverter.exe`. The
+program is not signed, so Windows may say it "protected your PC": click **More info**, then **Run anyway**.
+
+**Linux and macOS**: unzip `Halo3XboxConverter-<version>-linux-macos.zip` and run
+
+```sh
+python3 Halo3XboxConverter.py
+```
+
+It needs Python 3.9 or newer with Tk (Debian and Ubuntu: `sudo apt install python3-tk`; macOS: the python.org
+installer has it). The two small native libraries come built for Linux. On macOS the converter builds them the
+first time with the Xcode command line tools (`xcode-select --install`).
+
+## In the window
+
+1. **Your Halo 3 for Xbox 360**: choose the disc image (or drop it on the window), or the folder of its files.
+   The line under it says whether all 23 maps were found.
+2. **Your console**:
+   - **128 MB**: campaign and multiplayer. This is for consoles with upgraded memory, or for xemu set to 128 MB
+     (xemu: Machine, Settings, System, Memory 128 MiB).
+   - **64 MB**: a console as it came from the shop. Multiplayer only, with smaller textures.
+   - **Processor**: keep **733 MHz** unless your console has a CPU upgrade. Then choose its speed, so that the
+     game's clock runs at the right rate.
+   - **Campaign** and **Multiplayer**: leave one out to make a smaller disc in less time.
+3. **Where it goes**:
+   - **Disc image**: an `.iso` for xemu, or to burn to a DVD.
+   - **Folder for the console's hard disk**: copy it to the console by FTP (for example to `E:\Games\Halo 3`)
+     and start `default.xbe` from your dashboard.
+   - **Work folder**: the converted maps are kept here, so a second disc (the other output, or after a stop)
+     takes minutes, not hours.
+
+Then click **Convert**. **Show the log** shows what is happening, and each map's full log is in the work folder's
+`logs` folder.
+
+## Command line
+
+The same converter without the window:
+
+```sh
+python3 Halo3XboxConverter.py --cli halo3.iso --iso "Halo 3 Xbox.iso" --console 128
+Halo3XboxConverter.exe --cli halo3.iso --folder "Halo 3 Xbox" --console 64 --log convert.log
+```
+
+Options: `--console 128|64`, `--cpu 733|933|1100|1400`, `--iso FILE`, `--folder DIR`, `--work DIR`,
+`--no-campaign`, `--no-multiplayer`, `--jobs N` (processes for the texture work; default: up to 4),
+`--discard-work` (delete the work folder at the end). The Windows program has no console, so give it `--log`
+to see its messages.
+
+## How it works
+
+For each map the converter runs the repository's own tools with the options the tested discs were made with
+([recipes.py](recipes.py)):
+
+- [h3x_resources.py](../tools/h3x_resources.py) cuts the textures down and re-tiles them for the NV2A, strips
+  geometry, re-bakes the lightmaps and repacks the map's resources. The option sets are in
+  [port/xbox/tools/look](../tools/look).
+- [h3x_sound.py](../tools/h3x_sound.py) transcodes the map's sounds into a bank the console streams.
+- The checksum salt the converted maps need is read from your disc's `default.xex`
+  ([xex_salt.py](xex_salt.py)).
+
+The disc is your disc's `shared.map`, fonts, map pictures and map information, the converted maps and banks,
+`default.xbe` (the console program for your choice of memory and processor, with Halo 3's title ID 4D5307E6 in its
+certificate, as [xbe_flags.py](../tools/xbe_flags.py) writes it at link time), and `halo3-xbox.txt` (its settings).
+[xiso_write.py](xiso_write.py) writes the image in the original Xbox's disc format, without other tools.
+
+The pages are compressed with zlib 1.3 ([port/xbox/tools/zlib](../tools/zlib), zlib licence) on every system,
+so every copy of the converter writes the same files. The converted maps and banks are byte for byte those of
+the build 77 (128 MB) and build 75 (64 MB) discs, except the main menu, where a newer tool keeps one first-person
+plasma rifle texture a little larger (20 KB).
+
+## Building the packages
+
+The converter runs from this folder as it is: `python3 converter_main.py`. The packages add the console
+programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`) and the two
+libraries (`port/xbox/lib`: `h3x_sound_dsp` from [h3x_sound_dsp.c](../tools/h3x_sound_dsp.c) with
+`port/sdk/audio/xma_decoder.c`, and `h3x_deflate` from [h3x_deflate.c](../tools/h3x_deflate.c) with the zlib
+sources). The Windows package is a PyInstaller folder (`--windowed --collect-all tkinterdnd2 --collect-data
+sv_ttk`, with `port/` added as data). `tkinterdnd2` (drag and drop) and `sv_ttk` (the dark theme) are optional.

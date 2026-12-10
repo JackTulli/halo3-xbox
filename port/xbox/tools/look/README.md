@@ -1,8 +1,9 @@
 # look: option sets for 128 MB consoles
 
 Files of arguments for `h3x_resources.py` (`@FILE`: one argument a line, `#` lines are comments; H3X_RESOURCES.md,
-"Sizes by path, the first person's floor, option files"). They only choose sizes and what is left out; nothing here
-is for a 64 MB console, whose maps are converted without them.
+"Sizes by path, the first person's floor, option files"). They only choose sizes and what is left out. The 64 MB
+console's option sets are in `mb64/`. The disc converter ([port/xbox/converter/recipes.py](../../converter/recipes.py))
+names which files each map of each disc is converted with.
 
 | file | what |
 |---|---|
@@ -12,6 +13,9 @@ is for a 64 MB console, whose maps are converted without them.
 | `drop_elite.args` | no Elite in a level: its models, animations and textures (8.4 MB of Valhalla's page cache at tier a's sizes: animations 6.7, models 0.4, textures 1.1). A player who chose the Elite is then shown as a Spartan (`--drop-alias`, on by default: H3X_RESOURCES.md) |
 | `drop_sky.args` | no sky model in Valhalla (the console draws its gradient) |
 | `tier_a.args`, `tier_b.args`, `tier_c.args`, `tier_c_stretch.args`, `tier_d.args` | the sizes of each tier; every file is whole |
+| `mp128.args`, `mp128_<map>.args`, `mp128_<map>.late.args` | the other multiplayer maps on 128 MB, around tier a (the order is in `recipes.py`) |
+| `campaign_look.args` | Sierra 117's extras on 128 MB, after tier a: the campaign's characters at the Spartan's sizes |
+| `mb64/` | the 64 MB console's main menu (`mainmenu64.args`) and multiplayer maps (`base64`, `cut64`, `<map>64`, `look68`, `weapons64`, `<map>68`) |
 
 A level (the same files for any multiplayer map; only `drop_sky.args` names Valhalla's own sky). The page cache block
 is what a 128 MB console gives a Valhalla game; each tier leaves about 1 MB of it for sound and 0.3 MB for the HUD's

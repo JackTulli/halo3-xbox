@@ -1,0 +1,11 @@
+# look68.args (look64, 2026-12-03): what every 64 MB multiplayer map adds to fit64's base64.args (patches 01 and 02).
+# DXT1 for every DXT5 or DXT3 texture whose alpha nothing the console draws reads (an opaque common shader's base map
+# without the alpha test: most of the level's and the objects' surfaces) or whose alpha is 255 in every level kept:
+# half the bytes, the colours exactly as they were.
+--dxt1=auto
+# The effects' textures (particles, decals, lens flares, contrails, beams, light volumes, the shield's impact) keep
+# their level 0 alone where their mipmaps take a 4 KB page of their own (a 64x64 L8, DXT5 or DXT3: 4 KB alone, 8 KB
+# with its levels): the same texels up close; far away a soft effect sampled without its smaller levels. Not the
+# decorators (grass and plants drawn by the hundred, alpha tested) nor anything a material of the level or of an
+# object uses.
+--one-level=prt3,decs,lens,cntl,beam,ltvl,shit

@@ -1,0 +1,5 @@
+# isolation64.args: Isolation for a console of 64 MB (fit64), after base64.args and cut64.args.
+# Cut: the 63 pulsing Flood growths (drawn and nothing else).
+# Kept: the collision walls, the Flood door, the launch tubes and the grav lifts' effects, the Ghost and Mongooses, every
+# objective marker.
+--cut=objects\levels\solo\060_floodship\floodball_pulsing\*

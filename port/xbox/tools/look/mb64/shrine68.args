@@ -1,0 +1,60 @@
+# shrine68.args (look64, written by choose68.py): the level textures raised on this map at 64 MB, every one
+# a base map whose alpha nothing reads, so written DXT1 (look68.args' --dxt1 auto).
+# maps67's textures 5112 KB on 4 KB; with look68 + weapons64 and no raise 4612 KB
+# (--one-level's 384 KB taken off, estimated);
+# these raises add 400 KB (estimated): 5012 KB, 100 KB under maps67.
+# the map's main floor and wall at 256
+--raise=levels\multi\shrine\bitmaps\forerunner\obelisk_dif=256
+--raise=levels\multi\shrine\bitmaps\forerunner\panel_wallsection_dif=256
+# the first-person arms and the Spartan's body (every map)
+--raise=objects\characters\masterchief\bitmaps\masterchief=128
+--raise=objects\characters\masterchief\fp\bitmaps\efp_arms_x=128
+--raise=objects\characters\masterchief\fp\bitmaps\efp_mp_arms_x=128
+# raises that cost nothing on 4 KB pages
+--raise=levels\multi\shrine\bitmaps\copper_layers_dif=128
+--raise=levels\multi\shrine\bitmaps\copper_strip_dif=128
+--raise=levels\multi\shrine\bitmaps\copper_tech_roof_dif=128
+# to 128 while the budget lasts (the map's own folder, floors and walls, larger authored first)
+--raise=levels\multi\deadlock\bitmaps\deadlock_metal_rivets_dif=128
+--raise=levels\multi\shrine\bitmaps\copper_flat_dif=128
+--raise=levels\multi\shrine\bitmaps\copper_tombstone_dif=128
+--raise=levels\multi\shrine\bitmaps\human\hev1_dif=128
+--raise=levels\multi\shrine\bitmaps\human\hev2_dif=128
+--raise=levels\multi\snowbound\bitmaps\for_metal_greytech_dif=128
+--raise=objects\vehicles\phantom\bitmaps\phantom_damaged_diffuse=128
+--raise=objects\vehicles\phantom\bitmaps\phantom_diffuse=128
+# the map's own objects, then the vehicles, to 128 with what was left
+--raise=objects\levels\multi\shrine\behemoth\bitmaps\beh_metal_diff=128
+--raise=objects\levels\multi\shrine\behemoth\bitmaps\bohemeth_console_diff=128
+--raise=objects\levels\multi\shrine\behemoth\bitmaps\bohemeth_lower_control=128
+--raise=objects\levels\multi\shrine\behemoth\bitmaps\bohemeth_panels_diff=128
+--raise=objects\levels\multi\shrine\behemoth\bitmaps\bohemeth_parts_diff=128
+--raise=objects\levels\multi\shrine\behemoth\bitmaps\bohemeth_ramp_grate_diff=128
+--raise=objects\levels\multi\shrine\behemoth\bitmaps\bohemeth_stains_diff=128
+--raise=objects\levels\multi\shrine\behemoth\bitmaps\bohemeth_tiling_panels_color_diff=128
+--raise=objects\levels\multi\shrine\behemoth\bitmaps\bohemeth_treads_diff=128
+--raise=objects\levels\multi\shrine\behemoth\bitmaps\bohemeth_wall_diff=128
+--raise=objects\levels\multi\shrine\behemoth\bitmaps\bohemoth_panels2_diff=128
+--raise=objects\vehicles\banshee\bitmaps\banshee=128
+--raise=objects\vehicles\banshee\bitmaps\blown_open_banshee=128
+--raise=objects\vehicles\banshee\bitmaps\torn_up_banshee=128
+--raise=objects\vehicles\brute_chopper\bitmaps\brute_chopper_damage=128
+--raise=objects\vehicles\ghost\bitmaps\blown_open=128
+--raise=objects\vehicles\ghost\bitmaps\ghost=128
+--raise=objects\vehicles\ghost\bitmaps\torn_up=128
+--raise=objects\vehicles\hornet\bitmaps\hornet_damage=128
+--raise=objects\vehicles\mauler\bitmaps\blown_open_mauler=128
+--raise=objects\vehicles\scorpion\bitmaps\scorpion_guts=128
+--raise=objects\vehicles\scorpion\bitmaps\scorpion_hull=128
+--raise=objects\vehicles\scorpion\bitmaps\scorpion_treads=128
+--raise=objects\vehicles\scorpion\turrets\anti_infantry\bitmaps\anti_infantry=128
+--raise=objects\vehicles\scorpion\turrets\cannon\bitmaps\turret_cannon=128
+--raise=objects\vehicles\warthog\bitmaps\hub=128
+--raise=objects\vehicles\warthog\bitmaps\warthog_damage=128
+--raise=objects\vehicles\warthog\turrets\gauss\bitmaps\gauss=128
+--raise=objects\vehicles\warthog\turrets\gauss\bitmaps\gauss_extra=128
+--raise=objects\vehicles\wraith\bitmaps\wraith_blown_open=128
+--raise=objects\vehicles\wraith\bitmaps\wraith_torn_up=128
+--raise=objects\vehicles\wraith\turrets\anti_air\bitmaps\anti_air=128
+--raise=objects\vehicles\wraith\turrets\anti_infantry\bitmaps\anti_infantry=128
+--raise=objects\vehicles\wraith\turrets\mortar\bitmaps\mortar=128

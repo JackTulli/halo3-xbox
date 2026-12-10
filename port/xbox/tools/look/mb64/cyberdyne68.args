@@ -1,0 +1,57 @@
+# cyberdyne68.args (look64, written by choose68.py): the level textures raised on this map at 64 MB, every one
+# a base map whose alpha nothing reads, so written DXT1 (look68.args' --dxt1 auto).
+# maps67's textures 4840 KB on 4 KB; with look68 + weapons64 and no raise 4360 KB
+# (--one-level's 388 KB taken off, estimated);
+# these raises add 448 KB (estimated): 4808 KB, 32 KB under maps67.
+# the map's main floor and wall at 256
+--raise=levels\multi\cyberdyne\bitmaps\cyberdyne_metal_floor_dif=256
+--raise=levels\multi\cyberdyne\bitmaps\cyberdyne_wall_concrete_sections_universal_dif=256
+# more of the map's own floors and walls at 256, with what the budget had left
+--raise=levels\multi\cyberdyne\bitmaps\cyberdyne_bulletpanels_a_dif=256
+--raise=levels\multi\cyberdyne\bitmaps\cyberdyne_centerpanels_a_dif=256
+--raise=levels\multi\cyberdyne\bitmaps\cyberdyne_concrete_wall_c_dif=256
+--raise=levels\multi\cyberdyne\bitmaps\cyberdyne_metal_panels_dif=256
+# the first-person arms and the Spartan's body (every map)
+--raise=objects\characters\masterchief\bitmaps\masterchief=128
+--raise=objects\characters\masterchief\fp\bitmaps\efp_arms_x=128
+--raise=objects\characters\masterchief\fp\bitmaps\efp_mp_arms_x=128
+# raises that cost nothing on 4 KB pages
+--raise=levels\multi\cyberdyne\bitmaps\cyberdyne_modular_piece_brace_dif=128
+--raise=levels\multi\cyberdyne\bitmaps\cyberdyne_modular_piece_trim_dif=128
+--raise=levels\solo\020_base\bitmaps\hb_metal_trim_01_diff=128
+--raise=levels\solo\030_outskirts\bitmaps\out_big_girder_support_trim_diff=128
+# to 128 while the budget lasts (the map's own folder, floors and walls, larger authored first)
+--raise=levels\multi\cyberdyne\bitmaps\cyber_cables_diffuse=128
+--raise=levels\multi\cyberdyne\bitmaps\cyber_glass=128
+--raise=levels\multi\cyberdyne\bitmaps\cyber_metal_rust_detail=128
+--raise=levels\multi\cyberdyne\bitmaps\cyberdyne_bracket_big_dif=128
+--raise=levels\multi\cyberdyne\bitmaps\cyberdyne_bracket_dif=128
+--raise=levels\multi\cyberdyne\bitmaps\cyberdyne_floor_metal_trim=128
+--raise=levels\multi\cyberdyne\bitmaps\cyberdyne_floor_ramp_a_dif=128
+--raise=levels\multi\cyberdyne\bitmaps\cyberdyne_grate=128
+--raise=levels\multi\cyberdyne\bitmaps\cyberdyne_modular_piece_cablepieces_dif=128
+--raise=levels\multi\cyberdyne\bitmaps\cyberdyne_railings_panel_a_dif=128
+--raise=levels\multi\cyberdyne\bitmaps\cyberdyne_roof_diffuse=128
+--raise=levels\multi\deadlock\bitmaps\deadlock_concrete_wall_a_dif=128
+--raise=levels\solo\010_jungle\bitmaps\foliage\tree_bark=128
+--raise=levels\solo\020_base\bitmaps\hb_metal_painted_red_pillar_unwrap_a=128
+--raise=levels\solo\020_base\bitmaps\hb_metal_steel_grey=128
+--raise=levels\solo\030_outskirts\bitmaps\out_big_girder_support_3_sm_diff=128
+--raise=levels\solo\030_outskirts\bitmaps\out_big_pipe_main_diff=128
+--raise=levels\solo\030_outskirts\bitmaps\out_voi_corrug_diff=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_d_painted_yellow=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_doodad_a=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_factory_outerpanel_a=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_factory_outerpanel_i=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_k_wireholder_inset_overframe=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_rustbucket_b=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_trim_c=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_trim_d=128
+--raise=objects\vehicles\pelican\bitmaps\pelican_hull=128
+--raise=objects\vehicles\pelican\bitmaps\pelican_instances=128
+# the map's own objects, then the vehicles, to 128 with what was left
+--raise=objects\vehicles\ghost\bitmaps\blown_open=128
+--raise=objects\vehicles\ghost\bitmaps\ghost=128
+--raise=objects\vehicles\hornet\bitmaps\hornet_damage=128
+--raise=objects\vehicles\warthog\bitmaps\warthog_damage=128
+--raise=objects\vehicles\warthog\turrets\gauss\bitmaps\gauss=128

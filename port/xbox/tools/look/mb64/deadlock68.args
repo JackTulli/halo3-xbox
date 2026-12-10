@@ -1,0 +1,43 @@
+# deadlock68.args (look64, written by choose68.py): the level textures raised on this map at 64 MB, every one
+# a base map whose alpha nothing reads, so written DXT1 (look68.args' --dxt1 auto).
+# maps67's textures 4716 KB on 4 KB; with look68 + weapons64 and no raise 4316 KB
+# (--one-level's 400 KB taken off, estimated);
+# these raises add 368 KB (estimated): 4684 KB, 32 KB under maps67.
+# the map's main floor and wall at 256
+--raise=levels\multi\deadlock\bitmaps\deadlock_concrete_floor_a_dif=256
+--raise=levels\multi\deadlock\bitmaps\deadlock_concrete_wall_a_dif=256
+# more of the map's own floors and walls at 256, with what the budget had left
+--raise=levels\multi\deadlock\bitmaps\deadlock_concrete_rubble_dif=256
+--raise=levels\multi\deadlock\bitmaps\deadlock_concrete_wall_a_trim_dif=256
+--raise=levels\multi\deadlock\bitmaps\deadlock_concrete_wall_c_dif=256
+--raise=levels\multi\deadlock\bitmaps\deadlock_metal_panels_dif=256
+# the first-person arms and the Spartan's body (every map)
+--raise=objects\characters\masterchief\bitmaps\masterchief=128
+--raise=objects\characters\masterchief\fp\bitmaps\efp_arms_x=128
+--raise=objects\characters\masterchief\fp\bitmaps\efp_mp_arms_x=128
+# raises that cost nothing on 4 KB pages
+--raise=levels\multi\deadlock\bitmaps\deadlock_big_pipe_bracket_dif=128
+--raise=levels\multi\deadlock\bitmaps\deadlock_tree_barkc=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_h_boltpattern=128
+# to 128 while the budget lasts (the map's own folder, floors and walls, larger authored first)
+--raise=levels\multi\deadlock\bitmaps\deadlock_big_pipe_dif=128
+--raise=levels\multi\deadlock\bitmaps\deadlock_garage_door=128
+--raise=levels\multi\deadlock\bitmaps\deadlock_metal_dif=128
+--raise=levels\multi\deadlock\bitmaps\deadlock_metal_rivets_dif=128
+--raise=levels\multi\deadlock\bitmaps\deadlock_metal_verticalstripe_dif=128
+--raise=levels\multi\deadlock\bitmaps\deadlock_sand_underwater=128
+--raise=levels\multi\deadlock\bitmaps\deadlock_wire_cables_01_diffuse=128
+--raise=levels\solo\020_base\bitmaps\hb_lightfix_01_diffuse=128
+--raise=levels\solo\020_base\bitmaps\hb_lightfix_03_diffuse=128
+--raise=levels\solo\020_base\bitmaps\hb_lightfix_05_diffuse=128
+--raise=levels\solo\020_base\bitmaps\hb_metal_green=128
+--raise=levels\solo\020_base\bitmaps\hb_metal_steel_grey=128
+--raise=levels\solo\020_base\bitmaps\hb_metal_worklight_unwrap_a=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_doodad_a=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_trim_c_hazard=128
+--raise=levels\solo\040_voi\bitmaps\metals\metal_trim_d=128
+--raise=objects\levels\multi\deadlock\bitmaps\deadlock_sam=128
+--raise=objects\levels\multi\deadlock\bitmaps\deadlock_sam_lift=128
+--raise=objects\levels\multi\deadlock\bitmaps\deadlock_switch=128
+# the map's own objects, then the vehicles, to 128 with what was left
+--raise=objects\levels\multi\deadlock\bitmaps\door_v3=128
