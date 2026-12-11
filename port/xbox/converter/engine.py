@@ -35,6 +35,7 @@ def payload_root():
 
 ROOT = payload_root()
 TOOLS = os.path.join(ROOT, "tools")
+TOOLS64 = os.path.join(ROOT, "tools64")     # (recipes.map_tool: the 64 MB maps' own h3x_resources.py and modules)
 sys.path.insert(0, TOOLS)
 sys.path.insert(0, HERE)
 
@@ -407,8 +408,11 @@ class Converter:
         return dest
 
     def _stamp(self, kind, name, options):
-        return {"kind": kind, "map": name, "console": self.job.console, "recipe": recipes.RECIPE_VERSION,
-                "options": options}
+        stamp = {"kind": kind, "map": name, "console": self.job.console, "recipe": recipes.RECIPE_VERSION,
+                 "options": options}
+        if kind == "map" and self.job.console == 64:
+            stamp["tool"] = recipes.map_tool(64)    # (1.0.0 made a 64 MB main menu with the wrong tools)
+        return stamp
 
     def _is_done(self, path, stamp):
         try:
@@ -437,7 +441,8 @@ class Converter:
         made = os.path.join(temp, f"{name}.map")
         args = [retail, made, "--jobs", str(self.job.jobs), "--maps-dir", self.retail_dir, "--salt-file", salt_path]
         args += options + ["--report", os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.report.txt")]
-        self._run_tool("h3x_resources", args, os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.log"))
+        self._run_tool(recipes.map_tool(self.job.console), args,
+                       os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.log"))
         if not os.path.exists(made):
             raise ConvertError(f"{recipes.NAMES.get(name, name)}: the converter made no map (see the log)")
         os.replace(made, out)

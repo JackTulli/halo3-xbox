@@ -1,7 +1,8 @@
 """What the converter makes: the maps, the options each is converted with (those of the discs the port was tested
 with), the console programs and the settings of each kind of disc.
 
-Options are h3x_resources.py's, run in port/xbox/tools (option files are read from look/ there). A recipe's
+Options are h3x_resources.py's (port/xbox/tools, or tools64 for a 64 MB console: map_tool), run in port/xbox/tools
+(option files are read from look/ there). A recipe's
 options changed = a new RECIPE_VERSION, so that maps kept from an earlier run are made again."""
 
 RECIPE_VERSION = 1
@@ -104,6 +105,13 @@ def map_options(console, name):
                 options.append(f"@look/mb64/{name}68.args")
             return options
     raise KeyError(f"no recipe for {name} on {console} MB")
+
+
+def map_tool(console):
+    """The converter that makes a map: a 64 MB console's maps are made by the tools they were made and tested with
+    (port/xbox/tools64: the 64 MB work's own h3x_resources.py and the modules beside it, which have the options of
+    look/mb64: --cut, --keep, --repoint, --one-permutation, ...); a 128 MB console's by port/xbox/tools."""
+    return "h3x_resources64" if console == 64 else "h3x_resources"
 
 
 def sound_options(name):

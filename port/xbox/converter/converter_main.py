@@ -32,10 +32,16 @@ def worker(tool, args):
     code = 0
     try:
         import engine
-        if tool not in ("h3x_resources", "h3x_sound"):
+        if tool not in ("h3x_resources", "h3x_resources64", "h3x_sound"):
             raise SystemExit(f"no such tool: {tool}")
+        # (h3x_resources64: tools64's h3x_resources.py and its modules, found first; the working folder stays
+        # tools/, where the recipes' option files are; the pool's processes take this sys.path with them)
+        folder = engine.TOOLS64 if tool == "h3x_resources64" else engine.TOOLS
+        tool = "h3x_resources" if tool == "h3x_resources64" else tool
+        if folder != engine.TOOLS:
+            sys.path.insert(0, folder)
         os.chdir(engine.TOOLS)
-        sys.argv = [os.path.join(engine.TOOLS, tool + ".py")] + list(args)
+        sys.argv = [os.path.join(folder, tool + ".py")] + list(args)
         module = __import__(tool)
         result = module.main()
         code = result if isinstance(result, int) else 0

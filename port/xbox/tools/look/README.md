@@ -2,7 +2,8 @@
 
 Files of arguments for `h3x_resources.py` (`@FILE`: one argument a line, `#` lines are comments; H3X_RESOURCES.md,
 "Sizes by path, the first person's floor, option files"). They only choose sizes and what is left out. The 64 MB
-console's option sets are in `mb64/`. The disc converter ([port/xbox/converter/recipes.py](../../converter/recipes.py))
+console's option sets are in `mb64/`, for the `h3x_resources.py` of [port/xbox/tools64](../../tools64) (they use
+its options: `--cut`, `--keep`, `--repoint`, `--one-permutation`, ...). The disc converter ([port/xbox/converter/recipes.py](../../converter/recipes.py))
 names which files each map of each disc is converted with.
 
 | file | what |
