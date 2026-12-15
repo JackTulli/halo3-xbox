@@ -36,8 +36,9 @@ alone: under an hour and 3 GB). No game data comes with it.
 ## What works
 
 - **128 MB consoles** (upgraded memory, or xemu set to 128 MB): the main menu, the multiplayer maps and every
-  campaign level, from Arrival to the Epilogue. The campaign runs, but it is CPU-bound: fights with many AI drop
-  the frame rate. Optional AI throttling and distance level of detail settings help.
+  campaign level, from Arrival to the Epilogue. The campaign is CPU-bound, so the AI thinks less often than on the
+  Xbox 360: every third tick near you and less often farther away (`HALO3_XBOX_AI_EVERY`, `_STEP`, `_MOST`,
+  `_PERCEPTION` and `_LOD` in `halo3-xbox.txt` change it; `HALO3_XBOX_AI_LOD=0` gives every actor every tick).
 - **Stock 64 MB consoles**: the main menu and multiplayer maps (Valhalla, Epitaph, Last Resort, Snowbound...) with
   smaller textures. A few features are cut to fit. The campaign needs 128 MB.
   [port/xbox/SMALL_CONSOLE.md](port/xbox/SMALL_CONSOLE.md) has the details. This build lives on the
