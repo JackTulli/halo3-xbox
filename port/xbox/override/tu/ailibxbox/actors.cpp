@@ -3341,11 +3341,21 @@ long g_movement_mode_names[9] = { 0x89, 0x88, 0x8a, 0x91, 0x47, 0xba, 0x33, 0x8b
 //   HALO3_XBOX_AI_THROTTLE=1 (default): the engine's own throttled mode (ai_globals->throttled, a debug global of the
 //     Xbox 360's): 5 actors a tick refresh what they perceive instead of 10, and a search for a firing position tests
 //     the line of sight from 10 places instead of 40.
-//   HALO3_XBOX_AI_LOD=1 (default): an actor away from every player thinks (actor_update: perception, decisions,
-//     movement, aiming, firing) only every second tick past HALO3_XBOX_AI_NEAR world units (default 8, about 24 m) and
-//     every fourth past HALO3_XBOX_AI_FAR (default 20, about 60 m); its unit keeps the last orders in between
-//     (unit_control stores them in the unit). Every tick still: actors under a command script (cinematics, scripted
-//     moves), actors in vehicles, and all of them when no player has a body (dead, or none yet).
+//   HALO3_XBOX_AI_LOD=1 (default): an actor thinks (actor_update: perception, decisions, movement, aiming, firing)
+//     only every HALO3_XBOX_AI_EVERY ticks however close it is (default 3: every third tick), one tick less often
+//     for each HALO3_XBOX_AI_STEP world units (default 8, about 24 m) between it and the nearest player (every fourth
+//     tick from 8 units, every fifth from 16, ...), and at least every HALO3_XBOX_AI_MOST ticks (default 12); its
+//     unit keeps the last orders in between (unit_control stores them in the unit). Every tick still: actors under a
+//     command script (cinematics, scripted moves) and drivers. While no player has a body (dead, or none yet) every
+//     actor thinks every EVERY ticks. (Build 79, the user: "every other tick no matter how close, then 3, 4 etc";
+//     builds 75-78 had every tick within 8 units, every second to 20, every fourth beyond, and vehicles exempt; build
+//     79 had EVERY 2, STEP 10, MOST 8; build 80, the user: "runs so much better, I don't notice a difference with the
+//     AI, can you drop it further".)
+//   HALO3_XBOX_AI_PERCEPTION=3 (default; build 80): with THROTTLE on, how many actors a tick get the perception
+//     timeslice (the one re-check of a target's visibility, actor_perception_update) in turn: the original 10, the
+//     engine's throttled mode 5. An actor whose turn falls on a tick it does not think keeps it until it next thinks
+//     (s_port_xbox_ai.kept): the turns go round with a fixed rhythm and the level of detail with another, so before
+//     build 80 some actors could lose every turn and never re-check what they see.
 // 0 turns either off. Every 300 ticks the log says how many actor updates ran and how many were put off.
 extern "C" char *port_xbox_getenv(const char *name);
 extern "C" void nx_print(const char *text);
@@ -3356,8 +3366,11 @@ static struct
     bool read;
     bool throttle;
     bool lod;
-    float near_squared;
-    float far_squared;
+    long every;           // ticks between thoughts, however close
+    long perception;      // perception timeslices handed out a tick (throttled)
+    bool kept[256];       // by actor slot: a perception timeslice waiting for the actor's next thinking tick
+    long longest;         // the longest wait (ticks)
+    float step;           // world units per extra tick of waiting
     short player_count;
     real_point3d players[4];
     long tick;
@@ -3386,17 +3399,25 @@ static void port_xbox_ai_begin()
         s_port_xbox_ai.throttle = !(text && text[0] == '0');
         text = port_xbox_getenv("HALO3_XBOX_AI_LOD");
         s_port_xbox_ai.lod = !(text && text[0] == '0');
-        float near_distance = port_xbox_ai_distance_setting("HALO3_XBOX_AI_NEAR", 8.0f);
-        float far_distance = port_xbox_ai_distance_setting("HALO3_XBOX_AI_FAR", 20.0f);
-        if (far_distance < near_distance)
-            far_distance = near_distance;
-        s_port_xbox_ai.near_squared = near_distance * near_distance;
-        s_port_xbox_ai.far_squared = far_distance * far_distance;
+        s_port_xbox_ai.every = (long)port_xbox_ai_distance_setting("HALO3_XBOX_AI_EVERY", 3.0f);
+        s_port_xbox_ai.step = port_xbox_ai_distance_setting("HALO3_XBOX_AI_STEP", 8.0f);
+        s_port_xbox_ai.longest = (long)port_xbox_ai_distance_setting("HALO3_XBOX_AI_MOST", 12.0f);
+        s_port_xbox_ai.perception = (long)port_xbox_ai_distance_setting("HALO3_XBOX_AI_PERCEPTION", 3.0f);
+        if (s_port_xbox_ai.perception > 10)
+            s_port_xbox_ai.perception = 10;
+        if (s_port_xbox_ai.every > 30)
+            s_port_xbox_ai.every = 30;
+        if (s_port_xbox_ai.longest > 60)
+            s_port_xbox_ai.longest = 60;
+        if (s_port_xbox_ai.longest < s_port_xbox_ai.every)
+            s_port_xbox_ai.longest = s_port_xbox_ai.every;
         s_port_xbox_ai.read = true;
-        char line[200];
-        snprintf(line, sizeof(line), "halo3-xbox: AI: throttled %s, level of detail %s (every tick within %ld units of a player, "
-            "every second tick to %ld, every fourth beyond)\n", s_port_xbox_ai.throttle ? "on" : "off",
-            s_port_xbox_ai.lod ? "on" : "off", (long)near_distance, (long)far_distance);
+        char line[300];
+        snprintf(line, sizeof(line), "halo3-xbox: AI: throttled %s (%ld perception turns a tick), level of detail %s (every "
+            "%ld ticks within %ld units of a player, one tick less often each %ld units farther, at least every %ld ticks)\n",
+            s_port_xbox_ai.throttle ? "on" : "off", s_port_xbox_ai.throttle ? s_port_xbox_ai.perception : 10L,
+            s_port_xbox_ai.lod ? "on" : "off", s_port_xbox_ai.every, (long)s_port_xbox_ai.step, (long)s_port_xbox_ai.step,
+            s_port_xbox_ai.longest);
         nx_print(line);
     }
     if (s_port_xbox_ai.throttle)
@@ -3422,29 +3443,53 @@ static void port_xbox_ai_begin()
 static bool port_xbox_ai_updates_now(long actor_index, const actor_datum *actor)
 {
     bool now = true;
-    if (s_port_xbox_ai.lod && s_port_xbox_ai.player_count > 0 && actor->command_index == -1 && actor->vehicle_index == -1 &&
-        !actor->driver)
+    if (s_port_xbox_ai.lod && actor->command_index == -1 && !actor->driver)
     {
-        float nearest = 1.0e30f;
-        for (short index = 0; index < s_port_xbox_ai.player_count; index++)
+        long every = s_port_xbox_ai.every;
+        if (s_port_xbox_ai.player_count > 0)
         {
-            float distance = distance_squared3d(&actor->position.body, &s_port_xbox_ai.players[index]);
-            if (distance < nearest)
-                nearest = distance;
+            float nearest = 1.0e30f;
+            for (short index = 0; index < s_port_xbox_ai.player_count; index++)
+            {
+                float distance = distance_squared3d(&actor->position.body, &s_port_xbox_ai.players[index]);
+                if (distance < nearest)
+                    nearest = distance;
+            }
+            // one tick more for each step of distance (squared distances: no square root)
+            float reach = s_port_xbox_ai.step;
+            while (every < s_port_xbox_ai.longest && nearest > reach * reach)
+            {
+                every++;
+                reach += s_port_xbox_ai.step;
+            }
         }
-        if (nearest > s_port_xbox_ai.near_squared)
-        {
-            // (spread over the ticks by the actor's slot: a crowd does not all think on the same tick)
-            long every = nearest > s_port_xbox_ai.far_squared ? 4 : 2;
+        // (spread over the ticks by the actor's slot: a crowd does not all think on the same tick)
+        if (every > 1)
             now = ((s_port_xbox_ai.tick + DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index)) % every) == 0;
-        }
     }
     if (now)
         s_port_xbox_ai.updates++;
     else
         s_port_xbox_ai.put_off++;
     s_port_xbox_ai.this_tick++;
+    // a perception turn not used this tick waits for the actor's next thinking tick (actors_update hands it back)
+    unsigned long slot = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
+    if (slot < sizeof(s_port_xbox_ai.kept))
+        s_port_xbox_ai.kept[slot] = !now && actor->perception_timeslice;
     return now;
+}
+
+// the perception timeslice an actor starts the tick with: one it kept from a tick it did not think on
+static bool port_xbox_ai_kept_timeslice(long actor_index)
+{
+    unsigned long slot = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
+    return s_port_xbox_ai.lod && slot < sizeof(s_port_xbox_ai.kept) && s_port_xbox_ai.kept[slot];
+}
+
+// how many actors a tick get a perception timeslice in the engine's throttled mode
+static short port_xbox_ai_perception_budget()
+{
+    return (short)(s_port_xbox_ai.perception > 0 ? s_port_xbox_ai.perception : 5);
 }
 
 // once a tick, after the actors thought
@@ -3457,7 +3502,7 @@ static void port_xbox_ai_end()
     if (s_port_xbox_ai.most)
     {
         char line[200];
-        snprintf(line, sizeof(line), "halo3-xbox: AI: in 300 ticks %lu actor updates, %lu put off (away from the players), "
+        snprintf(line, sizeof(line), "halo3-xbox: AI: in 300 ticks %lu actor updates, %lu put off (the level of detail), "
             "at most %lu thinking actors a tick\n", s_port_xbox_ai.updates, s_port_xbox_ai.put_off, s_port_xbox_ai.most);
         nx_print(line);
     }
@@ -3483,12 +3528,12 @@ void actors_update()
     state->worst_ticks_b = 0;
     port_xbox_ai_begin();   // PORT: the engine's throttle, the players' places for the level of detail
     if (ai_globals->throttled)
-        budget = 5;
+        budget = port_xbox_ai_perception_budget();   // PORT: HALO3_XBOX_AI_PERCEPTION (the engine's own 5)
     actors_actor_iterator_new(&iterator, true);
     actor = actor_iterator_next(&iterator);
     if (actor != 0) {
         do {
-            actor->perception_timeslice = false;
+            actor->perception_timeslice = port_xbox_ai_kept_timeslice(iterator.index);   // PORT: was false
             actor = actor_iterator_next(&iterator);
         } while (actor != 0);
     }

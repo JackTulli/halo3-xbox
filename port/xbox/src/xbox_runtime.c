@@ -134,13 +134,17 @@ static const char *const console_defaults[][2] =
 	{ "HALO3_XBOX_FLOCKS", "0" },
 	/* the AI's level of detail (tu/ailibxbox/actors.cpp's override): THROTTLE 1 is the engine's own throttled mode (5
 	actors a tick refresh what they perceive instead of 10, a search for a firing position tests the line of sight from
-	10 places instead of 40); LOD 1 lets an actor farther than NEAR world units from every player think every second
-	tick, farther than FAR every fourth (scripted actors, actors in vehicles and all of them while no player has a body
-	think every tick); 0 turns either off. A world unit is about 3 m. */
+	10 places instead of 40; PERCEPTION sets how many actors a tick re-check what they see: 3 since build 80, the
+	throttled mode's own 5, the original 10); LOD 1 lets every actor think only every EVERY ticks however close it is
+	(3: every third tick), one tick less often for each STEP world units between it and the nearest player (every fourth
+	tick from 8 units, every fifth from 16, ...), and never less often than every MOST ticks (build 80; build 79 had 2,
+	10 and 8; scripted actors and drivers think every tick); 0 turns either off. A world unit is about 3 m. */
 	{ "HALO3_XBOX_AI_THROTTLE", "1" },
+	{ "HALO3_XBOX_AI_PERCEPTION", "3" },
 	{ "HALO3_XBOX_AI_LOD", "1" },
-	{ "HALO3_XBOX_AI_NEAR", "8" },
-	{ "HALO3_XBOX_AI_FAR", "20" },
+	{ "HALO3_XBOX_AI_EVERY", "3" },
+	{ "HALO3_XBOX_AI_STEP", "8" },
+	{ "HALO3_XBOX_AI_MOST", "12" },
 	/* the game's pace (port/xbox/src/nx_pace.c): the most game ticks one pass of the main loop may run (2 is the
 	game's own, which ran the console's games in slow motion), no more than fit in the budget's milliseconds by the
 	ticks' measured cost (at least two; 0 no budget), and the render thread below the main thread unless it has
