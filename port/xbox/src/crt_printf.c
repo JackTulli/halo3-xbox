@@ -119,7 +119,10 @@ static void format_double(struct format_output *output, double value, int width,
 	int conversion)
 {
 	enum { MANTISSA_DIGITS = 53, MAXIMUM_EXPONENT = 1024 };
-	unsigned long big[(MANTISSA_DIGITS + 28) / 29 + 1 + (MAXIMUM_EXPONENT + MANTISSA_DIGITS + 28 + 8) / 9];
+	/* (fast78) not zeroed, as in musl (fmt_fp leaves it uninitialised): limbs are read only between the lowest a and
+	the highest z, and both move only by writing a limb */
+	unsigned long big[(MANTISSA_DIGITS + 28) / 29 + 1 + (MAXIMUM_EXPONENT + MANTISSA_DIGITS + 28 + 8) / 9]
+		__attribute__((uninitialized));
 	unsigned long *a, *d, *r, *z;
 	int e2, e, i, j, l, p = precision, t = conversion, pl;
 	char buf[9 + MANTISSA_DIGITS / 4], *s;
@@ -626,7 +629,9 @@ give_up:
 
 int port_xbox_vsnprintf(char *buffer, size_t count, const char *format, va_list arguments)
 {
-	struct printf_preparation preparation;
+	/* (fast78) not zeroed: vsnprintf is given only what prepare_arguments wrote (words[0, count), format[0, length],
+	terminated number texts) or the caller's own format and arguments */
+	struct printf_preparation preparation __attribute__((uninitialized));
 	va_list prepared = prepare_arguments(format, arguments, &preparation, &format);
 
 	return vsnprintf(buffer, count, format, prepared);
@@ -645,7 +650,8 @@ int port_xbox_snprintf(char *buffer, size_t count, const char *format, ...)
 
 int port_xbox_vsprintf(char *buffer, const char *format, va_list arguments)
 {
-	struct printf_preparation preparation;
+	/* (fast78) not zeroed: as in port_xbox_vsnprintf */
+	struct printf_preparation preparation __attribute__((uninitialized));
 	va_list prepared = prepare_arguments(format, arguments, &preparation, &format);
 
 	return vsprintf(buffer, format, prepared);

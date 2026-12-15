@@ -1275,11 +1275,13 @@ static void terrain_layers(const struct xr_game_mesh *source, struct xr_mesh *me
 
 void xr_game_draw_mesh(const struct xr_game_mesh *source)
 {
-	struct xr_mesh mesh;
+	/* (fast78) not zeroed here: memset to zero below, before its first use */
+	struct xr_mesh mesh __attribute__((uninitialized));
 	int family;
 	float scale, tint[3];
 	/* (h3_fx: a layer of the sky takes none of the level's light) */
-	struct xr_game_mesh sky_source;
+	/* (fast78) not zeroed: used only after the whole struct copy sky_source = *source */
+	struct xr_game_mesh sky_source __attribute__((uninitialized));
 
 	if (source && xr_game_sky_layer_now() >= 0.0f)
 	{

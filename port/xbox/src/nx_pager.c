@@ -957,6 +957,24 @@ void xbox_page_cache_block_line(unsigned long address, unsigned long bytes, long
 	nx_log_quiet(text);
 }
 
+/* (h3_seams) After a load: the page cache's memory part in runs of physical memory (the pool's pieces on a console whose
+kernel manages 128 MB; one run in the emulator) and the GPU's pages placed so far, inside one run or across a join (no
+run had room: the renderer copies those or leaves them out); test: HALO3_XBOX_SEAM_TEST's pretend walls */
+void xbox_page_cache_seams_line(int runs, unsigned long largest, unsigned long smallest, long short_runs,
+	long placed_inside, long placed_across, unsigned long test_bytes)
+{
+	char text[320], test[48];
+
+	test[0] = 0;
+	if (test_bytes)
+		snprintf(test, sizeof(test), " with test walls every %lu KB", test_bytes / 1024);
+	snprintf(text, sizeof(text), "halo3-xbox: page cache seams: the memory part is %d run%s of physical memory (the largest "
+		"%lu KB, the smallest %lu KB, %ld too short or past the slots)%s; the GPU's pages kept inside one run %ld, placed "
+		"ACROSS A JOIN %ld%s\n", runs, runs == 1 ? "" : "s", largest / 1024, smallest / 1024, short_runs, test,
+		placed_inside, placed_across, placed_across ? " (the renderer copies those or leaves them out)" : "");
+	nx_print(text);
+}
+
 /* for the memory report and the "does not fit" report (nx_kernel.c): one line, or "" when nothing was refused */
 void xbox_pager_split_report(char *text, unsigned long size)
 {

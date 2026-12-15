@@ -37,6 +37,43 @@ long long llrint(double value) { return round_to_long_long(value); }
 long long llrintf(float value) { return round_to_long_long(value); }
 long long llrintl(long double value) { return round_to_long_long((double)value); }
 
+/* (fast78) floor, floorf and floorl, in place of PDCLib's floor.obj (which these names keep the linker from pulling
+in): that one saved the x87 control word, loaded one that rounds down, ran FRNDINT and loaded the old word again,
+about 65 cycles on the Pentium III (two FLDCWs and FRNDINT's 30) and 0.4% of the main thread. Here: the same
+answers, bit for bit as the x87 holds them (80 bits, signed zeros and NaNs too), for every double and in every
+precision and rounding mode. Doubles from 2^52 up, infinities and NaNs are integers or not numbers, which FRNDINT
+returns unchanged; any other value is rounded to an integer by FISTP in the current mode and loaded back by FILD
+(both exact: the integer is under 2^53), and an integer above the value is lowered by one: by the x87 under 2^24,
+where the difference fits even the 24-bit precision setting, else as an integer. A value that is already an integer
+is returned itself, which keeps -0. Checked against PDCLib's sequence (spatial/tests/floor) over all 2^32 floats and
+random doubles, at precision 24, 53 and 64 and in the four rounding modes. */
+/* (the rare case, from 2^24 up: apart, so that the common one never waits on the integer's two halves) */
+static __attribute__((noinline)) double floor_lowered(long long rounded)
+{
+	return (double)(rounded - 1);
+}
+
+double floor(double value)
+{
+	/* (FISTP writes all eight bytes before FILD reads them) */
+	long long rounded __attribute__((uninitialized));
+	double integral;
+
+	if (!(__builtin_fabs(value) < 4503599627370496.0))
+		return value;
+	__asm__ __volatile__("fistpll %0" : "=m"(rounded) : "t"(value) : "st");
+	__asm__ __volatile__("fildll %1" : "=t"(integral) : "m"(rounded));
+	if (integral == value)
+		return value;
+	if (integral > value)
+		integral = __builtin_fabs(value) < 16777216.0 ? integral - 1.0 : floor_lowered(rounded);
+	return integral;
+}
+
+/* (the float's floor is a float, so the conversions are exact; a NaN keeps its payload through them) */
+float floorf(float value) { return (float)floor(value); }
+long double floorl(long double value) { return floor((double)value); }
+
 static double round_half_away(double value)
 {
 	return value < 0.0 ? ceil(value - 0.5) : floor(value + 0.5);

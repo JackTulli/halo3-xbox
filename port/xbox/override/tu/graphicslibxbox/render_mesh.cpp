@@ -876,6 +876,48 @@ static void port_xbox_object_light_direction(long bsp, float scale0, float red[9
     }
 }
 
+// (fast78) powf(value, 1 / 2.2), the converter's light curve, remembered by value: the objects' parts and the level's
+// one-light instances ask it three times a draw with the same few values frame after frame, and each answer is a call
+// into the C library's pow (1.2% of the render thread). The same powf expression gives every answer it has not seen;
+// a value seen before gets the float that call returned for it, bit for bit (pow is a pure function of its value:
+// no state, and no errno for these). Each slot keeps its value's bits with the answer's bits in ONE 64-bit word, read
+// and written whole (an aligned 8-byte atomic: x87 fild/fistp on the Pentium III), so even a second thread could only
+// ever see a whole pair; every slot starts as the answer for +0 (worked out by the same call), published with a
+// release store of the flag, so no bit pattern can find a slot that does not hold its own answer.
+#define PORT_XBOX_GAMMA_SLOTS 256
+static float port_xbox_gamma(float value)
+{
+    static unsigned long long slots[PORT_XBOX_GAMMA_SLOTS]; // answer bits << 32 | value bits
+    static bool filled = false;
+    if (!__atomic_load_n(&filled, __ATOMIC_ACQUIRE))
+    {
+        const float zero = 0.0f;
+        const float answer = powf(zero, 1.0f / 2.2f);
+        unsigned long answer_bits;
+        memcpy(&answer_bits, &answer, sizeof(answer_bits));
+        for (long i = 0; i < PORT_XBOX_GAMMA_SLOTS; i++)
+            __atomic_store_n(&slots[i], (unsigned long long)answer_bits << 32, __ATOMIC_RELAXED);
+        __atomic_store_n(&filled, true, __ATOMIC_RELEASE);
+    }
+    unsigned long key;
+    memcpy(&key, &value, sizeof(key));
+    // (the low mantissa bits vary most between nearby values; the exponent's low bits fold in for 0..1)
+    const unsigned long slot = (key ^ (key >> 7) ^ (key >> 19)) & (PORT_XBOX_GAMMA_SLOTS - 1);
+    unsigned long long entry = __atomic_load_n(&slots[slot], __ATOMIC_RELAXED);
+    if ((unsigned long)entry != key)
+    {
+        const float answer = powf(value, 1.0f / 2.2f);
+        unsigned long answer_bits;
+        memcpy(&answer_bits, &answer, sizeof(answer_bits));
+        entry = (unsigned long long)answer_bits << 32 | key;
+        __atomic_store_n(&slots[slot], entry, __ATOMIC_RELAXED);
+    }
+    const unsigned long answer_bits = (unsigned long)(entry >> 32);
+    float answer;
+    memcpy(&answer, &answer_bits, sizeof(answer));
+    return answer;
+}
+
 // (h3_fpshade) sh: the light's nine spherical harmonic coefficients a colour, for the renderer to shade the object's
 // surfaces by the way they face (xr_game.c, "shading"); boost: the game's minimum's factor
 static bool port_xbox_object_light(float light[3], float sh[3][9], float *boost, bool first_person)
@@ -930,7 +972,7 @@ static bool port_xbox_object_light(float light[3], float sh[3][9], float *boost,
     {
         float value = terms[channel] * scale / scale0;
         value = value > 0.0f ? (value < 1.0f ? value : 1.0f) : 0.0f;
-        light[channel] = powf(value, 1.0f / 2.2f) * scale1;
+        light[channel] = port_xbox_gamma(value) * scale1;
     }
     for (long i = 0; i < 9; i++)
     {
@@ -1329,7 +1371,7 @@ static void port_xbox_render_mesh_part(const s_mesh *mesh, const s_part *part, i
         {
             float value = port_xbox_instance_light.color[channel] / port_xbox_instance_light.scale0;
             value = value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value;
-            draw.light_color[channel] = powf(value, 1.0f / 2.2f);
+            draw.light_color[channel] = port_xbox_gamma(value);
         }
     }
     // (mpvis: h3_objlight.py) a part of an object: the level's light where the object stands

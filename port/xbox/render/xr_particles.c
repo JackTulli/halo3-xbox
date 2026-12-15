@@ -557,13 +557,16 @@ static void draw_look(int look_index, int first, const short *next, const float 
 {
 	struct look *slot = &particles.looks[look_index];
 	const struct xr_game_particle_look *look = &slot->data;
-	unsigned short order[PARTICLES_MAXIMUM];
+	/* (fast78) not zeroed: order[0, count) is written by the gathering loop and only those are read (the sort and
+	the quads stay below count, which only shrinks) */
+	unsigned short order[PARTICLES_MAXIMUM] __attribute__((uninitialized));
 	unsigned long count = 0, index, written = 0, first_vertex;
 	int member;
 	struct sprite_vertex *vertices;
 	struct xr_texture *texture;
 	struct xr_texture *alpha_texture = NULL;   /* (mpvis: h3_particle_alpha.py) */
-	struct xr_mesh mesh;
+	/* (fast78) not zeroed here: memset to zero below, before its first use */
+	struct xr_mesh mesh __attribute__((uninitialized));
 	int blend = look->blend_mode >= 0 && look->blend_mode < XR_BLEND_COUNT ? (int)look->blend_mode : XR_BLEND_ALPHA;
 	int premultiplied, sorted, block = (int)(xr_frame_count() & 1UL);
 
@@ -864,7 +867,9 @@ void xr_game_particles_draw(const float *eye, const float *forward, const float 
 	if (particles.alive)
 	{
 		/* each look's particles as a list, made in one pass over the pool */
-		short first[LOOKS_MAXIMUM], next[PARTICLES_MAXIMUM];
+		/* (fast78) next not zeroed: next[slot] is written for every live slot, and draw_look reads it only for the
+		members of a look's list, which are live slots */
+		short first[LOOKS_MAXIMUM], next[PARTICLES_MAXIMUM] __attribute__((uninitialized));
 		long slot;
 
 		memset(first, -1, sizeof(first));

@@ -2421,7 +2421,10 @@ extern "C" void chud_bitmap_widget_draw(long user_index, s_chud_draw_widget_data
     if (!placement || (draw->runtime->flags & 1))
         return;
 
-    s_widget_geometry geometry;
+    // (fast78) not zeroed: drawn only after chud_bitmap_widget_compute_geometry returned true, which wrote texture_handle,
+    // render_type, bounds, texture_bounds, character_count, characters[0, character_count), position, scale, offset
+    // and rotation; nothing else of it is read
+    s_widget_geometry geometry __attribute__((uninitialized));
     geometry.texture_handle = NONE;
     s_chud_render_data render;
     real_matrix4x3 basis;
@@ -2817,7 +2820,9 @@ extern "C" unsigned char chud_compute_parent_widget_transform(long user_index, s
         if (placement)
         {
             real_matrix4x3 basis;
-            s_widget_geometry geometry;
+            // (fast78) not zeroed: only bounds (set below), position, scale, offset and rotation (written by
+            // chud_compute_geometry_common before the animation and the transform read them) are read here
+            s_widget_geometry geometry __attribute__((uninitialized));
             if (chud_compute_anchor_basis(user_index, draw, placement->anchor, &basis))
             {
                 geometry.x0 = 0.0f;

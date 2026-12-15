@@ -1819,6 +1819,12 @@ extern "C" int port_resource_page_marked(const s_port_resource_zone_view *view, 
 extern "C" void xbox_page_cache_mismatch(long page, int marked, unsigned long resource);
 // PAGE INDEX FIT: no page index (the heap refused it): a line, once a map (nx_pager.c)
 extern "C" void xbox_page_cache_index_missing(int marks_present);
+// (h3_seams) the pool's pages by the window's own entries (nx_kernel.c), a setting, and the line after a load (nx_pager.c)
+extern "C" int xbox_pool_contains(const void *address);
+extern "C" unsigned long xbox_pool_physical_address(const void *address);
+extern "C" char *port_xbox_getenv(const char *name);
+extern "C" void xbox_page_cache_seams_line(int runs, unsigned long largest, unsigned long smallest, long short_runs,
+    long placed_inside, long placed_across, unsigned long test_bytes);
 // (tu/blamlibxbox/lruv_cache.cpp: its hole, and the placement its own search ends in)
 struct s_lruv_cache_hole
 {
@@ -1979,6 +1985,158 @@ long xbox_lruv_block_new_in(s_lruv_cache *cache, long datum_index, unsigned long
     return result;
 }
 
+// (h3_seams) The GPU reads a page of the cache in place only where the page is one run of physical memory. On a console
+// whose kernel manages 128 MB the pool is up to 32 pieces of physical memory mapped one after another (nx_kernel.c
+// reserve_pool_gathered), and the cache's memory part lies across several of them: a page of the GPU's placed over a
+// join between two pieces is refused by the renderer (xr_core.c xr_physical_run), which then copies a mesh only if it
+// fits a 256 KB half and leaves it out otherwise (Sierra 117's ground on a real console, drawn in the emulator, whose
+// pool is one piece). So for the GPU's pages the joins are walls, as the memory part's ends already are: the search
+// runs piece by piece and the best hole of all the pieces is taken. With one piece nothing changes (the search before
+// is used as it was). A page that fits inside no single piece still goes where the search before puts it: counted,
+// and the renderer copies it or leaves it out as before.
+// HALO3_XBOX_SEAM_TEST=<KB>: a wall every that many KB of the cache as well (a check of the placement on one piece).
+#define XBOX_SEAM_RUNS 64
+struct s_xbox_seams
+{
+    unsigned long buffer, bytes, test_bytes;
+    long page_size_bits;
+    int count, test_read;
+    long first[XBOX_SEAM_RUNS], end[XBOX_SEAM_RUNS];   // the runs, in the cache's pages: [first, end)
+    long short_runs;                                     // runs shorter than a page of the cache, or past the slots
+    long placed_inside, placed_across;                   // the GPU's pages placed inside one run / across a join
+};
+s_xbox_seams xbox_seams;
+
+void xbox_seams_add(unsigned long begin, unsigned long end_bytes, long bits)
+{
+    const long first = (long)((begin + (1UL << bits) - 1) >> bits);
+    const long end = (long)(end_bytes >> bits);
+    if (end <= first)
+    {
+        xbox_seams.short_runs++;
+        return;
+    }
+    if (xbox_seams.count < XBOX_SEAM_RUNS)
+    {
+        xbox_seams.first[xbox_seams.count] = first;
+        xbox_seams.end[xbox_seams.count] = end;
+        xbox_seams.count++;
+        return;
+    }
+    // (more runs than slots, single pages: the smallest kept gives way to a larger one)
+    int smallest = 0;
+    for (int index = 1; index < XBOX_SEAM_RUNS; index++)
+        if (xbox_seams.end[index] - xbox_seams.first[index] < xbox_seams.end[smallest] - xbox_seams.first[smallest])
+            smallest = index;
+    xbox_seams.short_runs++;
+    if (end - first > xbox_seams.end[smallest] - xbox_seams.first[smallest])
+    {
+        xbox_seams.first[smallest] = first;
+        xbox_seams.end[smallest] = end;
+    }
+}
+
+// the runs of physical memory in the cache's [buffer, buffer + bytes), in the cache's pages; worked out again only when
+// the buffer or its memory part changes (the pool's pieces never move). Outside the pool: one run, as before.
+void xbox_seams_update(unsigned long buffer, unsigned long bytes, long bits)
+{
+    if (buffer == xbox_seams.buffer && bytes == xbox_seams.bytes && bits == xbox_seams.page_size_bits && xbox_seams.test_read)
+        return;
+    if (!xbox_seams.test_read)
+    {
+        const char *text = port_xbox_getenv("HALO3_XBOX_SEAM_TEST");
+        xbox_seams.test_read = 1;
+        xbox_seams.test_bytes = text && text[0] >= '1' && text[0] <= '9' ? strtoul(text, NULL, 10) * 1024UL : 0;
+    }
+    xbox_seams.buffer = buffer;
+    xbox_seams.bytes = bytes;
+    xbox_seams.page_size_bits = bits;
+    xbox_seams.count = 0;
+    xbox_seams.short_runs = 0;
+    if (!bytes || !xbox_pool_contains((const void *)buffer) || !xbox_pool_contains((const void *)(buffer + bytes - 1)))
+    {
+        xbox_seams.first[0] = 0;
+        xbox_seams.end[0] = (long)(bytes >> bits);
+        xbox_seams.count = 1;
+        return;
+    }
+    // page by page through the window's own entries (xbox_pool_physical_address: 0 for a page not present); a run ends
+    // where the next page is not the physical page after it
+    const unsigned long stop = buffer + bytes;
+    unsigned long run_begin = 0, expected = 0;
+    bool in_run = false;
+    for (unsigned long address = buffer & ~0xFFFUL; address < stop; address += 0x1000)
+    {
+        const unsigned long physical = xbox_pool_physical_address((const void *)address) & ~0xFFFUL;
+        const unsigned long offset = address > buffer ? address - buffer : 0;
+        // (the test's walls every test_bytes from the buffer's first 4 KB page, so they fall on page edges)
+        const unsigned long from_base = address - (buffer & ~0xFFFUL);
+        const bool test_wall = xbox_seams.test_bytes && from_base && from_base % xbox_seams.test_bytes == 0;
+        if (in_run && physical && physical == expected && !test_wall)
+        {
+            expected += 0x1000;
+            continue;
+        }
+        if (in_run)
+            xbox_seams_add(run_begin, offset, bits);
+        in_run = physical != 0;
+        run_begin = offset;
+        expected = physical + 0x1000;
+    }
+    if (in_run)
+        xbox_seams_add(run_begin, bytes, bits);
+}
+
+// whether the cache's pages [0, pages) are more than one run (the walls matter); xbox_seams_update first
+bool xbox_seams_matter(long pages)
+{
+    return xbox_seams.count != 1 || xbox_seams.first[0] != 0 || xbox_seams.end[0] < pages;
+}
+
+// lruv_block_new for a page of the GPU's, its search confined to [first_page, end_page) AND to one run: each run's best
+// hole (xbox_lruv_find_hole_in, which makes a block across either end of its range a wall), the best of those by the
+// cache's own choice (lruv_should_use_hole), and for the block a full array gives up the oldest one available of them all
+long xbox_lruv_block_new_gpu(s_lruv_cache *cache, long datum_index, unsigned long size_in_bytes, long first_page,
+    long end_page)
+{
+    long critical_section = cache->critical_section;
+    if (critical_section != -1)
+        internal_critical_section_enter(critical_section);
+    long page_count = size_in_bytes >> cache->page_size_bits;
+    if ((size_in_bytes & ((1UL << cache->page_size_bits) - 1)) != 0)
+        page_count++;
+    long result = -1;
+    s_data_array *blocks = cache->header.block_data;
+    long index = (unsigned short)datum_index;
+    bool available = datum_index == -1 ||
+        (index >= 0 && index < blocks->maximum_count && ((s_datum_header *)(blocks->data + index * blocks->size))->identifier == 0);
+    s_lruv_cache_hole best_hole;
+    bool found = false;
+    long oldest_block_index = -1;
+    for (int run = 0; available && run < xbox_seams.count; run++)
+    {
+        const long first = xbox_seams.first[run] > first_page ? xbox_seams.first[run] : first_page;
+        const long end = xbox_seams.end[run] < end_page ? xbox_seams.end[run] : end_page;
+        s_lruv_cache_hole hole;
+        long block_index = -1;
+        if (end - first < page_count || !xbox_lruv_find_hole_in(cache, page_count, first, end, &hole, &block_index))
+            continue;
+        if (!found || lruv_should_use_hole(cache, page_count, &hole, &best_hole))
+        {
+            best_hole = hole;
+            found = true;
+        }
+        if (block_index != -1 && (oldest_block_index == -1 ||
+            (unsigned long)xbox_lruv_block(cache, block_index)->last_used_frame <
+            (unsigned long)xbox_lruv_block(cache, oldest_block_index)->last_used_frame))
+            oldest_block_index = block_index;
+    }
+    if (found)
+        result = lruv_block_new_at_index(cache, datum_index, oldest_block_index, &best_hole, page_count);
+    internal_critical_section_leave(critical_section);
+    return result;
+}
+
 // whether the loaded map's converter marked its pages (any page marked), for the map with this layout table and
 // file checksum (the tags of every map load at the same address: the address alone does not tell maps apart)
 const void *xbox_marks_layout;
@@ -2052,10 +2210,31 @@ long xbox_page_storage_block_new(c_tag_resource_page_table::c_tag_resource_lruv_
 {
     s_lruv_cache *cache = lruv->m_cache;
     const long memory_pages = xbox_page_cache_memory_pages(lruv);
-    if (memory_pages >= (long)cache->maximum_page_count)
-        return lruv_block_new(cache, handle, size, 0);
+    // (h3_seams) the memory part's runs of physical memory: where the GPU's pages may go
+    const long gpu_pages = memory_pages < (long)cache->maximum_page_count ? memory_pages : (long)cache->maximum_page_count;
+    xbox_seams_update((unsigned long)lruv->m_buffer.m_address, (unsigned long)gpu_pages << cache->page_size_bits,
+        cache->page_size_bits);
+    const bool seams = xbox_seams_matter(gpu_pages);
     unsigned int resource;
     long block_index;
+    if (memory_pages >= (long)cache->maximum_page_count)
+    {
+        // (no split: a page of the GPU's inside one run when the buffer is several)
+        if (seams && !xbox_page_class(handle, &resource))
+        {
+            block_index = xbox_lruv_block_new_gpu(cache, handle, size, 0, (long)cache->maximum_page_count);
+            if (block_index != -1)
+            {
+                xbox_seams.placed_inside++;
+                return block_index;
+            }
+            block_index = lruv_block_new(cache, handle, size, 0);
+            if (block_index != -1)
+                xbox_seams.placed_across++;
+            return block_index;
+        }
+        return lruv_block_new(cache, handle, size, 0);
+    }
     if (xbox_page_class(handle, &resource))
     {
         // the pager's part first; memory is as good for it, when that part has no room
@@ -2065,7 +2244,20 @@ long xbox_page_storage_block_new(c_tag_resource_page_table::c_tag_resource_lruv_
     }
     else
     {
-        block_index = xbox_lruv_block_new_in(cache, handle, size, 0, memory_pages);
+        block_index = -1;
+        if (seams)
+        {
+            // (inside one run of the memory part; across a join only when no run has room, as before)
+            block_index = xbox_lruv_block_new_gpu(cache, handle, size, 0, memory_pages);
+            if (block_index != -1)
+                xbox_seams.placed_inside++;
+        }
+        if (block_index == -1)
+        {
+            block_index = xbox_lruv_block_new_in(cache, handle, size, 0, memory_pages);
+            if (block_index != -1 && seams)
+                xbox_seams.placed_across++;
+        }
         if (block_index == -1)
         {
             // never quiet: the game goes on without the page (a texture or a mesh missing on the screen), so each one
@@ -2142,6 +2334,26 @@ extern "C" void xbox_page_cache_split_summary(c_tag_resource_page_table *table)
 {
     c_tag_resource_page_table::c_tag_resource_lruv_cache *lruv = &table->m_lruv_cache;
     s_lruv_cache *cache = lruv->m_cache;
+    if (cache)
+    {
+        // (h3_seams) the memory part's runs of physical memory and where the GPU's pages went: one line a load
+        const long memory_pages = xbox_page_cache_memory_pages(lruv);
+        const long gpu_pages = memory_pages < (long)cache->maximum_page_count ? memory_pages : (long)cache->maximum_page_count;
+        xbox_seams_update((unsigned long)lruv->m_buffer.m_address, (unsigned long)gpu_pages << cache->page_size_bits,
+            cache->page_size_bits);
+        long largest = 0, smallest = 0;
+        for (int run = 0; run < xbox_seams.count; run++)
+        {
+            const long pages = xbox_seams.end[run] - xbox_seams.first[run];
+            if (pages > largest)
+                largest = pages;
+            if (!run || pages < smallest)
+                smallest = pages;
+        }
+        xbox_page_cache_seams_line(xbox_seams.count, (unsigned long)largest << cache->page_size_bits,
+            (unsigned long)smallest << cache->page_size_bits, xbox_seams.short_runs, xbox_seams.placed_inside,
+            xbox_seams.placed_across, xbox_seams.test_bytes);
+    }
     if (!cache || !xbox_page_cache_memory_end())
         return;
     const long memory_pages = xbox_page_cache_memory_pages(lruv);

@@ -255,7 +255,8 @@ void qsort(void *base, size_t nmemb, size_t size, int (*compar)(const void *, co
 	const size_t thresh = 7 * size;
 	char *base_ = (char *)base;
 	char *limit = base_ + nmemb * size;
-	char *stack[64], **stackptr = stack;
+	/* (fast78) not zeroed: a pair is read (stackptr != stack) only after it was pushed */
+	char *stack[64] __attribute__((uninitialized)), **stackptr = stack;
 
 	for (;;)
 	{

@@ -35,7 +35,8 @@ void XMVectorSinCos(__vector4 *pSin, __vector4 *pCos, __vector4 V)
     VN = __vrfin(VN);
     __vector4 V1 = __vnmsubfp(splat(k_two_pi), VN, V);
     // powers: V2 = V1 V1, V3 = V2 V1, V4 = V2 V2, then V(2k) = Vk Vk and V(2k+1) = V(k+1) Vk, as xmvector.inl
-    __vector4 power[24];
+    // (fast78) not zeroed: power[1..23] are written before they are read, power[0] is never touched
+    __vector4 power[24] __attribute__((uninitialized));
     power[1] = V1;
     power[2] = __vmulfp(V1, V1);
     power[3] = __vmulfp(power[2], V1);

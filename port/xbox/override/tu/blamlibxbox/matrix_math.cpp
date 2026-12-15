@@ -38,6 +38,72 @@
 const float k_literal_f3f800000 = 1.0f;
 const float k_literal_f00000000 = 0.0f;
 
+// Single-precision multiply and add with a fixed operand order. When both operands of an SSE mulss/addss are NaNs the
+// result is the FIRST operand's NaN (quieted), so swapping the operands of these otherwise commutative operations can
+// change the bits of a NaN result. The compiler swaps them as it likes; the rewritten functions below use these to
+// keep, operation for operation, the operand order of the instructions the current build compiled the old code to
+// (tests/symsse.py in the audit proves the expression trees equal).
+static inline float matrix_math_mul(float a, float b)
+{
+    __asm__("mulss %2, %0" : "=x"(a) : "0"(a), "x"(b));
+    return a;
+}
+
+static inline float matrix_math_add(float a, float b)
+{
+    __asm__("addss %2, %0" : "=x"(a) : "0"(a), "x"(b));
+    return a;
+}
+
+// The same for four lanes (mulps/addps): each lane is the same IEEE operation as the scalar one, first operand first.
+typedef float matrix_math_v4 __attribute__((vector_size(16)));
+
+static inline matrix_math_v4 matrix_math_mul4(matrix_math_v4 a, matrix_math_v4 b)
+{
+    __asm__("mulps %2, %0" : "=x"(a) : "0"(a), "x"(b));
+    return a;
+}
+
+static inline matrix_math_v4 matrix_math_add4(matrix_math_v4 a, matrix_math_v4 b)
+{
+    __asm__("addps %2, %0" : "=x"(a) : "0"(a), "x"(b));
+    return a;
+}
+
+static inline matrix_math_v4 matrix_math_sub4(matrix_math_v4 a, matrix_math_v4 b)
+{
+    __asm__("subps %2, %0" : "=x"(a) : "0"(a), "x"(b));
+    return a;
+}
+
+// Lanes as bits (a cast between the two vector types is a bit copy).
+typedef int matrix_math_v4i __attribute__((vector_size(16)));
+
+static inline matrix_math_v4 matrix_math_splat(float value)
+{
+    const matrix_math_v4 result = { value, value, value, value };
+    return result;
+}
+
+static inline matrix_math_v4 matrix_math_load4(const void *address)
+{
+    matrix_math_v4 value;
+    __builtin_memcpy(&value, address, sizeof(value));
+    return value;
+}
+
+static inline void matrix_math_store4(void *address, matrix_math_v4 value)
+{
+    __builtin_memcpy(address, &value, sizeof(value));
+}
+
+// Whether two byte ranges share a byte.
+static inline bool matrix_math_overlap(const void *a, unsigned int a_size, const void *b, unsigned int b_size)
+{
+    const unsigned int a_address = (unsigned int)a, b_address = (unsigned int)b;
+    return a_address < b_address + b_size && b_address < a_address + a_size;
+}
+
 // @rdata 0x820394a0..0x820394f0
 static const __vector4 matrix_math_one = { 1.0f, 1.0f, 1.0f, 1.0f };
 static const __vector4 matrix_math_two = { 2.0f, 2.0f, 2.0f, 2.0f };
@@ -713,6 +779,39 @@ static __forceinline __vector4 matrix_math_rotate_basis(__vector4 forward, __vec
 
 // matrix4x3_multiply, stored transposed as a 3x4 matrix
 // @address 0x313c18 matrix4x3_multiply_to_matrix3x4
+// The VMX form below, the same packed operations (each lane one of its expressions, the operands in the order the
+// build's instructions had them, kept by matrix_math_mul4/add4): every skinned node of every model drawn. clang made
+// the VMX merges (vmrghw/vmrglw) a trip through the stack with sixteen 4-byte integer loads and stores; here they are
+// SSE unpacks, which move the same bits.
+extern "C" void matrix4x3_multiply_to_matrix3x4(const real_matrix4x3 *matrix1, const real_matrix4x3 *matrix2, real_matrix3x4 *result)
+{
+    const float *b = &matrix2->scale;                                       // scale, forward, left, up, position
+    const matrix_math_v4 forward = matrix_math_load4(&matrix1->forward);   // lane 3 (left.i) is never stored
+    const matrix_math_v4 left = matrix_math_load4(&matrix1->left);
+    const matrix_math_v4 up = matrix_math_load4(&matrix1->up);
+    const matrix_math_v4 up_k_position = matrix_math_load4(&matrix1->up.k);
+    const matrix_math_v4 position = __builtin_shufflevector(up_k_position, up_k_position, 1, 2, 3, 0);
+    const matrix_math_v4 scale = matrix_math_splat(matrix_math_mul(matrix1->scale, b[0]));
+    // b's vector v: up * v.k + (left * v.j + forward * v.i), with the splat first in each product
+#define MATRIX_MATH_ROTATE(i) matrix_math_add4(matrix_math_mul4(matrix_math_splat(b[(i) + 2]), up), \
+    matrix_math_add4(matrix_math_mul4(matrix_math_splat(b[(i) + 1]), left), matrix_math_mul4(matrix_math_splat(b[(i)]), forward)))
+    const matrix_math_v4 out_forward = matrix_math_mul4(MATRIX_MATH_ROTATE(1), scale);
+    const matrix_math_v4 out_left = matrix_math_mul4(MATRIX_MATH_ROTATE(4), scale);
+    const matrix_math_v4 out_up = matrix_math_mul4(MATRIX_MATH_ROTATE(7), scale);
+    const matrix_math_v4 out_position = matrix_math_add4(position, matrix_math_mul4(MATRIX_MATH_ROTATE(10), matrix_math_splat(matrix1->scale)));
+#undef MATRIX_MATH_ROTATE
+    // rows: forward.x left.x up.x position.x, then y, then z
+    const matrix_math_v4 forward_left_low = __builtin_shufflevector(out_forward, out_left, 0, 4, 1, 5);
+    const matrix_math_v4 up_position_low = __builtin_shufflevector(out_up, out_position, 0, 4, 1, 5);
+    const matrix_math_v4 forward_left_high = __builtin_shufflevector(out_forward, out_left, 2, 6, 3, 7);
+    const matrix_math_v4 up_position_high = __builtin_shufflevector(out_up, out_position, 2, 6, 3, 7);
+    matrix_math_store4(result->m[0], __builtin_shufflevector(forward_left_low, up_position_low, 0, 1, 4, 5));
+    matrix_math_store4(result->m[1], __builtin_shufflevector(forward_left_low, up_position_low, 2, 3, 6, 7));
+    matrix_math_store4(result->m[2], __builtin_shufflevector(forward_left_high, up_position_high, 0, 1, 4, 5));
+}
+
+// The form above replaced (kept for reference, not compiled):
+#if 0
 extern "C" void matrix4x3_multiply_to_matrix3x4(const real_matrix4x3 *matrix1, const real_matrix4x3 *matrix2, real_matrix3x4 *result)
 {
     __vector4 m1_scale_forward = __loadunalignedvector(&matrix1->scale);
@@ -748,6 +847,7 @@ extern "C" void matrix4x3_multiply_to_matrix3x4(const real_matrix4x3 *matrix1, c
     matrix_math_store_row(result->m[1], row1);
     matrix_math_store_row(result->m[2], row2);
 }
+#endif
 
 static __forceinline void matrix_math_store_rotation(real_matrix3x3 *matrix, __vector4 forward, __vector4 left, __vector4 up)
 {
@@ -762,7 +862,131 @@ static __forceinline void matrix_math_store_rotation(real_matrix3x3 *matrix, __v
     __stvewx(__vspltw(up, 2), matrix, 32);
 }
 
+// round_nearest_even (port/sdk/vmx/vmx128.cpp, what __vrfin does to each lane) for four lanes at once, without its
+// branches. The same result for every float: a NaN, or a magnitude of 2^23 or more (infinities too), is returned as it
+// is (the compare is false for NaNs); otherwise r = (x + magic) - magic with magic = 2^23 carrying x's sign, the same
+// r as before (the old code took +2^23 for -0, which also gives a zero), and the result is r with x's sign: r already
+// has it unless r is a zero, and then the old code returned -0 for a negative x (-0 included) and +0 otherwise.
+// (The compare and the select are SSE1 instructions here: written as vector expressions, clang splits them into a
+// compare and a branchless select per lane, there being no integer vectors before SSE2.)
+static inline __attribute__((always_inline)) matrix_math_v4 matrix_math_round_nearest_even4(matrix_math_v4 x)
+{
+    const matrix_math_v4i sign = { (int)0x80000000, (int)0x80000000, (int)0x80000000, (int)0x80000000 };
+    const matrix_math_v4 two_23 = matrix_math_splat(8388608.0f);
+    const matrix_math_v4i bits = (matrix_math_v4i)x;
+    matrix_math_v4 small = (matrix_math_v4)(bits & ~sign);
+    __asm__("cmpltps %2, %0" : "=x"(small) : "0"(small), "x"(two_23));   // all ones where |x| < 2^23, not for NaNs
+    const matrix_math_v4 magic = (matrix_math_v4)((bits & sign) | (matrix_math_v4i)two_23);
+    const matrix_math_v4 r = (x + magic) - magic;
+    matrix_math_v4 rounded = (matrix_math_v4)(((matrix_math_v4i)r & ~sign) | (bits & sign));
+    matrix_math_v4 result = small;
+    __asm__("andps %2, %0" : "=x"(rounded) : "0"(rounded), "x"(small));
+    __asm__("andnps %2, %0" : "=x"(result) : "0"(result), "x"(x));
+    __asm__("orps %2, %0" : "=x"(result) : "0"(result), "x"(rounded));
+    return result;
+}
+
+// XMVectorSinCos (port/sdk/vmx/xboxmath.cpp, matrix3x3_rotation_from_angles' only caller) inline: no call, no
+// out-of-line __vrfin, no loop and no 384-byte table of powers (which the build's -ftrivial-auto-var-init zeroed on
+// every call). Each lane goes through the operations the build's code does, with the same operands in the same order:
+//   VN = round_nearest_even(V * 1/2pi); diff = VN * 2pi - V; V1 = -diff;
+//   power2 = diff * diff (the build's code squares diff, not V1: clang folded (-d)(-d) to d*d, which differs from
+//   V1*V1 only in a NaN's sign), power3 = power2 * V1, power4 = power2 * power2, then power[i] =
+//   power[i/2] * power[i/2 + (i & 1)] as the loop did (the first operand first);
+//   cos = power2 * c1 + 1, sin = power3 * s1 + V1, then each term added as power * c[n] + the sum so far.
+// The products by a constant and the "+ 1" are exact in either operand order (a constant is never a NaN, and with one
+// NaN operand SSE returns that NaN quieted); every other product, sum and difference keeps its operand order through
+// matrix_math_mul4/add4/sub4. The constants are xboxmath.cpp's literals (the same float bits).
+static inline __attribute__((always_inline)) void matrix_math_sin_cos(matrix_math_v4 angles, matrix_math_v4 *sines,
+    matrix_math_v4 *cosines)
+{
+    const matrix_math_v4i sign = { (int)0x80000000, (int)0x80000000, (int)0x80000000, (int)0x80000000 };
+    const matrix_math_v4 rounded = matrix_math_round_nearest_even4(angles * matrix_math_splat(0.159154943f));
+    const matrix_math_v4 diff = matrix_math_sub4(rounded * matrix_math_splat(6.283185307f), angles);
+    const matrix_math_v4 v1 = (matrix_math_v4)((matrix_math_v4i)diff ^ sign);
+    // (each power is followed by its term: the same operations as the loop and the sums after it, in an order that
+    // keeps fewer values in registers; a power is only read by later powers and its own term)
+    const matrix_math_v4 p2 = matrix_math_mul4(diff, diff);
+    matrix_math_v4 c = p2 * matrix_math_splat(-0.5f) + matrix_math_splat(1.0f);
+    const matrix_math_v4 p3 = matrix_math_mul4(p2, v1);
+    matrix_math_v4 s = matrix_math_add4(p3 * matrix_math_splat(-0.166666667f), v1);
+    const matrix_math_v4 p4 = matrix_math_mul4(p2, p2);
+    c = matrix_math_add4(p4 * matrix_math_splat(4.166666667e-2f), c);
+    const matrix_math_v4 p5 = matrix_math_mul4(p2, p3);
+    s = matrix_math_add4(p5 * matrix_math_splat(8.333333333e-3f), s);
+    const matrix_math_v4 p6 = matrix_math_mul4(p3, p3);
+    c = matrix_math_add4(p6 * matrix_math_splat(-1.388888889e-3f), c);
+    const matrix_math_v4 p7 = matrix_math_mul4(p3, p4);
+    s = matrix_math_add4(p7 * matrix_math_splat(-1.984126984e-4f), s);
+    const matrix_math_v4 p8 = matrix_math_mul4(p4, p4);
+    c = matrix_math_add4(p8 * matrix_math_splat(2.480158730e-5f), c);
+    const matrix_math_v4 p9 = matrix_math_mul4(p4, p5);
+    s = matrix_math_add4(p9 * matrix_math_splat(2.755731922e-6f), s);
+    const matrix_math_v4 p10 = matrix_math_mul4(p5, p5);
+    c = matrix_math_add4(p10 * matrix_math_splat(-2.755731922e-7f), c);
+    const matrix_math_v4 p11 = matrix_math_mul4(p5, p6);
+    s = matrix_math_add4(p11 * matrix_math_splat(-2.505210839e-8f), s);
+    const matrix_math_v4 p12 = matrix_math_mul4(p6, p6);
+    c = matrix_math_add4(p12 * matrix_math_splat(2.087675699e-9f), c);
+    const matrix_math_v4 p13 = matrix_math_mul4(p6, p7);
+    s = matrix_math_add4(p13 * matrix_math_splat(1.605904384e-10f), s);
+    const matrix_math_v4 p14 = matrix_math_mul4(p7, p7);
+    c = matrix_math_add4(p14 * matrix_math_splat(-1.147074560e-11f), c);
+    const matrix_math_v4 p15 = matrix_math_mul4(p7, p8);
+    s = matrix_math_add4(p15 * matrix_math_splat(-7.647163732e-13f), s);
+    const matrix_math_v4 p16 = matrix_math_mul4(p8, p8);
+    c = matrix_math_add4(p16 * matrix_math_splat(4.779477332e-14f), c);
+    const matrix_math_v4 p17 = matrix_math_mul4(p8, p9);
+    s = matrix_math_add4(p17 * matrix_math_splat(2.811457254e-15f), s);
+    const matrix_math_v4 p18 = matrix_math_mul4(p9, p9);
+    c = matrix_math_add4(p18 * matrix_math_splat(-1.561920697e-16f), c);
+    const matrix_math_v4 p19 = matrix_math_mul4(p9, p10);
+    s = matrix_math_add4(p19 * matrix_math_splat(-8.220635247e-18f), s);
+    const matrix_math_v4 p20 = matrix_math_mul4(p10, p10);
+    c = matrix_math_add4(p20 * matrix_math_splat(4.110317623e-19f), c);
+    const matrix_math_v4 p21 = matrix_math_mul4(p10, p11);
+    s = matrix_math_add4(p21 * matrix_math_splat(1.957294106e-20f), s);
+    const matrix_math_v4 p22 = matrix_math_mul4(p11, p11);
+    c = matrix_math_add4(p22 * matrix_math_splat(-8.896791392e-22f), c);
+    const matrix_math_v4 p23 = matrix_math_mul4(p11, p12);
+    s = matrix_math_add4(p23 * matrix_math_splat(-3.868170171e-23f), s);
+    *cosines = c;
+    *sines = s;
+}
+
 // @address 0x11a5f8 matrix3x3_rotation_from_angles
+// The sines and cosines inline (above), then the nine elements as the build's code made them, in three rows of
+// lanes with every product and sum's operands in the build's order (tests/symsse.py: S = sines, C = cosines of
+// (roll, pitch, yaw, 0); d = s0 - c0; T = sp * d):
+//   forward = (cp cy, cp sy, sp c0)
+//   left = sr (cy T, sy T, cp c0) + (d cr, c0 cr, c0 cr) (sy, cy, s0)
+//   up = cr (cy T, sy T, cp c0) + (c0 sr, d sr, c0 sr) (sy, cy, s0)
+// and stored as the same nine floats (it stored them one by one through emulated stvewx before).
+extern "C" void matrix3x3_rotation_from_angles(real_matrix3x3 *matrix, float yaw, float pitch, float roll)
+{
+    const matrix_math_v4 angles = { roll, pitch, yaw, 0.0f };
+    matrix_math_v4 s, c;
+    matrix_math_sin_cos(angles, &s, &c);
+    const matrix_math_v4 d = matrix_math_sub4(s, c);                                  // lane 3: s0 - c0
+    const matrix_math_v4 u = __builtin_shufflevector(c, s, 2, 6, 3, 7);              // cy sy c0 s0
+    const matrix_math_v4 w = __builtin_shufflevector(d, c, 3, 3, 7, 7);              // d d c0 c0
+    const matrix_math_v4 t = matrix_math_mul4(__builtin_shufflevector(s, s, 1, 1, 1, 1), __builtin_shufflevector(w, w, 0, 0, 0, 0));
+    const matrix_math_v4 a = matrix_math_mul4(__builtin_shufflevector(u, c, 0, 1, 5, 5), __builtin_shufflevector(t, c, 0, 0, 7, 7));
+    const matrix_math_v4 r = __builtin_shufflevector(u, u, 1, 0, 3, 3);              // sy cy s0
+    const matrix_math_v4 sr = __builtin_shufflevector(s, s, 0, 0, 0, 0);
+    const matrix_math_v4 cr = __builtin_shufflevector(c, c, 0, 0, 0, 0);
+    const matrix_math_v4 forward = matrix_math_mul4(__builtin_shufflevector(c, s, 1, 1, 5, 5), u);
+    const matrix_math_v4 left = matrix_math_add4(matrix_math_mul4(sr, a),
+        matrix_math_mul4(matrix_math_mul4(__builtin_shufflevector(w, w, 0, 2, 2, 2), cr), r));
+    const matrix_math_v4 up = matrix_math_add4(matrix_math_mul4(cr, a),
+        matrix_math_mul4(matrix_math_mul4(__builtin_shufflevector(w, w, 2, 0, 2, 2), sr), r));
+    float *elements = (float *)matrix;
+    matrix_math_store4(elements, __builtin_shufflevector(forward, left, 0, 1, 2, 4));
+    matrix_math_store4(elements + 4, __builtin_shufflevector(left, up, 1, 2, 4, 5));
+    elements[8] = up[2];
+}
+
+#if 0 // the form above replaced (XMVectorSinCos called, the elements stored by matrix_math_store_rotation)
 extern "C" void matrix3x3_rotation_from_angles(real_matrix3x3 *matrix, float yaw, float pitch, float roll)
 {
     __vector4 cosines;
@@ -790,6 +1014,7 @@ extern "C" void matrix3x3_rotation_from_angles(real_matrix3x3 *matrix, float yaw
     __vector4 up = __vmaddfp(cosine_roll, middle, up_term);
     matrix_math_store_rotation(matrix, forward, left, up);
 }
+#endif
 
 // @address 0x107dd8 matrix4x3_multiply_by_orientation
 static void matrix4x3_multiply_by_orientation_vmx(const real_matrix4x3 *matrix, const real_orientation *orientation, real_matrix4x3 *result)
@@ -885,33 +1110,80 @@ extern "C" void matrix4x3_compute_product(const real_matrix4x3 *matrix1, const r
     result->position.z = (a.forward.k * b.position.x + a.left.k * b.position.y + a.up.k * b.position.z) * a.scale + a.position.z;
 }
 
+// The plain form this replaced (the reference the operand orders below come from):
+//     const real_matrix4x3 m = *matrix; const real_orientation o = *orientation;
+//     float qi = o.rotation.v.i, qj = o.rotation.v.j, qk = o.rotation.v.k, qw = o.rotation.w;
+//     float norm = qi * qi + qj * qj + qk * qk + qw * qw;
+//     float s = norm != 0.0f ? 2.0f / norm : 0.0f;
+//     float ii = qi * qi * s, jj = qj * qj * s, kk = qk * qk * s;
+//     float ij = qi * qj * s, ik = qi * qk * s, jk = qj * qk * s;
+//     float wi = qw * qi * s, wj = qw * qj * s, wk = qw * qk * s;
+//     float fi = 1.0f - (jj + kk), fj = ij + wk, fk = ik - wj;
+//     float li = ij - wk, lj = 1.0f - (ii + kk), lk = jk + wi;
+//     float ui = ik + wj, uj = jk - wi, uk = 1.0f - (ii + jj);
+//     result->scale = m.scale * o.scale;
+//     result->forward.i = m.forward.i * fi + m.left.i * fj + m.up.i * fk;   (and j, k; left with li, lj, lk; up with ui, uj, uk)
+//     result->position.x = (m.forward.i * o.translation.x + m.left.i * o.translation.y + m.up.i * o.translation.z) * m.scale + m.position.x;
+// clang compiled that partly into packed lanes with a dozen 16-byte spills (the hottest matrix function of the game: the
+// node matrices of every object, every tick). The same operations, in the same association, as scalar instructions.
+// matrix_math_mul/add keep each multiply's and add's operands in the order the build's instructions had them (which is
+// not always the source's: clang had swapped some), so even NaN payloads come out the same.
+static inline __attribute__((always_inline)) void matrix4x3_multiply_by_orientation_body(const real_matrix4x3 *__restrict matrix,
+    const real_orientation *__restrict orientation, real_matrix4x3 *__restrict result)
+{
+    const float qi = orientation->rotation.v.i, qj = orientation->rotation.v.j, qk = orientation->rotation.v.k, qw = orientation->rotation.w;
+    const float qii = matrix_math_mul(qi, qi), qjj = matrix_math_mul(qj, qj), qkk = matrix_math_mul(qk, qk), qww = matrix_math_mul(qw, qw);
+    const float norm = matrix_math_add(qww, matrix_math_add(matrix_math_add(qii, qjj), qkk));
+    const float s = norm != 0.0f ? 2.0f / norm : 0.0f;
+    const float ii = matrix_math_mul(qii, s), jj = matrix_math_mul(qjj, s), kk = matrix_math_mul(qkk, s);
+    const float ij = matrix_math_mul(matrix_math_mul(qj, qi), s), ik = matrix_math_mul(matrix_math_mul(qi, qk), s);
+    const float jk = matrix_math_mul(matrix_math_mul(qj, qk), s), wi = matrix_math_mul(matrix_math_mul(qi, qw), s);
+    const float wj = matrix_math_mul(matrix_math_mul(qj, qw), s), wk = matrix_math_mul(matrix_math_mul(qk, qw), s);
+    // the orientation's rotation as the three vectors a matrix holds
+    const float fi = 1.0f - matrix_math_add(jj, kk), fj = matrix_math_add(ij, wk), fk = ik - wj;
+    const float li = ij - wk, lj = 1.0f - matrix_math_add(kk, ii), lk = matrix_math_add(jk, wi);
+    const float ui = matrix_math_add(wj, ik), uj = jk - wi, uk = 1.0f - matrix_math_add(jj, ii);
+
+    const float scale = matrix->scale;
+    const float tx = orientation->translation.x, ty = orientation->translation.y, tz = orientation->translation.z;
+    float forward = matrix->forward.i, left = matrix->left.i, up = matrix->up.i;
+    result->forward.i = matrix_math_add(matrix_math_mul(fk, up), matrix_math_add(matrix_math_mul(fi, forward), matrix_math_mul(fj, left)));
+    result->left.i = matrix_math_add(matrix_math_mul(up, lk), matrix_math_add(matrix_math_mul(li, forward), matrix_math_mul(lj, left)));
+    result->up.i = matrix_math_add(matrix_math_add(matrix_math_mul(ui, forward), matrix_math_mul(uj, left)), matrix_math_mul(up, uk));
+    result->position.x = matrix_math_add(matrix->position.x,
+        matrix_math_mul(matrix_math_add(matrix_math_mul(up, tz), matrix_math_add(matrix_math_mul(forward, tx), matrix_math_mul(left, ty))), scale));
+    forward = matrix->forward.j, left = matrix->left.j, up = matrix->up.j;
+    result->forward.j = matrix_math_add(matrix_math_mul(fk, up), matrix_math_add(matrix_math_mul(fi, forward), matrix_math_mul(fj, left)));
+    result->left.j = matrix_math_add(matrix_math_mul(up, lk), matrix_math_add(matrix_math_mul(li, forward), matrix_math_mul(lj, left)));
+    result->up.j = matrix_math_add(matrix_math_add(matrix_math_mul(ui, forward), matrix_math_mul(uj, left)), matrix_math_mul(up, uk));
+    result->position.y = matrix_math_add(matrix_math_mul(scale,
+        matrix_math_add(matrix_math_mul(tz, up), matrix_math_add(matrix_math_mul(forward, tx), matrix_math_mul(left, ty)))), matrix->position.y);
+    forward = matrix->forward.k, left = matrix->left.k, up = matrix->up.k;
+    result->forward.k = matrix_math_add(matrix_math_mul(fk, up), matrix_math_add(matrix_math_mul(forward, fi), matrix_math_mul(left, fj)));
+    result->left.k = matrix_math_add(matrix_math_mul(up, lk), matrix_math_add(matrix_math_mul(forward, li), matrix_math_mul(left, lj)));
+    result->up.k = matrix_math_add(matrix_math_add(matrix_math_mul(forward, ui), matrix_math_mul(left, uj)), matrix_math_mul(up, uk));
+    result->position.z = matrix_math_add(matrix_math_mul(scale,
+        matrix_math_add(matrix_math_mul(tz, up), matrix_math_add(matrix_math_mul(forward, tx), matrix_math_mul(left, ty)))), matrix->position.z);
+    result->scale = matrix_math_mul(orientation->scale, scale);
+}
+
 extern "C" void matrix4x3_multiply_by_orientation(const real_matrix4x3 *matrix, const real_orientation *orientation, real_matrix4x3 *result)
 {
-    const real_matrix4x3 m = *matrix;
-    const real_orientation o = *orientation;
-    float qi = o.rotation.v.i, qj = o.rotation.v.j, qk = o.rotation.v.k, qw = o.rotation.w;
-    float norm = qi * qi + qj * qj + qk * qk + qw * qw;
-    float s = norm != 0.0f ? 2.0f / norm : 0.0f;
-    float ii = qi * qi * s, jj = qj * qj * s, kk = qk * qk * s;
-    float ij = qi * qj * s, ik = qi * qk * s, jk = qj * qk * s;
-    float wi = qw * qi * s, wj = qw * qj * s, wk = qw * qk * s;
-    // the orientation's rotation as the three vectors a matrix holds
-    float fi = 1.0f - (jj + kk), fj = ij + wk, fk = ik - wj;
-    float li = ij - wk, lj = 1.0f - (ii + kk), lk = jk + wi;
-    float ui = ik + wj, uj = jk - wi, uk = 1.0f - (ii + jj);
-    result->scale = m.scale * o.scale;
-    result->forward.i = m.forward.i * fi + m.left.i * fj + m.up.i * fk;
-    result->forward.j = m.forward.j * fi + m.left.j * fj + m.up.j * fk;
-    result->forward.k = m.forward.k * fi + m.left.k * fj + m.up.k * fk;
-    result->left.i = m.forward.i * li + m.left.i * lj + m.up.i * lk;
-    result->left.j = m.forward.j * li + m.left.j * lj + m.up.j * lk;
-    result->left.k = m.forward.k * li + m.left.k * lj + m.up.k * lk;
-    result->up.i = m.forward.i * ui + m.left.i * uj + m.up.i * uk;
-    result->up.j = m.forward.j * ui + m.left.j * uj + m.up.j * uk;
-    result->up.k = m.forward.k * ui + m.left.k * uj + m.up.k * uk;
-    result->position.x = (m.forward.i * o.translation.x + m.left.i * o.translation.y + m.up.i * o.translation.z) * m.scale + m.position.x;
-    result->position.y = (m.forward.j * o.translation.x + m.left.j * o.translation.y + m.up.j * o.translation.z) * m.scale + m.position.y;
-    result->position.z = (m.forward.k * o.translation.x + m.left.k * o.translation.y + m.up.k * o.translation.z) * m.scale + m.position.z;
+    // The body reads inputs after its first writes; the old form read everything first. A result that shares bytes with
+    // an input (no caller does that, but the old form allowed it) is made in a local and copied: every byte of the
+    // local is written by the body before the copy reads it (13 floats, no padding), so it needs no zeroing.
+    real_matrix4x3 local __attribute__((uninitialized));
+    real_matrix4x3 *destination = result;
+    if (matrix_math_overlap(result, sizeof(*result), matrix, sizeof(*matrix)) ||
+        matrix_math_overlap(result, sizeof(*result), orientation, sizeof(*orientation)))
+    {
+        destination = &local;
+    }
+    matrix4x3_multiply_by_orientation_body(matrix, orientation, destination);
+    if (destination != result)
+    {
+        *result = local;
+    }
 }
 
 // (keeps the originals from being reported as unused)
