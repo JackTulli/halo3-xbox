@@ -189,8 +189,15 @@ int xr_texture_cache_vertex_space(unsigned char **memory, unsigned long *physica
 normals pool, taken with the cache at the renderer's start. The pool was asked of the kernel at the first shaded draw
 (256 KB on disc 66, 512 KB since every object is shaded), and a kernel with little left by then is how disc 60's vertex
 copies stopped the main menu's map from opening. */
-#define NORMAL_SPACE_BYTES (512UL * 1024UL)
+/* (build 81) 1 MB: The Covenant's scenes need more than 512 KB of normals (xr_mesh.c). And the test of a 128 MB
+title is also the pool's: since the pool moved into memory the kernel does not manage, nx_physical_top says 64 MB on
+those consoles and they had none of this space (the normals were the kernel's 256 KB, asked at the first shaded draw). */
+#define NORMAL_SPACE_BYTES (1024UL * 1024UL)
 unsigned long nx_physical_top(void);
+static int large_memory_title(void)
+{
+	return nx_physical_top() > 0x4000000UL || xbox_pool_leaves_low_memory();
+}
 static struct
 {
 	unsigned char *memory;
@@ -217,7 +224,7 @@ int xr_texture_cache_start(unsigned long bytes)
 	this bus a device's reads see what the processor's cache still holds
 	(the same holds for the game's own memory under xr_texture_wrap). If a
 	console ever shows stale texels, this flag is the first thing to try. */
-	extra = nx_physical_top() > 0x4000000UL ? NORMAL_SPACE_BYTES : 0;
+	extra = large_memory_title() ? NORMAL_SPACE_BYTES : 0;
 	cache.base = nx_physical_alloc(bytes + extra, 0xffffffffUL, 4096, PAGE_READWRITE);
 	if (!cache.base && extra)
 	{
