@@ -1,0 +1,39 @@
+# guardian: build 89's texture raises on 64 MB (choose89.py), 34 textures for about 1436 KB of the 1437 KB codec 9 freed (less the reserve and the look's own cost).
+# FIRST among the options: --side (and on 64 MB --weapon-side for weapons) win as the first match.
+# the guns players start with, the arms, the Spartan
+--weapon-side=objects\weapons\rifle\assault_rifle\bitmaps\assault_rifle=256
+--weapon-side=objects\weapons\rifle\battle_rifle\bitmaps\battle_rifle=256
+--weapon-side=objects\weapons\pistol\magnum\bitmaps\magnum=256
+--weapon-side=objects\weapons\rifle\smg\bitmaps\smg=256
+--side=objects\characters\masterchief\fp\bitmaps\efp_mp_arms_x=256
+--side=objects\characters\masterchief\fp\bitmaps\efp_arms_x=256
+--side=objects\characters\masterchief\bitmaps\mp_masterchief=256
+--side=objects\characters\masterchief\bitmaps\masterchief=256
+# the level's surfaces
+--side=levels\multi\guardian\bitmaps\guardian_centerplaform_floor_dif=128
+--side=levels\multi\guardian\bitmaps\guardian_floor_a_dif=512
+--side=levels\multi\guardian\bitmaps\guardian_floor_liftroom_a_dif=512
+--side=levels\multi\guardian\bitmaps\guardian_wall_a_dif=512
+--side=levels\multi\guardian\bitmaps\guardian_metal_generic_dif=256
+--side=levels\multi\guardian\bitmaps\guardian_glass_liftroom_dif=128
+--side=levels\multi\guardian\bitmaps\guardian_outside_finger_a_dif=256
+--side=levels\solo\040_voi\bitmaps\lights\light_volume_a=128
+# other weapons, vehicles, the map's objects
+--weapon-side=objects\weapons\grenade\plasma_grenade\bitmaps\plasma_grenade_illum=64
+--weapon-side=objects\weapons\rifle\sniper_rifle\bitmaps\sniper_rifle_scope_screen_luminous=64
+--weapon-side=objects\weapons\grenade\claymore_grenade\bitmaps\claymore_grenade_illum=64
+--weapon-side=objects\weapons\pistol\plasma_pistol\bitmaps\plasma_pistol_light=64
+--weapon-side=objects\weapons\grenade\frag_grenade\bitmaps\frag_grenade_illum=64
+--side=objects\characters\masterchief\bitmaps\mp_masterchief_cc=64
+--side=objects\characters\masterchief\bitmaps\masterchief_illum=64
+--side=objects\characters\masterchief\bitmaps\mp_marathon_cc=64
+--side=objects\characters\masterchief\bitmaps\mp_ninja_cc=64
+--side=objects\characters\masterchief\bitmaps\mp_regulator_cc=64
+--side=objects\characters\masterchief\bitmaps\mp_rogue_cc=64
+--side=objects\characters\masterchief\bitmaps\mp_ryu_cc=64
+--side=objects\characters\masterchief\bitmaps\mp_scout_cc=64
+--side=objects\vehicles\shade\bitmaps\shade_illum=64
+--side=objects\characters\masterchief\fp\bitmaps\efp_arms_cc=64
+--side=objects\vehicles\ghost\bitmaps\blown_open_illum=64
+--side=objects\vehicles\wraith\bitmaps\wraith_blown_open_illum=64
+--side=objects\characters\masterchief\bitmaps\mp_masterchief_personal_decals_cc=64

@@ -1,0 +1,34 @@
+# chill: build 89's texture raises on 128 MB (choose89.py), 29 textures for about 4044 KB of the 4044 KB codec 9 freed (less the reserve and the look's own cost).
+# FIRST among the options: --side (and on 64 MB --weapon-side for weapons) win as the first match.
+# the guns players start with, the arms, the Spartan
+--side=objects\weapons\rifle\assault_rifle\bitmaps\assault_rifle=512
+--side=objects\weapons\rifle\battle_rifle\bitmaps\battle_rifle=512
+--side=objects\weapons\pistol\magnum\bitmaps\magnum=512
+--side=objects\weapons\rifle\smg\bitmaps\smg=512
+--side=objects\characters\masterchief\fp\bitmaps\efp_arms_x=512
+--side=objects\characters\masterchief\bitmaps\masterchief=512
+# the level's surfaces
+--side=levels\multi\chill\bitmaps\chill_metalbeams_dif=1024
+--side=levels\multi\chill\bitmaps\chill_wall04_dif=1024
+--side=levels\multi\chill\bitmaps\chill_panel_flat_light_illum=256
+--side=levels\multi\chill\bitmaps\chill_mainpillar_illum=256
+--side=levels\multi\riverworld\bitmaps\forerunner\panel_tech_vert_illum=256
+--side=levels\multi\riverworld\bitmaps\forerunner\waste_panel_wall_horizontal=1024
+--side=levels\multi\isolation\bitmaps\plasma_wall_illum_a=128
+--side=objects\levels\multi\chill\man_cannon_chill\bitmaps\man_cannon_body01_diff=256
+--side=objects\levels\multi\chill\man_cannon_chill\bitmaps\man_cannon_body01_illum=64
+--side=objects\levels\multi\chill\man_cannon_chill\bitmaps\man_cannon_body02_diff=256
+--side=objects\levels\multi\chill\man_cannon_chill\bitmaps\man_cannon_body02_illum=64
+# other weapons, vehicles, the map's objects
+--side=objects\weapons\multiplayer\flag\bitmaps\flag_test_cc=64
+--side=objects\weapons\support_low\sentinel_gun\bitmaps\sentinel_beam_illum=64
+--side=objects\weapons\grenade\plasma_grenade\bitmaps\plasma_grenade_illum=64
+--side=objects\weapons\grenade\plasma_grenade\bitmaps\plasma_grenade_decal=64
+--side=objects\weapons\grenade\claymore_grenade\bitmaps\claymore_grenade_illum=64
+--side=objects\weapons\pistol\needler\bitmaps\needle_plasma_offset=64
+--side=objects\weapons\grenade\frag_grenade\bitmaps\frag_grenade_illum=64
+--side=objects\characters\masterchief\bitmaps\masterchief_illum=64
+--side=objects\vehicles\banshee\bitmaps\banshee_illum=64
+--side=objects\vehicles\ghost\bitmaps\blown_open_illum=64
+--side=objects\vehicles\hornet\bitmaps\hornet_damage_illum=64
+--side=objects\vehicles\wraith\bitmaps\wraith_blown_open_illum=64

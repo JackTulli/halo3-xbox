@@ -1,0 +1,39 @@
+# shrine: build 89's texture raises on 128 MB (choose89.py), 34 textures for about 4280 KB of the 4280 KB codec 9 freed (less the reserve and the look's own cost).
+# FIRST among the options: --side (and on 64 MB --weapon-side for weapons) win as the first match.
+# the guns players start with, the arms, the Spartan
+--side=objects\weapons\rifle\assault_rifle\bitmaps\assault_rifle=512
+--side=objects\weapons\rifle\battle_rifle\bitmaps\battle_rifle=512
+--side=objects\weapons\pistol\magnum\bitmaps\magnum=512
+--side=objects\weapons\rifle\smg\bitmaps\smg=512
+--side=objects\characters\masterchief\fp\bitmaps\efp_arms_x=512
+--side=objects\characters\masterchief\bitmaps\masterchief=512
+# the level's surfaces
+--side=levels\multi\shrine\bitmaps\forerunner\panel_wallsection_dif=1024
+--side=levels\multi\shrine\bitmaps\forerunner\obelisk_dif=1024
+--side=levels\multi\shrine\bitmaps\human\hev1_dif=1024
+--side=shaders\default_bitmaps\bitmaps\clouds_a=256
+--side=shaders\default_bitmaps\bitmaps\clouds_b=256
+# other weapons, vehicles, the map's objects
+--side=objects\weapons\multiplayer\flag\bitmaps\flag_test_cc=128
+--side=objects\weapons\rifle\beam_rifle\bitmaps\beam_rifle=512
+--side=objects\weapons\support_low\sentinel_gun\bitmaps\sentinel_beam_illum=64
+--side=objects\weapons\turret\missile_pod\bitmaps\missile_pod_illum=64
+--side=objects\weapons\grenade\firebomb_grenade\bitmaps\firebomb_grenade_illum=64
+--side=objects\weapons\grenade\plasma_grenade\bitmaps\plasma_grenade_illum=64
+--side=objects\weapons\grenade\plasma_grenade\bitmaps\plasma_grenade_decal=64
+--side=objects\weapons\grenade\claymore_grenade\bitmaps\claymore_grenade_illum=64
+--side=objects\weapons\pistol\needler\bitmaps\needle_plasma_offset=64
+--side=objects\weapons\pistol\plasma_pistol\bitmaps\plasma_pistol_light=64
+--side=objects\weapons\grenade\frag_grenade\bitmaps\frag_grenade_illum=64
+--side=objects\levels\solo\020_base\bitmaps\computer_screen=256
+--side=objects\characters\masterchief\bitmaps\masterchief_illum=64
+--side=objects\vehicles\banshee\bitmaps\banshee_illum=64
+--side=objects\vehicles\ghost\bitmaps\ghost_illum=64
+--side=objects\levels\multi\shrine\behemoth\bitmaps\bohemeth_console_illum=64
+--side=objects\levels\solo\020_base\bitmaps\computer_briefcase_illum=64
+--side=objects\levels\solo\020_base\bitmaps\computer_screen_illum=64
+--side=objects\vehicles\ghost\bitmaps\blown_open_illum=64
+--side=objects\vehicles\hornet\bitmaps\hornet_damage_illum=64
+--side=objects\vehicles\scorpion\turrets\cannon\bitmaps\turret_cannon_camo_cc=64
+--side=objects\vehicles\wraith\bitmaps\wraith_blown_open_illum=64
+--side=objects\levels\solo\020_base\bitmaps\computer_screen_small_illum=64

@@ -2,8 +2,10 @@
 with), the console programs and the settings of each kind of disc.
 
 Options are h3x_resources.py's (port/xbox/tools, or tools64 for a 64 MB console: map_tool), run in port/xbox/tools
-(option files are read from look/ there). A recipe's
-options changed = a new RECIPE_VERSION, so that maps kept from an earlier run are made again."""
+(option files are read from look/ there); then h3x_animpack.py packs the map's animations (animation_options). A
+map's stamp in the work folder holds its options, environment and animation options, so a work folder from an
+earlier version makes again only what changed; RECIPE_VERSION is for a change none of those show (it is in the
+banks' stamps too: raising it makes every bank again)."""
 
 RECIPE_VERSION = 1
 
@@ -80,9 +82,43 @@ _LOOK128_EXTRA = {
 _MB64_OWN = {"chill", "construct", "cyberdyne", "deadlock", "guardian", "isolation", "riverworld", "salvation",
              "shrine", "snowbound", "zanzibar"}
 
+# (build 89) textures raised into the graphics memory the smaller animations leave: the guns players start with, the
+# arms, the Spartan, then the level's own (look/raises/<map>.<console>.args). They go FIRST among a map's options, so
+# that their --side and --weapon-side win as the first match. The 64 MB Pit, Snowbound and Last Resort had no room.
+_RAISES = {
+    128: {m for m, _ in MULTIPLAYER},
+    64: {"chill", "construct", "deadlock", "guardian", "isolation", "riverworld", "salvation", "shrine"},
+}
+
+# (build 89) the sheen masks (base maps' alpha) a 64 MB map keeps: only where they fit, Guardian and Epitaph; the
+# others' base maps lose them (H3X_MASK_FLOOR=0) and the 64 MB program draws a third of the sheen unmasked
+_MB64_MASKS = {"guardian", "salvation"}
+
+
+def _look64(name):
+    """(build 89) the 128 MB game's look on a 64 MB console: the lightmap at the camera's exposure (but Valhalla and
+    Epitaph), Guardian's and High Ground's own (builds 85 and 87), Isolation's and Sandtrap's terrain colours; the
+    terrain without layer maps, its colour in the lightest layer's base map entry, as 64 MB maps had it."""
+    options = ["--terrain-layer-side=0", "--terrain-colour-entry=base"]
+    if name not in ("riverworld", "salvation"):
+        options.append("--lightmap-exposure=camera")
+    options += {
+        "guardian": ["--lightmap-k-scale=1.0", "--lightmap-shoulder=0.6"],
+        "deadlock": ["--linear-colours=display", "--lightmap-k-scale=0.58"],
+        "isolation": ["--terrain-colour-scale=ground_nature=2.5"],
+        "shrine": ["--terrain-colour-scale=shrine_ground=2.2"],
+    }.get(name, [])
+    return options
+
 
 def map_options(console, name):
-    """h3x_resources.py's options for a map on a console of 128 or 64 MB."""
+    """h3x_resources.py's options for a map on a console of 128 or 64 MB: the texture raises first, then the
+    recipe."""
+    raises = [f"@look/raises/{name}.{console}.args"] if name in _RAISES.get(console, ()) else []
+    return raises + _recipe(console, name)
+
+
+def _recipe(console, name):
     if console == 128:
         if name == "mainmenu":
             return ["@look/menu_base.args", "@look/menu_look.args"]
@@ -111,8 +147,22 @@ def map_options(console, name):
             options += ["@look/mb64/look68.args", "@look/mb64/weapons64.args"]
             if name in _MB64_OWN:
                 options.append(f"@look/mb64/{name}68.args")
-            return options
+            return options + _look64(name)
     raise KeyError(f"no recipe for {name} on {console} MB")
+
+
+def map_environment(console, name):
+    """Settings the map's converter reads from its environment: a 64 MB map's sheen masks (tools64 h3x_native.py:
+    232, a mask this near white everywhere dropped; 0, every mask dropped)."""
+    if console == 64 and name in dict(MULTIPLAYER):
+        return {"H3X_MASK_FLOOR": "232" if name in _MB64_MASKS else "0"}
+    return {}
+
+
+def animation_options(console, name):
+    """h3x_animpack.py's options: multiplayer maps' animations within 0.1 degree and 0.5 mm of the original (codec 10,
+    build 89), the campaign's and the main menu's packed without loss (codec 9, build 88)."""
+    return ["--lossy", "0.1"] if name in dict(MULTIPLAYER) else []
 
 
 def map_tool(console):
@@ -147,9 +197,12 @@ CPU_CHOICES = [
 # the console settings each disc carries (halo3-xbox.txt beside default.xbe)
 SETTINGS = {
     128: ["HALO3_XBOX_LARGE_PAGING=1"],
-    64: ["HALO3_XBOX_TAG_MEMORY_MAPS=chill=7168 construct=7168 cyberdyne=5568 deadlock=4544 guardian=7168 "
-         "isolation=6016 riverworld=7168 salvation=7168 shrine=5632 snowbound=4096 zanzibar=2944",
-         "HALO3_XBOX_OBJECT_SHADING=0"],
+    # (build 89) each map's tag memory from the 64 MB program's measured memory, never less than build 88 had but for
+    # Last Resort; the decorators off (they halve the 64 MB program's frame rate)
+    64: ["HALO3_XBOX_TAG_MEMORY_MAPS=chill=6720 construct=7168 cyberdyne=4928 deadlock=3840 guardian=6144 "
+         "isolation=5440 riverworld=7168 salvation=7168 shrine=4992 snowbound=3456 zanzibar=2816",
+         "HALO3_XBOX_OBJECT_SHADING=0",
+         "HALO3_XBOX_DECORATORS=0"],
 }
 
 # about how big the converted files are (MB: map, bank), for the space check before a run

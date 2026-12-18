@@ -54,6 +54,7 @@ Pictures are written beside the map: <map>.terrain<N>.png is C, <map>.terrain<N>
 import struct
 
 import h3x_cut
+import h3x_display
 import h3x_native
 import h3x_pixels as pixels
 import h3x_textures
@@ -67,6 +68,27 @@ def add_arguments(parser):
     parser.add_argument("--terrain-tiling", type=float, default=100.0,
                         help="a layer whose map repeats more often than this across the terrain is not drawn as "
                              "the terrain's grain if another layer can be (default 100)")
+    # (h3_terrain_layers.py)
+    parser.add_argument("--terrain-layer-side", type=int, default=256,
+                        help="the side of the map each layer but A's is drawn with by the renderer's second pass, "
+                             "the better of its base and detail maps (default 256; 0: the maps keep their own "
+                             "class's size, as before)")
+    parser.add_argument("--terrain-layer-budget", type=float, default=1.5, metavar="MB",
+                        help="the layers' maps are halved until they take at most this much (default 1.5)")
+    # (mpvis: h3_tintgain.py)
+    parser.add_argument("--terrain-colour-gain", type=int, choices=(1, 2, 4), default=4,
+                        help="the colour texture B is stored up to this many times brighter (the largest of 1, 2, 4 "
+                             "that clips at most 0.5%% of its texels; the x offset of its scale constant says which: the "
+                             "renderer multiplies by 4 / it): DXT1's 5-bit red and blue would tint a dark B (default 4; "
+                             "1: as before)")
+    # (look128 patch 04)
+    parser.add_argument("--terrain-colour-scale", action="append", default=[], metavar="[GLOB=]F",
+                        help="a terrain material's baked colour times F (the first GLOB matching its name, a bare F "
+                             "for every material; repeatable; default 1): the 360's sunlit sand is brighter than the "
+                             "console's clipped light can make the retail colour")
+    parser.add_argument("--terrain-colour-entry", choices=("bump", "base"), default="bump",
+                        help="the texture entry the colour texture B takes over: a bump map's (default; every "
+                             "layer keeps its base map) or the lightest other layer's base map's (as before)")
 
 
 class Reader:
@@ -87,7 +109,11 @@ class Reader:
             w, h = max(t.width >> index, 1), max(t.height >> index, 1)
             rows = pixels.unswap(h3x_cut.read_level(self.layout, index, 0, self.parts[part], address), xenos.endian(t.d3d_format))
             stored = h3x_native.decode_stored(self.code, w, h, rows, t.d3d_format)
-            self.levels[index] = (w, h, h3x_native.colour_planes(stored, self.channels))
+            planes = h3x_native.colour_planes(stored, self.channels)
+            # (h3x_display.py) a linear colour texture as the console will hold it: in the display's terms
+            if getattr(t, "to_display", False):
+                planes = h3x_display.planes(planes)
+            self.levels[index] = (w, h, planes)
         return self.levels[index]
 
     def level_for(self, texels_across):
@@ -98,8 +124,14 @@ class Reader:
         return index
 
     def mean(self):
-        """The texture's mean colour (its last level is often 4x4 or 8x8, not one texel)."""
-        w, h, planes = self.level(self.t.levels - 1)
+        """The texture's mean colour, from its first level of at most 64 texels a side (mpvis: h3_terrain_mean.py). The
+        last level is mostly one DXT texel, a 5:6:5 endpoint, and the Xbox 360's smallest packed levels do not always
+        follow the levels above them: baked against it, a terrain's colour map came out tinted by up to 10% a
+        channel."""
+        index = 0
+        while index + 1 < self.t.levels and (max(self.t.width >> index, 1) > 64 or max(self.t.height >> index, 1) > 64):
+            index += 1
+        w, h, planes = self.level(index)
         return [sum(plane) / float(len(plane)) for plane in planes[:3]]
 
 
@@ -132,7 +164,24 @@ def settle(options):
     bases = set()
     for plan in plans:
         bases |= plan["bases"]
-    options.terrain_undrawn = bases - options.terrain_grain - options.terrain_kept
+    # (h3_terrain_layers.py) the maps the layers are drawn with: a chosen base map keeps its data; their side
+    chosen = {}
+    for plan in plans:
+        for choice in plan.get("layer_maps", ()):
+            chosen[choice["tag"]] = choice
+    chosen_bases = {tag for tag, choice in chosen.items() if choice["kind"] == "base"}
+    options.terrain_undrawn = bases - options.terrain_grain - options.terrain_kept - chosen_bases
+    side = getattr(options, "terrain_layer_side", 0) or 0
+    budget = (getattr(options, "terrain_layer_budget", 0) or 0) * 1048576
+
+    def layer_bytes(choice, side):
+        s = min(side, max(choice["width"], choice["height"]))
+        return s * s * choice["bpt"] * 4 // 3
+
+    while side > 32 and budget and sum(layer_bytes(c, side) for c in chosen.values()) > budget:
+        side //= 2
+    options.terrain_layer_maps = {tag: side for tag in chosen} if side else {}
+    options.terrain_layer_settled = (side, sum(layer_bytes(c, side) for c in chosen.values()) if side else 0)
 
 
 def prepare(m, textures, parts, retail, options, log):
@@ -274,16 +323,86 @@ def prepare(m, textures, parts, retail, options, log):
         a = next((c for c in order if tiling[c] <= options.terrain_tiling), order[0])
         # B's entry: the lightest other layer's base map entry (not A's entry, nor one that shares A's scale constant)
         b_layer = next((c for c in reversed(order) if c != a and slots[c] != grain[a][3] and layers[c][2] != grain[a][2]), None)
-        if b_layer is None:
+        # (h3_terrain_layers.py) B's entry: a bump map's entry (nothing draws bump maps on the console) whose scale
+        # constant no other kind of map shares, so that every layer keeps its base map; else the base map entry above
+        users = {}
+        for i in range(entries.count):
+            users.setdefault(m.tags[entries.offset(i) + 0x15], set()).add(i)
+        b_slot = b_constant = None
+        if getattr(options, "terrain_colour_entry", "bump") == "bump":
+            bumps = [i for i in range(min(entries.count, len(names))) if "bump" in names[i] and i != query[0] and i not in slots]
+            bumps.sort(key=lambda i: (0 if names[i].startswith("bump_map") else 1, i))
+            for i in bumps:
+                constant = m.tags[entries.offset(i) + 0x15]
+                if constant >= constants.count or constant == grain[a][2]:
+                    continue
+                if any(j >= len(names) or "bump" not in names[j] for j in users.get(constant, ())):
+                    continue
+                b_slot, b_constant = i, constant
+                break
+        if b_slot is None and b_layer is not None:
+            b_slot, b_constant = slots[b_layer], layers[b_layer][2]
+        if b_slot is None:
             log(f"terrain {short}: no second entry to hold its colour texture: left as it is")
             options.terrain_kept |= every
             continue
+        b_handle = m.u32(entries.offset(b_slot) + 12)
+        b_was = (names[b_slot] if b_slot < len(names) else f"entry {b_slot}") + ", " + \
+            (m.tag_names.get(b_handle & 0xFFFF, "?").split(chr(92))[-1] if b_handle != 0xFFFFFFFF else "none")
+        # (h3_terrain_layers.py) the map each layer but A's is to be drawn with: the better grain of its base and
+        # detail maps (the renderer takes the base map where that has data)
+        layer_maps = []
+        if getattr(options, "terrain_layer_side", 0):
+            for c in present:
+                if c == a:
+                    continue
+                candidates = []
+                for kind, got in (("base", layers[c]), ("detail", details[c])):
+                    if got is None or (kind == "base" and b_slot == slots[c]):
+                        continue
+                    r, scale = got[0], got[1]
+                    repeats = max(abs(scale[0]), abs(scale[1]))
+                    if max(r.t.width, r.t.height) <= 4 or repeats <= 1.5 or scale[2] or scale[3]:
+                        continue
+                    contrast = layer_contrast(r, 128)
+                    candidates.append((contrast * min(1.0, repeats / 24.0), contrast, kind, r, repeats))
+                if not candidates:
+                    continue
+                score, contrast, kind, r, repeats = max(candidates, key=lambda e: e[0])
+                code = h3x_native.SAME.get(r.t.d3d_format & 63, r.t.d3d_format & 63)
+                layer_maps.append(dict(layer=c, kind=kind, tag=r.t.tag, name=r.t.tag_name, contrast=contrast, repeats=repeats,
+                                       width=r.t.width, height=r.t.height, bpt=0.5 if code == 18 else 1.0,
+                                       others=[(e[2], e[1], e[4]) for e in candidates if e[3] is not r]))
         options.terrain_plans.append(dict(
             tag=tag, short=short, at=at, entries=entries, constants=constants, query=query, slots=slots, layers=layers,
             details=details, order=order, totals=totals, grain=grain[a], a=a, b_layer=b_layer, colour=colour, side=side,
+            b_slot=b_slot, b_constant=b_constant, b_was=b_was, layer_maps=layer_maps,
             passed=None if a == order[0] else tiling[order[0]], every=every,
             bases={handles[slot] & 0xFFFF for slot in slots if 0 <= slot < entries.count and handles[slot] != 0xFFFFFFFF}))
     settle(options)
+
+
+def colour_scale(options, short):
+    """(look128 patch 04) The factor --terrain-colour-scale gives this material (by its short name), 1 if none."""
+    import fnmatch
+    for item in getattr(options, "terrain_colour_scale", None) or []:
+        glob, _, value = item.rpartition("=")
+        if not glob or fnmatch.fnmatchcase(short.lower(), glob.lower()):
+            return float(value)
+    return 1.0
+
+
+def layer_contrast(reader, side):
+    """(h3_terrain_layers.py) A map's luminance contrast (standard deviation over the mean) at about this many texels:
+    how much grain it gives the renderer's second pass, which draws it over its mean colour."""
+    w, h, planes = reader.level(reader.level_for(side))
+    if len(planes) < 3:
+        return 0.0
+    lum = [0.299 * r + 0.587 * g + 0.114 * b for r, g, b in zip(planes[0], planes[1], planes[2])]
+    mean = sum(lum) / float(len(lum))
+    if mean <= 0.0:
+        return 0.0
+    return (sum((v - mean) ** 2 for v in lum) / float(len(lum))) ** 0.5 / mean
 
 
 def hosts(parts, cuts):
@@ -329,6 +448,11 @@ def make(m, textures, parts, retail, cuts, options, log):
     out, patches = {}, []
     output = options.output[:-4] if options.output.lower().endswith(".map") else options.output
     last = lambda t: t.tag_name.split(chr(92))[-1]   # noqa: E731
+    last_name = lambda name: name.split(chr(92))[-1]   # noqa: E731
+    settled = getattr(options, "terrain_layer_settled", (0, 0))
+    if settled[0]:
+        log(f"terrain layers' maps (h3_terrain_layers.py): {len(getattr(options, 'terrain_layer_maps', {}))} maps at up to "
+            f"{settled[0]} texels, about {settled[1] / 1048576.0:.2f} MB (--terrain-layer-side, --terrain-layer-budget)")
     for number, plan in enumerate(plans):
         short, side, colour = plan["short"], plan["side"], plan["colour"]
         host = pool.pop()
@@ -336,14 +460,27 @@ def make(m, textures, parts, retail, cuts, options, log):
         a_reader, a_scale, a_constant, a_slot, placeholder = plan["grain"]
         write_png(f"{output}.terrain{number}.png", side, side, bytes(int(v + 0.5) for rgb in zip(*colour) for v in rgb))
         a_mean = [max(1.0, v) for v in a_reader.mean()]
+        # (look128 patch 04) C brighter by --terrain-colour-scale
+        bright = colour_scale(options, short)
         # B = C / (4 * mean(A)); if it clips much, divided further
-        planes = [[c * 255.0 / (4.0 * a_mean[k]) for c in colour[k]] for k in range(3)]
+        planes = [[c * bright * 255.0 / (4.0 * a_mean[k]) for c in colour[k]] for k in range(3)]
         peaks = sorted(max(r, g, b) for r, g, b in zip(*planes))
         over = sum(1 for v in peaks if v > 255.5) / float(len(peaks))
         factor = 1.0
         if over > 0.01:
             factor = peaks[int(len(peaks) * 0.995)] / 255.0
             planes = [[v / factor for v in plane] for plane in planes]
+        # (mpvis: h3_tintgain.py) B stored brighter where it is dark: DXT1 rounds red and blue to 5 bits and green to
+        # 6, which tints a dark grey green or purple; the renderer divides by the gain (the constant's x offset)
+        gain = 1
+        if factor == 1.0:
+            for g in (4, 2):
+                if g <= getattr(options, "terrain_colour_gain", 1) and \
+                        sum(1 for v in peaks if v * g > 255.5) <= 0.005 * len(peaks):
+                    gain = g
+                    break
+        if gain > 1:
+            planes = [[v * gain for v in plane] for plane in planes]
         planes = [[min(255, int(v + 0.5)) for v in plane] for plane in planes]
         write_png(f"{output}.terrain{number}b.png", side, side, bytes(v for rgb in zip(*planes) for v in rgb))
         image = pixels.Image(side, side, planes + [[255] * (side * side)])
@@ -358,14 +495,15 @@ def make(m, textures, parts, retail, cuts, options, log):
         out[host.resource] = (data, side, side, levels, h3x_native.format_word("DXT1"))
 
         # B's entry: the lightest other layer's base map entry
-        b_layer = plan["b_layer"]
-        b_slot, b_constant = slots[b_layer], layers[b_layer][2]
+        # (h3_terrain_layers.py) B's entry as prepare() chose it
+        b_layer, b_slot, b_constant = plan["b_layer"], plan["b_slot"], plan["b_constant"]
         entries, constants, at, query = plan["entries"], plan["constants"], plan["at"], plan["query"]
         e = entries.offset(b_slot)
         patches.append((e + 12, struct.pack(">I", salts[host.texture.tag] << 16 | host.texture.tag)))
         patches.append((e + 0x10, struct.pack(">H", host.texture.image)))
         if b_constant < constants.count:
-            patches.append((constants.offset(b_constant), struct.pack(">4f", 1.0, 1.0, 0.0, 0.0)))
+            # (mpvis: h3_tintgain.py) the x offset carries B's gain
+            patches.append((constants.offset(b_constant), struct.pack(">4f", 1.0, 1.0, float(gain) if gain > 1 else 0.0, 0.0)))
         patches.append((at + 0x76, struct.pack(">hh", a_slot, b_slot)))
         share = sum(totals) or 1
         log(f"terrain {number} {short}: layers by weight "
@@ -375,11 +513,28 @@ def make(m, textures, parts, retail, cuts, options, log):
             f"{a_reader.t.tag_name}, scale {a_scale[0]:g}, {a_scale[1]:g} (real constant {a_constant}, as in retail); "
             f"mean ({a_mean[0]:.0f}, {a_mean[1]:.0f}, {a_mean[2]:.0f})"
             + ("" if plan["passed"] is None else f"; the heaviest layer's map repeats {plan['passed']:g} times and was passed over"))
-        log(f"   B = entry {b_slot} ({'RGBA'[b_layer]}, was {last(layers[b_layer][0].t)}), scale constant {b_constant} now 1, 1, 0, 0; "
+        log(f"   B = entry {b_slot} (was {plan['b_was']}), scale constant {b_constant} now 1, 1, 0, 0; "
             f"{side}x{side} DXT1, {len(data)} bytes, held by {host.texture.tag_name}; B = C / (4 * mean of A"
             + (f" * {factor:.3f}): {over * 100:.1f}% of the texels would have clipped, so the console's constant must be {factor:.3f} times larger"
                if factor != 1.0 else f"): {over * 100:.2f}% of the texels clip")
+            + (f"; stored {gain} times brighter (the constant's x offset {gain})" if gain > 1 else "")
             + f"; mean of C ({sum(colour[0]) / len(colour[0]):.0f}, {sum(colour[1]) / len(colour[1]):.0f}, {sum(colour[2]) / len(colour[2]):.0f}), "
             f"mean of B ({sum(planes[0]) // len(planes[0])}, {sum(planes[1]) // len(planes[1])}, {sum(planes[2]) // len(planes[2])})")
+        if bright != 1.0:
+            log(f"   C x {bright:g} (--terrain-colour-scale)" + (f", then B / {factor:.3f}: brightened {bright / factor:.3f} x"
+                                                                if factor != 1.0 else ""))
         log(f"   queries: diffuse map {query[1]} -> {a_slot}, green {query[2]} -> {b_slot}")
+        # (h3_terrain_layers.py) the other layers' maps
+        settled = getattr(options, "terrain_layer_settled", (0, 0))[0]
+        for choice in plan.get("layer_maps", ()):
+            # the renderer draws a layer's base map where that has data: where the detail map was chosen, the base
+            # map entry is emptied, so that it takes the detail map even where the base map has data for another use
+            cleared = ""
+            base_slot = slots[choice["layer"]]
+            if choice["kind"] == "detail" and 0 <= base_slot < entries.count and base_slot not in (a_slot, b_slot):
+                patches.append((entries.offset(base_slot) + 12, struct.pack(">I", 0xFFFFFFFF)))
+                cleared = f" (its base map entry {base_slot} emptied)"
+            log(f"   layer {'RGBA'[choice['layer']]}: its {choice['kind']} map {last_name(choice['name'])}{cleared} "
+                f"x{choice['repeats']:g}, contrast {choice['contrast']:.3f} at 128 texels, drawn at up to {settled} texels"
+                + "".join(f"; {kind} map contrast {c:.3f} x{r:g}" for kind, c, r in choice["others"]))
     return out, patches

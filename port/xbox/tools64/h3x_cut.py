@@ -363,8 +363,10 @@ def plan(m, textures, options, fixups):
     if classes is not None and getattr(options, "weapon_side", None):
         options.drawn_first_maps = h3x_policy.first_maps(m.path)
     alpha_free = set()
+    alpha_masked = set()
     if classes is not None and getattr(options, "dxt1", "off") == "auto":
         alpha_free = h3x_policy.alpha_unused(m.path, {t.tag: t.users for t in textures})
+        alpha_masked = h3x_policy.alpha_masked(m.path, {t.tag: t.users for t in textures})
     allow, authored, shared = allowances(textures, options, classes, sizes)
     uncounted = set()
     cuts = []
@@ -461,7 +463,8 @@ def plan(m, textures, options, fixups):
             "resample" if any(s.method == "resample" for s in shapes) else "copy"
         # (look64) --dxt1: which DXT5 or DXT3 texture may become DXT1 (h3x_native.settle_dxt1)
         if cut.method == "native" and getattr(options, "dxt1", "off") != "off":
-            shapes[0].dxt1 = "unused" if alpha_free and all(x.tag in alpha_free for x in group) else "opaque"
+            shapes[0].dxt1 = "unused" if alpha_free and all(x.tag in alpha_free for x in group) else \
+                "masked" if all(x.tag in alpha_free or x.tag in alpha_masked for x in group) else "opaque"
         # a texture resampled to powers of two no longer has the shape its bitmap_data states: the record keeps the
         # retail width and height (sprites, lens flares and light gels take a bitmap's proportions from them)
         if any(s.power2 for s in shapes):
@@ -542,10 +545,12 @@ def build(cut, primary, secondary):
                 return read_level(source, level, 0, parts[part], address)
             if shape.power2:
                 data, name, count, word = h3x_native.build_power2(t.d3d_format, t.width, t.height, t.levels, read,
-                                                                  shape.width, shape.height, dxt1=shape.dxt1)
+                                                                  shape.width, shape.height, dxt1=shape.dxt1,
+                                                                  display=getattr(t, "to_display", False))
             else:
                 data, name, count, word = h3x_native.build(t.d3d_format, t.width, t.height, shape.drop,
-                                                           1 if shape.filtered else t.levels, read, dxt1=shape.dxt1)
+                                                           1 if shape.filtered else t.levels, read, dxt1=shape.dxt1,
+                                                           display=getattr(t, "to_display", False))
             shape.levels, shape.word = count, word
             if shape.native and name != shape.native[0]:     # (look64) --dxt1
                 shape.native = (name, "dxt1 " + shape.dxt1)
@@ -659,8 +664,17 @@ def summary(cuts, required, log):
         r4 = lambda n: (n + 4095) & ~4095   # noqa: E731
         unused = sum(1 for c in made if c.shapes[0].native[1] == "dxt1 unused")
         log(f"--dxt1: {len(made)} textures DXT1 instead of DXT5 or DXT3 ({unused} whose alpha nothing reads, "
-            f"{len(made) - unused} whose alpha is all 255): "
+            f"{len(made) - unused} whose alpha is all 255 or only a near-white sheen mask): "
             f"{sum(r4(2 * c.new_primary) - r4(c.new_primary) for c in made) // 1024} KB less on 4 KB")
+    # (build 89) the base maps whose alpha only the sheen's specular mask reads (h3x_native.settle_dxt1 "masked")
+    if h3x_native.MASKED_LOG:
+        kept = [e for e in h3x_native.MASKED_LOG if not e[2]]
+        log(f"--dxt1: {len(h3x_native.MASKED_LOG)} base maps whose alpha only the sheen reads (its specular mask): "
+            f"{len(h3x_native.MASKED_LOG) - len(kept)} DXT1 (alpha {h3x_native.MASK_FLOOR} or more everywhere), "
+            f"{len(kept)} keep their mask (lowest alpha median "
+            f"{sorted(e[0] for e in kept)[len(kept) // 2] if kept else '-'}, mean alpha median "
+            f"{round(sorted(e[1] for e in kept)[len(kept) // 2]) if kept else '-'})")
+        h3x_native.MASKED_LOG.clear()
     if formats:
         log("console layout, by format: " + ", ".join(f"{name} {count}" for name, count in formats.most_common()))
     whole = Counter()

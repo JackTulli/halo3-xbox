@@ -15,7 +15,7 @@ No game data comes with the converter. It reads everything from your copy of Hal
 - **Free disk space**: about 7.5 GB for the whole game as a disc image (10.5 GB with the hard-disk folder as
   well), or 3 GB for a multiplayer disc (the 64 MB console's). The converter says how much it needs before it
   starts.
-- **Time**: about 2 to 3 hours for the whole game on a 4-core PC, and about 45 minutes for multiplayer only.
+- **Time**: about 2 to 3 hours for the whole game on a 4-core PC, and about an hour for multiplayer only.
   You can use the PC meanwhile. If you stop it, the maps already converted are kept, and the next run goes on
   from there.
 
@@ -81,7 +81,15 @@ For each map the converter runs the repository's own tools with the options the 
   brightest instead of clipping (`--lightmap-shoulder`). The option sets are in
   [port/xbox/tools/look](../tools/look). A 64 MB console's maps are made by
   [port/xbox/tools64](../tools64), the copy of the tools they were made and tested with, which also cuts objects
-  out and trims the tag section (1.0.0 ran the 64 MB recipes with `tools/` and stopped at Valhalla).
+  out and trims the tag section (1.0.0 ran the 64 MB recipes with `tools/` and stopped at Valhalla). Since 1.5.0
+  the 64 MB maps have the 128 MB game's look (lightmap exposure, Guardian's and High Ground's own), and the sheen
+  masks only where they fit (Guardian, Epitaph).
+- Each multiplayer map then raises some textures into the memory its smaller animations leave: the guns players
+  start with, the arms and the Spartan first, then the level's own (`look/raises`, chosen for each map and console
+  by what was left; on 64 MB The Pit, Snowbound and Last Resort had no room).
+- [h3x_animpack.py](../tools/h3x_animpack.py) packs the map's animations smaller: multiplayer maps within 0.1 degree
+  and 0.5 mm of the original at every frame (codec 10), the campaign and the main menu without loss (codec 9). Its
+  arithmetic is plain Python, float32 step by step, so every computer writes the same bytes.
 - [h3x_sound.py](../tools/h3x_sound.py) transcodes the map's sounds into a bank the console streams.
 - The checksum salt the converted maps need is read from your disc's `default.xex`
   ([xex_salt.py](xex_salt.py)).
@@ -93,15 +101,15 @@ certificate, as [xbe_flags.py](../tools/xbe_flags.py) writes it at link time), a
 
 The pages are compressed with zlib 1.3 ([port/xbox/tools/zlib](../tools/zlib), zlib licence) on every system,
 so every copy of the converter writes the same files. The converted maps and banks are byte for byte those of
-the build 77 to 87 discs (128 MB: builds 78 to 87 kept build 77's maps but for build 85's Guardian and build 87's
-High Ground) and build 75 (64 MB) discs, except the 128 MB
-main menu, where a newer tool keeps one first-person plasma rifle texture a little larger (20 KB).
+the build 89 discs (128 MB: build 89's multiplayer maps, build 88's campaign and main menu; 64 MB: build 89's
+multiplayer maps, build 88's main menu), except the 128 MB main menu, where a newer tool keeps one first-person
+plasma rifle texture a little larger (20 KB).
 
 ## Building the packages
 
 The converter runs from this folder as it is: `python3 converter_main.py`. The packages add the console
-programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.4.0
-build 87's for 128 MB, build 75's for 64 MB) and the two
+programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.5.0
+build 89's, which read the packed animations; older programs cannot) and the two
 libraries (`port/xbox/lib`: `h3x_sound_dsp` from [h3x_sound_dsp.c](../tools/h3x_sound_dsp.c) with
 `port/sdk/audio/xma_decoder.c`, and `h3x_deflate` from [h3x_deflate.c](../tools/h3x_deflate.c) with the zlib
 sources). The Windows package is a PyInstaller folder (`--windowed --collect-all tkinterdnd2 --collect-data

@@ -1,0 +1,43 @@
+# construct: build 89's texture raises on 64 MB (choose89.py), 38 textures for about 620 KB of the 621 KB codec 9 freed (less the reserve and the look's own cost).
+# FIRST among the options: --side (and on 64 MB --weapon-side for weapons) win as the first match.
+# the guns players start with, the arms, the Spartan
+--weapon-side=objects\weapons\rifle\assault_rifle\bitmaps\assault_rifle=256
+--weapon-side=objects\weapons\rifle\battle_rifle\bitmaps\battle_rifle=256
+--weapon-side=objects\weapons\pistol\magnum\bitmaps\magnum=256
+--weapon-side=objects\weapons\rifle\smg\bitmaps\smg=256
+--side=objects\characters\masterchief\fp\bitmaps\efp_mp_arms_x=256
+--side=objects\characters\masterchief\fp\bitmaps\efp_arms_x=256
+--side=objects\characters\masterchief\bitmaps\mp_masterchief=128
+--side=objects\characters\masterchief\bitmaps\masterchief=256
+# the level's surfaces
+--side=levels\multi\construct\bitmaps\con_panel_wall_diffuse=512
+--side=levels\multi\construct\bitmaps\deck_floor2_dif=512
+--side=levels\multi\construct\bitmaps\panel_080_wall_back02_diffuse=512
+--side=levels\multi\construct\bitmaps\panel_glass_diffuse=256
+--side=levels\multi\construct\bitmaps\con_glass_dif=128
+--side=levels\multi\construct\bitmaps\con_glass_etched_diff=128
+--side=levels\multi\salvation\bitmaps\panel_cust_arch_int_dif=256
+--side=levels\solo\070_waste\bitmaps\waste_panel_trim=256
+--side=levels\multi\salvation\bitmaps\holo_glass_datascroll_illum=128
+# other weapons, vehicles, the map's objects
+--weapon-side=objects\weapons\multiplayer\flag\bitmaps\flag_beta=128
+--weapon-side=objects\weapons\grenade\claymore_grenade\bitmaps\claymore_grenade=128
+--weapon-side=objects\weapons\grenade\plasma_grenade\bitmaps\plasma_grenade_illum=64
+--weapon-side=objects\weapons\rifle\sniper_rifle\bitmaps\sniper_rifle_scope_screen_luminous=64
+--weapon-side=objects\weapons\grenade\claymore_grenade\bitmaps\claymore_grenade_illum=64
+--weapon-side=objects\weapons\pistol\plasma_pistol\bitmaps\plasma_pistol_light=64
+--weapon-side=objects\weapons\grenade\frag_grenade\bitmaps\frag_grenade_illum=64
+--side=objects\characters\masterchief\bitmaps\mp_masterchief_cc=64
+--side=objects\characters\masterchief\bitmaps\masterchief_illum=64
+--side=objects\characters\masterchief\bitmaps\mp_marathon_cc=64
+--side=objects\characters\masterchief\bitmaps\mp_ninja_cc=64
+--side=objects\characters\masterchief\bitmaps\mp_regulator_cc=64
+--side=objects\characters\masterchief\bitmaps\mp_rogue_cc=64
+--side=objects\characters\masterchief\bitmaps\mp_ryu_cc=64
+--side=objects\characters\masterchief\bitmaps\mp_scout_cc=64
+--side=objects\vehicles\banshee\bitmaps\banshee_illum=64
+--side=objects\characters\masterchief\fp\bitmaps\efp_arms_cc=64
+--side=objects\vehicles\ghost\bitmaps\blown_open_illum=64
+--side=objects\vehicles\hornet\bitmaps\hornet_damage_illum=64
+--side=objects\vehicles\wraith\bitmaps\wraith_blown_open_illum=64
+--side=objects\characters\masterchief\bitmaps\mp_masterchief_personal_decals_cc=64

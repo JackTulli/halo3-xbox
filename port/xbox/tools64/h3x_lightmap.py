@@ -54,6 +54,7 @@ green).
 """
 
 import os
+import math
 import struct
 import zlib
 
@@ -71,6 +72,59 @@ def add_arguments(parser):
     parser.add_argument("--lightmap-format", choices=("dxt1", "r5g6b5"), default="dxt1")
     parser.add_argument("--lightmap-gamma", type=float, default=2.2,
                         help="the baked light is stored as value ^ (1 / gamma) (default 2.2; 1: as it is)")
+    parser.add_argument("--lightmap-exposure", choices=("percentile", "camera"), default="percentile",
+                        help="how k is chosen: percentile (the brightest 1%% of the lit texels clip) or camera (as the "
+                             "Xbox 360's auto exposure: the scenario's camera fx adjustment, minimum and maximum, "
+                             "against a reference map)")
+    parser.add_argument("--lightmap-exposure-measure", choices=("log", "median", "mean"), default="log",
+                        help="camera: the lit texels' measure the exposure follows (default log: log-average)")
+    parser.add_argument("--lightmap-exposure-reference", default="2.6389,-4.8365,0.4378",
+                        help="camera: K,ADJUSTMENT,G of the reference map (default Valhalla's: its percentile k, "
+                             "its camera fx adjustment and the log-average of its lit texels' max(r, g, b) at 1024)")
+    parser.add_argument("--lightmap-exposure-base", type=float, default=1.5,
+                        help="camera: k at 0 stops; sets where the reference lies between its camera fx's minimum "
+                             "and maximum (default 1.5: Valhalla at 0.8 stops, fitted to Xbox 360 screenshots)")
+    parser.add_argument("--lightmap-k-scale", type=float, default=1.0,
+                        help="multiplies the chosen k (default 1)")
+    parser.add_argument("--lightmap-shoulder", type=float, default=0.0,
+                        help="the light over this (as t, 0 to 1) rolls off towards 1 instead of clipping at 1 "
+                             "(default 0: clipped)")
+    parser.add_argument("--lightmap-levels", type=int, default=0,
+                        help="the baked lightmap's mipmap levels, at most (default 0: all). The retail lightmaps have "
+                             "one, and the Xbox 360 read them at full size at any distance; the smaller levels of an "
+                             "atlas mix charts that lie side by side (Guardian: a tree trunk's thin chart with the lit "
+                             "floor's), so a far surface took its neighbours' light")
+    parser.add_argument("--lightmap-normals", action="store_true",
+                        help="bake the light along each surface's normal, as the Xbox 360's shaders took it (the "
+                             "constant term plus the linear terms, h3x_lightdir.py), not the constant term alone: "
+                             "texels and per-vertex lighting")
+
+
+# (--lightmap-normals) the normals h3x_lightdir.py found, for rewrite_vertices after apply
+DIRECTIONS = [None]
+
+
+def linear_terms(layers, scales, cover):
+    """Layers 2 to 7 (coefficients 1 to 3, two layers each) -> terms[i][channel] = list, for i = 1, 2, 3."""
+    terms = [None]
+    for i in (1, 2, 3):
+        a, b = layers[2 * i], layers[2 * i + 1]
+        alpha = [x * y for x, y in zip(a.planes[3], b.planes[3])]
+        factor = scales[i] / (255.0 * 255.0)
+        terms.append([[((x + y) * (2.0 / 255.0) - 2.0) * w * factor for x, y, w in zip(a.planes[c], b.planes[c], alpha)]
+                      for c in range(3)])
+    return terms
+
+
+def decode_packed(word):
+    """A per-vertex lighting word (file bytes e, b, g, r, signed; value = byte / 127 * 2^(e / 4)) -> (r, g, b)."""
+    e = (word >> 24) - 256 if word >> 24 > 127 else word >> 24
+    scale = 2.0 ** (e / 4.0) / 127.0
+    out = []
+    for shift in (0, 8, 16):
+        byte = (word >> shift) & 0xFF
+        out.append((byte - 256 if byte > 127 else byte) * scale)
+    return out
 
 
 def write_png(path, width, height, rows):
@@ -149,39 +203,126 @@ def halve_light(planes, width, height):
     return out, w, h
 
 
-def bake_image(texture, primary, scale, options, log, label):
+def scenario_camera_fx(m):
+    """The scenario's camera fx exposure: (flags, value, minimum, maximum, adjustment), or None."""
+    for tag, group in m.tag_groups.items():
+        if group != "scnr":
+            continue
+        reference = m.u32(m.at(m.tag_addresses[tag]) + 0x6B0 + 12)
+        if reference == 0xFFFFFFFF or (reference & 0xFFFF) not in m.tag_addresses:
+            return None
+        o = m.at(m.tag_addresses[reference & 0xFFFF], 0xE4)
+        value, _, _, minimum, maximum, adjustment = struct.unpack_from(">6f", m.tags, o + 4)
+        return m.u16(o), value, minimum, maximum, adjustment
+    return None
+
+
+def lightmap_exposure_k(values, k_percentile, exposure, options, log):
+    """camera mode: k from the scenario's camera fx (h3x_lightmap's 01_lightmap_exposure patch)."""
+    if options.lightmap_exposure != "camera" or not values:
+        return k_percentile
+    if exposure is None:
+        log("   exposure: the scenario has no camera fx: k stays the percentile's")
+        return k_percentile
+    import math
+    flags, value, minimum, maximum, adjustment = exposure
+    ref_k, ref_adjustment, ref_g = (float(x) for x in options.lightmap_exposure_reference.split(","))
+    base = options.lightmap_exposure_base
+    floor = values[min(len(values) - 1, int(len(values) * 0.99))] / 1000.0
+    measures = {"median": values[len(values) // 2], "mean": sum(values) / len(values),
+                "log": 2.0 ** (sum(math.log2(max(v, floor, 1e-9)) for v in values) / len(values))}
+    g = measures[options.lightmap_exposure_measure]
+    if flags & 4:
+        free = math.log2(ref_k / base) + (adjustment - ref_adjustment) - math.log2(max(g, 1e-9) / ref_g)
+        stops = min(max(free, minimum), maximum)
+        how = (f"auto: log2({ref_k:g} / {base:g}) + ({adjustment:.3f} - {ref_adjustment:.3f}) - log2({g:.4f} / {ref_g:g}) = "
+               f"{free:.3f} stops, clamped to [{minimum:g}, {maximum:g}]: {stops:.3f}")
+    else:
+        stops = min(max(value, minimum), maximum)
+        how = f"fixed exposure {value:g}, clamped to [{minimum:g}, {maximum:g}]: {stops:.3f}"
+    k = base * 2.0 ** stops
+    log(f"   exposure (camera fx flags {flags:#x}): measures median {measures['median']:.4f} mean {measures['mean']:.4f} "
+        f"log-average {measures['log']:.4f} ({options.lightmap_exposure_measure}); {how}; k = {base:g} * 2^{stops:.3f} = "
+        f"{k:.4f} ({k / k_percentile:.2f} x the percentile's {k_percentile:.4f})")
+    return k
+
+
+def bake_image(texture, primary, scale, options, log, label, exposure=None, scales=None, normals=None):
     """One image of a coefficients bitmap -> (the texture's bytes in the console's layout, width, height, levels,
-    format word, k, the picture's rows)."""
+    format word, k, the picture's rows). normals (--lightmap-normals): (width, height, {texel: [x, y, z, n]}) from
+    h3x_lightdir.py, with scales the nine scales: each texel with a normal takes the light along it."""
     t = texture
     code = xenos.texture_format(t.d3d_format)
     if t.type != 3 or t.depth != 8 or code not in (20, 53) or t.split:
         raise MapError(f"{t.tag_name}: not a lightmap this tool knows ({t.describe()})")
     layout = h3x_textures.layout_of(t)
+    with_normals = normals is not None and scales is not None and normals[0] == t.width and normals[1] == t.height
     layers = [pixels.decode(20, t.width, t.height, pixels.unswap(h3x_cut.read_level(layout, 0, layer, primary, 0),
-                                                                    xenos.endian(t.d3d_format))) for layer in (0, 1)]
+                                                                    xenos.endian(t.d3d_format)))
+              for layer in (range(8) if with_normals else (0, 1))]
     planes, cover = constant_term(layers[0], layers[1], scale)
     used = sum(cover)
+    if with_normals:
+        import h3x_lightdir
+        terms = linear_terms(layers, scales, cover)
+        sums = normals[2]
+        along = without = beside = 0
+        ratio_sum = 0.0
+        before = [list(plane) for plane in planes]
+        for p, cell in sums.items():
+            if not cover[p]:
+                beside += 1
+                continue
+            n = h3x_lightdir.unit((cell[0], cell[1], cell[2]))
+            if n is None:
+                continue
+            for c in range(3):
+                planes[c][p] = h3x_lightdir.along(before[c][p], terms[1][c][p], terms[2][c][p], terms[3][c][p], n)
+            along += 1
+            old = before[0][p] * 0.212656 + before[1][p] * 0.715158 + before[2][p] * 0.0721856
+            if old > 1e-6:
+                ratio_sum += (planes[0][p] * 0.212656 + planes[1][p] * 0.715158 + planes[2][p] * 0.0721856) / old
+        without = used - along
+        log(f"   normals: {along} lit texels take the light along their surface's normal (mean {ratio_sum / max(1, along):.2f} "
+            f"x the constant term, the evenly lit half sky as 1), {without} keep the constant term (no surface found), "
+            f"{beside} found texels are not lit; the exposure is measured on the constant term, as it was fitted")
+        constant = before
+        del terms
+    else:
+        constant = None
+    del layers
     shift = 0
     while max(t.width, t.height) >> shift > options.lightmap_side and min(t.width, t.height) >> (shift + 1) >= 1:
         shift += 1
+    if constant is not None:
+        constant = reduce(constant, cover, t.width, t.height, shift)[0]
     planes, cover, width, height = reduce(planes, cover, t.width, t.height, shift)
     # k: the brightest 1% of the lit texels clip
-    values = sorted(max(r, g, b) for r, g, b, c in zip(planes[0], planes[1], planes[2], cover) if c)
+    measured = constant if constant is not None else planes
+    values = sorted(max(r, g, b) for r, g, b, c in zip(measured[0], measured[1], measured[2], cover) if c)
+    del constant, measured
     if not values or values[-1] <= 0.0:
         k, top = 1.0, 0.0
     else:
         top = values[min(len(values) - 1, int(len(values) * 0.99))] or values[-1]
         k = 4.0 / top
+        k = lightmap_exposure_k(values, k, exposure, options, log)
+        if options.lightmap_k_scale != 1.0:
+            log(f"   k {k:.4f} x --lightmap-k-scale {options.lightmap_k_scale:g} = {k * options.lightmap_k_scale:.4f}")
+            k *= options.lightmap_k_scale
     means = [sum(v for v, c in zip(plane, cover) if c) / max(1, len(values)) for plane in planes]
     planes = fill(planes, cover, width, height)
     gamma = 1.0 / options.lightmap_gamma
     name = "DXT1" if options.lightmap_format == "dxt1" and min(width, height) >= 4 else "R5G6B5"
     count = h3x_native.level_count(width, height)
+    if getattr(options, "lightmap_levels", 0) > 0:
+        count = min(count, options.lightmap_levels)
     out = []
     picture = b""
     w, h = width, height
     for level in range(count):
-        encoded = [[int(min(1.0, max(0.0, v * k * 0.25)) ** gamma * 255.0 + 0.5) for v in plane] for plane in planes]
+        encoded = [[int(lightmap_tone(v * k * 0.25, options.lightmap_shoulder) ** gamma * 255.0 + 0.5) for v in plane]
+                   for plane in planes]
         if level == 0:
             picture = bytes(v for rgb in zip(*encoded) for v in rgb)
         rows = h3x_native.encode_plain(name, w, h, encoded + [[255] * (w * h)])
@@ -192,14 +333,16 @@ def bake_image(texture, primary, scale, options, log, label):
     scale_t = k * 0.25
     bins = [0] * 10
     for v in values:
-        bins[min(9, int(min(1.0, v * scale_t) * 10))] += 1
+        bins[min(9, int(lightmap_tone(v * scale_t, options.lightmap_shoulder) * 10))] += 1
     total = max(1, len(values))
 
     def at(fraction):
-        return min(1.0, values[min(len(values) - 1, int(len(values) * fraction))] * scale_t) if values else 0.0
+        return lightmap_tone(values[min(len(values) - 1, int(len(values) * fraction))] * scale_t,
+                             options.lightmap_shoulder) if values else 0.0
     log(f"lightmap {label}: {t.width}x{t.height}x8 DXT5 -> {width}x{height} {name}, {count} levels, {sum(len(x) for x in out)} bytes; "
         f"{used * 100.0 / (t.width * t.height):.0f}% of its texels are used by a surface")
-    log(f"   scale[0] {scale:.5f}; k = {k:.4f} (4 / the constant term of the 99th percentile, {top:.4f}); new scale[0] = 4 / k = {4.0 / k:.5f}")
+    log(f"   scale[0] {scale:.5f}; k = {k:.4f} (the percentile's: 4 / the constant term of the 99th percentile, {top:.4f}, = "
+        f"{4.0 / top if top else 1.0:.4f}); new scale[0] = 4 / k = {4.0 / k:.5f}")
     log(f"   mean colour of the lit texels, as t = k * c0 / 4: ({means[0] * scale_t:.3f}, {means[1] * scale_t:.3f}, "
         f"{means[2] * scale_t:.3f}); t at the 50th / 75th / 90th / 99th percentile: {at(0.5):.3f} / {at(0.75):.3f} / "
         f"{at(0.9):.3f} / {at(0.99):.3f}; as texels (gamma {options.lightmap_gamma:g}): {at(0.5) ** gamma:.3f} / {at(0.75) ** gamma:.3f} / "
@@ -229,6 +372,21 @@ def apply(m, parts, retail, options, log, cuts=()):
     lit = {}         # the lightmap's render geometry resource -> k
     stood_in = set()
     number = 0
+    exposure = scenario_camera_fx(m) if options.lightmap_exposure == "camera" else None
+    directions = None
+    DIRECTIONS[0] = None
+    if getattr(options, "lightmap_normals", False):
+        import h3x_lightdir
+        sizes = {}
+        for tag, group in m.tag_groups.items():
+            if group != "sLdT":
+                continue
+            d = m.at(m.tag_addresses[tag], 0x58)
+            lightmaps = m.block(d + 4, 0x1B4)
+            for i in range(lightmaps.count):
+                for t in by_tag.get(m.u32(lightmaps.offset(i) + 0xE0 + 12) & 0xFFFF, []):
+                    sizes[(tag, i)] = (t.width, t.height)
+        directions = DIRECTIONS[0] = h3x_lightdir.collect(m, retail, parts, sizes, log)
     for tag, group in sorted(m.tag_groups.items()):
         if group != "sLdT":
             continue
@@ -237,6 +395,8 @@ def apply(m, parts, retail, options, log, cuts=()):
         for i in range(lightmaps.count):
             o = lightmaps.offset(i)
             scale = struct.unpack_from(">f", m.tags, o + 8)[0]
+            scales = [struct.unpack_from(">f", m.tags, o + 8 + 0x18 * j)[0] for j in range(9)]
+            normals = directions.texels.get((tag, i)) if directions else None
             coefficients, dominant = m.u32(o + 0xE0 + 12), m.u32(o + 0xF0 + 12)
             if coefficients == 0xFFFFFFFF or (coefficients & 0xFFFF) not in by_tag:
                 continue
@@ -250,7 +410,8 @@ def apply(m, parts, retail, options, log, cuts=()):
                         baked.setdefault(index, None)
                         continue
                     data, width, height, count, word, k, picture = bake_image(
-                        t, retail.part(primary), scale, options, log, f"{number} ({t.tag_name.split(chr(92))[-1]} [{t.image}])")
+                        t, retail.part(primary), scale, options, log, f"{number} ({t.tag_name.split(chr(92))[-1]} [{t.image}])",
+                        exposure, scales, normals)
                     primary.data, primary.length = data, len(data)
                     patches.append((t.control_at, struct.pack(">i", len(data))))
                     patches.append((t.control_at + 0x14, struct.pack(">i", 0)))
@@ -298,6 +459,19 @@ def apply(m, parts, retail, options, log, cuts=()):
     return patches, lit
 
 
+SHOULDER = [0.0]
+
+
+def lightmap_tone(x, shoulder):
+    """t of a light x = k * coefficient0 / 4: x clipped to 0..1, or with a shoulder S (0 < S < 1) x up to S and then
+    S + (1 - S) * (1 - exp(-(x - S) / (1 - S))) (patch 03_lightmap_shoulder)."""
+    if x <= 0.0:
+        return 0.0
+    if shoulder <= 0.0 or shoulder >= 1.0 or x <= shoulder:
+        return min(1.0, x)
+    return shoulder + (1.0 - shoulder) * (1.0 - math.exp(-(x - shoulder) / (1.0 - shoulder)))
+
+
 def vertex_colour(word, k, gamma):
     """A per-vertex lighting word (the game's packed vector: file bytes e, b, g, r, signed; value = byte / 127 *
     2^(e / 4)) -> the same light as a lightmap texel, a D3DCOLOR (file bytes a, r, g, b; on the console, whose
@@ -308,7 +482,15 @@ def vertex_colour(word, k, gamma):
     for shift in (0, 8, 16):        # red, green, blue of the packed vector
         byte = (word >> shift) & 0xFF
         value = (byte - 256 if byte > 127 else byte) * scale
-        out = out << 8 | int(min(1.0, max(0.0, value)) ** gamma * 255.0 + 0.5)
+        out = out << 8 | int(lightmap_tone(value, SHOULDER[0]) ** gamma * 255.0 + 0.5)
+    return out
+
+
+def colour_of(values, k, gamma):
+    """vertex_colour of a light already decoded: (r, g, b) -> the D3DCOLOR."""
+    out = 0xFF
+    for value in values:
+        out = out << 8 | int(lightmap_tone(value * k * 0.25, SHOULDER[0]) ** gamma * 255.0 + 0.5)
     return out
 
 
@@ -321,6 +503,7 @@ def rewrite_vertices(m, parts, retail, strips, lit, options, log):
         return
     by_segment = {(part.segment, part.tier): part for part in parts}
     gamma = 1.0 / options.lightmap_gamma
+    SHOULDER[0] = getattr(options, "lightmap_shoulder", 0.0)
     for strip in strips:
         if strip.resource not in lit:
             continue
@@ -329,7 +512,7 @@ def rewrite_vertices(m, parts, retail, strips, lit, options, log):
             continue
         k = lit[strip.resource]
         data = bytearray(primary.data if primary.data is not None else retail.part(primary))
-        buffers = vertices = 0
+        buffers = vertices = along = 0
         memo = {}
         for shape in strip.shapes:
             b = shape.buffer
@@ -348,8 +531,19 @@ def rewrite_vertices(m, parts, retail, strips, lit, options, log):
             buffers += 1
             vertices += shape.count
             words = list(struct.unpack_from(f">{shape.count * per}I", data, shape.offset))
-            for v in range(at, len(words), per):
+            # (--lightmap-normals) the light along the vertex's normal, from the retail buffer's four terms (words 1
+            # to 4: coefficients 0 to 3, h3x_lightdir.py)
+            values = DIRECTIONS[0].vertices.get((strip.resource, b.index)) if DIRECTIONS[0] else None
+            if values is not None and len(values) != shape.count:
+                values = None
+            if values is not None:
+                along += 1
+            for n_vertex, v in enumerate(range(at, len(words), per)):
                 word = words[v]
+                value = values[n_vertex] if values is not None else None
+                if value is not None:
+                    words[v] = colour_of(value, k, gamma)
+                    continue
                 colour = memo.get(word)
                 if colour is None:
                     colour = memo[word] = vertex_colour(word, k, gamma)
@@ -358,4 +552,5 @@ def rewrite_vertices(m, parts, retail, strips, lit, options, log):
         if buffers:
             primary.data = bytes(data)
             log(f"per-vertex lighting: word 1 of {vertices} vertices in {buffers} buffers of {strip.geometry.name} rewritten "
-                f"as the lightmap's colour (k {k:.4f}, gamma {options.lightmap_gamma:g})")
+                f"as the lightmap's colour (k {k:.4f}, gamma {options.lightmap_gamma:g})"
+                + (f"; {along} buffers along their vertices' normals" if DIRECTIONS[0] else ""))

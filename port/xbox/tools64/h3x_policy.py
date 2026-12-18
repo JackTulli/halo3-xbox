@@ -256,6 +256,10 @@ def material_details(path):
         names = [text(value) for value in raw.get(template[0], [])] if template else []
         texture_count, textures_at = materials.block(at + 0x10)
         blend, flags = struct.unpack_from(">ii", materials.t, at + 0x68)
+        # (build 89) the render method's option 3, specular mask: 1 = from the base map's alpha (build 85's sheen)
+        option_count, options_at = materials.block(o + 0x10)
+        masked = (group == "rmsh" and options_at is not None and option_count > 3 and
+                  struct.unpack_from(">h", materials.t, options_at + 6)[0] == 1)
         found = []
         for i in range(texture_count if textures_at is not None else 0):
             _, handle, bitmap = materials.reference(textures_at + i * 0x18)
@@ -264,8 +268,14 @@ def material_details(path):
         for i, name, bitmap in found:
             if bitmap:
                 out[bitmap[0]].append((group, name, blend, flags, tag[2], has_base, i))
+                if masked and name.lower().startswith("base_map"):
+                    _MASKED.setdefault(path, set()).add(bitmap[0])
     _DETAILS[path] = out
     return out
+
+
+# (build 89) path -> the bitmap tags whose alpha a common shader's sheen reads as its specular mask
+_MASKED = {}
 
 
 def alpha_unused(path, users):
@@ -281,10 +291,27 @@ def alpha_unused(path, users):
         groups = users.get(tag)
         if not uses or groups is None or any(not (g.startswith("rm") and g not in NOT_MATERIALS) for g in groups):
             continue
+        if tag in _MASKED.get(path, ()):
+            continue   # (build 89) the sheen's specular mask: its alpha is read
         if all(group == "rmsh" and name.lower().startswith("base_map") and blend == 0 and not flags & 2 and
                slash + "sky" + slash not in (material or "").lower() for group, name, blend, flags, material, _, _ in uses):
             out.add(tag)
     return out
+
+
+def alpha_masked(path, users):
+    """(build 89) The bitmap tags whose alpha only the sheen's specular mask reads: they would be alpha_unused but
+    for a common shader that takes its specular mask from the base map's alpha (_MASKED)."""
+    material_details(path)
+    masked = _MASKED.get(path, set())
+    if not masked:
+        return set()
+    saved = _MASKED.pop(path)
+    try:
+        free = alpha_unused(path, users)
+    finally:
+        _MASKED[path] = saved
+    return free & masked
 
 
 def first_maps(path):

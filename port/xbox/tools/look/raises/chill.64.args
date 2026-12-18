@@ -1,0 +1,32 @@
+# chill: build 89's texture raises on 64 MB (choose89.py), 27 textures for about 36 KB of the 39 KB codec 9 freed (less the reserve and the look's own cost).
+# FIRST among the options: --side (and on 64 MB --weapon-side for weapons) win as the first match.
+# the guns players start with, the arms, the Spartan
+--weapon-side=objects\weapons\pistol\magnum\bitmaps\magnum=128
+# the level's surfaces
+--side=levels\multi\chill\bitmaps\chill_panel_flat_light_illum=64
+--side=levels\multi\chill\bitmaps\chill_mainpillar_illum=64
+--side=levels\multi\chill\bitmaps\chill_mainpillarblue_dif=256
+--side=levels\multi\riverworld\bitmaps\forerunner\panel_tech_vert_illum=64
+--side=levels\multi\riverworld\bitmaps\forerunner\waste_panel_wall_horizontal=256
+--side=objects\levels\multi\chill\man_cannon_chill\bitmaps\man_cannon_body01_illum=64
+--side=levels\multi\riverworld\bitmaps\vahalla_waterfall_mask=128
+# other weapons, vehicles, the map's objects
+--weapon-side=objects\weapons\grenade\claymore_grenade\bitmaps\claymore_grenade=128
+--weapon-side=objects\weapons\grenade\plasma_grenade\bitmaps\plasma_grenade_illum=64
+--weapon-side=objects\weapons\rifle\sniper_rifle\bitmaps\sniper_rifle_scope_screen_luminous=64
+--weapon-side=objects\weapons\grenade\claymore_grenade\bitmaps\claymore_grenade_illum=64
+--weapon-side=objects\weapons\pistol\plasma_pistol\bitmaps\plasma_pistol_light=64
+--weapon-side=objects\weapons\grenade\frag_grenade\bitmaps\frag_grenade_illum=64
+--side=objects\characters\masterchief\bitmaps\mp_masterchief_cc=64
+--side=objects\characters\masterchief\bitmaps\masterchief_illum=64
+--side=objects\characters\masterchief\bitmaps\mp_marathon_cc=64
+--side=objects\characters\masterchief\bitmaps\mp_ninja_cc=64
+--side=objects\characters\masterchief\bitmaps\mp_regulator_cc=64
+--side=objects\characters\masterchief\bitmaps\mp_rogue_cc=64
+--side=objects\characters\masterchief\bitmaps\mp_ryu_cc=64
+--side=objects\characters\masterchief\bitmaps\mp_scout_cc=64
+--side=objects\vehicles\banshee\bitmaps\banshee_illum=64
+--side=objects\characters\masterchief\fp\bitmaps\efp_arms_cc=64
+--side=objects\vehicles\ghost\bitmaps\blown_open_illum=64
+--side=objects\vehicles\hornet\bitmaps\hornet_damage_illum=64
+--side=objects\characters\masterchief\bitmaps\mp_masterchief_personal_decals_cc=64

@@ -41,6 +41,7 @@ drawn by the console and stay in the Xbox 360's layout (h3x_cut.py).
 
 from array import array
 
+import h3x_display
 import h3x_pixels as pixels
 import h3x_xenos as xenos
 
@@ -295,7 +296,7 @@ def dxn_to_dxt5(rows):
     return bytes(out)
 
 
-def build(d3d_format, full_width, full_height, drop, source_levels, read, dxt1=None):
+def build(d3d_format, full_width, full_height, drop, source_levels, read, dxt1=None, display=False):
     """The texture in the console's layout. full_width, full_height: the retail texture's; its level `drop` is the
     new level 0; source_levels: how many levels the retail texture has; read(level) -> that retail level's blocks in
     row order, as stored. Returns (bytes, format name, level count, the new format word)."""
@@ -330,14 +331,17 @@ def build(d3d_format, full_width, full_height, drop, source_levels, read, dxt1=N
                 image = pixels.halve(image)
             made = image
             w, h = lw, lh
-        if how == "decode":
+        if how == "decode" or (display and name not in DXT_NAMES.values()):
             stored = made or decode_stored(code, lw, lh, rows, d3d_format)
-            data = encode_plain(name, lw, lh, colour_planes(stored, c))
+            planes = colour_planes(stored, c)
+            data = encode_plain(name, lw, lh, h3x_display.planes(planes) if display else planes)
         else:
             if made is not None:
                 rows = pixels.encode(code, made if code not in (15,) else
                                      pixels.Image(lw, lh, [[(v + 8) // 17 for v in p] for p in made.planes], 4))
             data = dxn_to_dxt5(rows) if how == "dxn" else rows
+            if display:
+                data = h3x_display.colour_blocks(data, name)
         out.append((lw, lh, data))
     # (look64) --dxt1: DXT5 or DXT3 made DXT1 where the alpha is not wanted (settle_dxt1)
     name, out, word = settle_dxt1(name, out, dxt1, format_word(name, constants))
@@ -402,14 +406,46 @@ def dxt_to_dxt1(rows):
     return bytes(out)
 
 
+# (build 89) a sheen mask this near white everywhere is dropped: the sheen keeps 91% of itself or more;
+# H3X_MASK_FLOOR=0: every mask dropped (a 64 MB map short of memory; the program then takes a third of the sheen)
+MASK_FLOOR = int(__import__("os").environ.get("H3X_MASK_FLOOR", "232"))
+
+
+def dxt_alpha_range(rows, name):
+    """(lowest, sum, count) of the alpha of every texel of these DXT5 or DXT3 blocks (row order, 16 bytes a block)."""
+    low, total, count = 255, 0, 0
+    for o in range(0, len(rows), 16):
+        if name == "DXT3":
+            values = [(rows[o + i // 2] >> (4 * (i & 1)) & 15) * 17 for i in range(16)]
+        else:
+            palette = pixels._alpha_palette(rows[o], rows[o + 1])
+            codes = int.from_bytes(rows[o + 2:o + 8], "little")
+            values = [palette[(codes >> (3 * i)) & 7] for i in range(16)]
+        low = min(low, min(values))
+        total += sum(values)
+        count += 16
+    return low, total, count
+
+
+MASKED_LOG = []
+
+
 def settle_dxt1(name, levels, dxt1, word):
     """levels: [(width, height, row-order blocks)] of a texture about to be laid out. A DXT5 or DXT3 texture becomes
-    DXT1 when dxt1 is "unused" (nothing the console draws reads its alpha: h3x_policy.alpha_unused) or "opaque" and
-    its alpha is 255 in every level. Returns (name, levels, format word)."""
-    if name not in ("DXT5", "DXT3") or dxt1 not in ("unused", "opaque"):
+    DXT1 when dxt1 is "unused" (nothing the console draws reads its alpha: h3x_policy.alpha_unused), "opaque" and
+    its alpha is 255 in every level, or (build 89) "masked" (only the sheen reads it, h3x_policy.alpha_masked) and its
+    alpha is MASK_FLOOR or more in every level. Returns (name, levels, format word)."""
+    if name not in ("DXT5", "DXT3") or dxt1 not in ("unused", "opaque", "masked"):
         return name, levels, word
     if dxt1 == "opaque" and not all(dxt_alpha_opaque(data, name) for _, _, data in levels):
         return name, levels, word
+    if dxt1 == "masked":
+        ranges = [dxt_alpha_range(data, name) for _, _, data in levels if len(data) >= 16]
+        low = min((r[0] for r in ranges), default=255)
+        mean = sum(r[1] for r in ranges) / max(1, sum(r[2] for r in ranges))
+        MASKED_LOG.append((low, mean, low >= MASK_FLOOR))
+        if low < MASK_FLOOR:
+            return name, levels, word
     return "DXT1", [(w, h, dxt_to_dxt1(data)) for w, h, data in levels], format_word("DXT1")
 
 
@@ -430,7 +466,7 @@ def power2_size(width, height, limit):
     return (a, b) if width >= height else (b, a)
 
 
-def build_power2(d3d_format, full_width, full_height, source_levels, read, width, height, dxt1=None):
+def build_power2(d3d_format, full_width, full_height, source_levels, read, width, height, dxt1=None, display=False):
     """As build(), for a texture whose sides are not powers of two (--npot power2): level 0 is the smallest retail
     level that is no smaller than width x height on either side (the largest, if none is), resampled to width x
     height (h3x_pixels.resize); the levels under it are made by halving. Written as any texture with sides that are
@@ -452,7 +488,7 @@ def build_power2(d3d_format, full_width, full_height, source_levels, read, width
         lw, lh = max(width >> level, 1), max(height >> level, 1)
         if level:
             image = pixels.halve(image)
-        out.append((lw, lh, encode_plain(name, lw, lh, image.planes)))
+        out.append((lw, lh, encode_plain(name, lw, lh, h3x_display.planes(image.planes) if display else image.planes)))
     # (look64) --dxt1: DXT5 or DXT3 made DXT1 where the alpha is not wanted (settle_dxt1)
     name, out, word = settle_dxt1(name, out, dxt1, format_word(name, constants))
     return b"".join(lay_out_level(name, lw, lh, data, False) for lw, lh, data in out), name, count, word

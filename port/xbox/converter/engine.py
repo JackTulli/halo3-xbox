@@ -61,6 +61,7 @@ REFERENCE_SECONDS = {
     "070_waste": 800, "100_citadel": 900, "110_hc": 700, "120_halo": 650, "130_epilogue": 300,
 }
 BANK_SECONDS_PER_RETAIL_MB = 0.35
+PACK_SECONDS = {"lossy": 110, "lossless": 15}   # h3x_animpack.py after each map (codec 10 / codec 9)
 
 
 class ConvertError(Exception):
@@ -341,7 +342,8 @@ class Converter:
         # the steps and their expected times
         self.weights = [("shared", 30.0)]
         for m in maps:
-            self.weights.append((f"map {m}", float(REFERENCE_SECONDS.get(m, 400))))
+            pack = PACK_SECONDS["lossy" if recipes.animation_options(job.console, m) else "lossless"]
+            self.weights.append((f"map {m}", float(REFERENCE_SECONDS.get(m, 400) + pack)))
             self.weights.append((f"bank {m}", max(10.0, disc.size(f"maps/{m}.map") / MB * BANK_SECONDS_PER_RETAIL_MB)))
         self.weights.append(("disc", 60.0 * ((1 if job.iso else 0) + (1 if job.folder else 0))))
         weight = dict(self.weights)
@@ -412,6 +414,9 @@ class Converter:
                  "options": options}
         if kind == "map" and self.job.console == 64:
             stamp["tool"] = recipes.map_tool(64)    # (1.0.0 made a 64 MB main menu with the wrong tools)
+        if kind == "map":
+            stamp["environment"] = recipes.map_environment(self.job.console, name)
+            stamp["animations"] = recipes.animation_options(self.job.console, name)
         return stamp
 
     def _is_done(self, path, stamp):
@@ -442,10 +447,18 @@ class Converter:
         args = [retail, made, "--jobs", str(self.job.jobs), "--maps-dir", self.retail_dir, "--salt-file", salt_path]
         args += options + ["--report", os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.report.txt")]
         self._run_tool(recipes.map_tool(self.job.console), args,
-                       os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.log"))
+                       os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.log"),
+                       recipes.map_environment(self.job.console, name))
         if not os.path.exists(made):
             raise ConvertError(f"{recipes.NAMES.get(name, name)}: the converter made no map (see the log)")
-        os.replace(made, out)
+        # the animations packed smaller (codec 9 without loss, codec 10 within 0.1 degree: builds 88 and 89)
+        packed = os.path.join(temp, f"{name}.packed.map")
+        args = [made, packed, "--salt-file", salt_path] + recipes.animation_options(self.job.console, name) + [
+            "--report", os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.animations.txt")]
+        self._run_tool("h3x_animpack", args, os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.animations.log"))
+        if not os.path.exists(packed):
+            raise ConvertError(f"{recipes.NAMES.get(name, name)}: the animation packer made no map (see the log)")
+        os.replace(packed, out)
         shutil.rmtree(temp, ignore_errors=True)
         self._mark_done(out, stamp)
         self.log(f"{name}: {os.path.getsize(out) / MB:.1f} MB")
@@ -473,9 +486,10 @@ class Converter:
         self._mark_done(out, stamp)
         self._end(weight)
 
-    def _run_tool(self, tool, args, log_path):
+    def _run_tool(self, tool, args, log_path, environment=None):
         self.check()
         env = dict(os.environ)
+        env.update(environment or {})
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUNBUFFERED"] = "1"
         library = sound_library()

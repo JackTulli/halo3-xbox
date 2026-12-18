@@ -1,0 +1,28 @@
+# cyberdyne: build 89's texture raises on 128 MB (choose89.py), 23 textures for about 3740 KB of the 3740 KB codec 9 freed (less the reserve and the look's own cost).
+# FIRST among the options: --side (and on 64 MB --weapon-side for weapons) win as the first match.
+# the guns players start with, the arms, the Spartan
+--side=objects\weapons\rifle\assault_rifle\bitmaps\assault_rifle=512
+--side=objects\weapons\rifle\battle_rifle\bitmaps\battle_rifle=512
+--side=objects\weapons\pistol\magnum\bitmaps\magnum=512
+--side=objects\weapons\rifle\smg\bitmaps\smg=512
+--side=objects\characters\masterchief\fp\bitmaps\efp_arms_x=512
+# the level's surfaces
+--side=levels\multi\cyberdyne\bitmaps\cyberdyne_concrete_wall_c_dif=1024
+--side=levels\multi\cyberdyne\bitmaps\cyberdyne_wall_concrete_sections_universal_dif=1024
+--side=levels\multi\cyberdyne\bitmaps\cyberdyne_modular_piece_brace_dif=1024
+--side=levels\multi\cyberdyne\bitmaps\cyberdyne_modular_piece_trim_dif=1024
+--side=levels\solo\010_jungle\bitmaps\foliage\tree_bark=512
+--side=levels\solo\020_base\bitmaps\hb_metal_trim_01_diff=512
+# other weapons, vehicles, the map's objects
+--side=objects\weapons\multiplayer\flag\bitmaps\flag_test_cc=64
+--side=objects\weapons\support_low\sentinel_gun\bitmaps\sentinel_beam_illum=64
+--side=objects\weapons\turret\flamethrower\bitmaps\flamethrower_illum=64
+--side=objects\weapons\grenade\firebomb_grenade\bitmaps\firebomb_grenade_illum=64
+--side=objects\weapons\grenade\plasma_grenade\bitmaps\plasma_grenade_illum=64
+--side=objects\weapons\grenade\plasma_grenade\bitmaps\plasma_grenade_decal=64
+--side=objects\weapons\grenade\claymore_grenade\bitmaps\claymore_grenade_illum=64
+--side=objects\weapons\pistol\needler\bitmaps\needle_plasma_offset=64
+--side=objects\weapons\grenade\frag_grenade\bitmaps\frag_grenade_illum=64
+--side=objects\characters\masterchief\bitmaps\masterchief_illum=64
+--side=objects\vehicles\ghost\bitmaps\blown_open_illum=64
+--side=objects\vehicles\hornet\bitmaps\hornet_damage_illum=64
