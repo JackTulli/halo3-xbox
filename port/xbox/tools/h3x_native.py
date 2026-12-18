@@ -41,6 +41,7 @@ drawn by the console and stay in the Xbox 360's layout (h3x_cut.py).
 
 from array import array
 
+import h3x_display
 import h3x_pixels as pixels
 import h3x_xenos as xenos
 
@@ -295,7 +296,7 @@ def dxn_to_dxt5(rows):
     return bytes(out)
 
 
-def build(d3d_format, full_width, full_height, drop, source_levels, read, dxt1=None):
+def build(d3d_format, full_width, full_height, drop, source_levels, read, dxt1=None, display=False):
     """The texture in the console's layout. full_width, full_height: the retail texture's; its level `drop` is the
     new level 0; source_levels: how many levels the retail texture has; read(level) -> that retail level's blocks in
     row order, as stored. Returns (bytes, format name, level count, the new format word)."""
@@ -330,14 +331,17 @@ def build(d3d_format, full_width, full_height, drop, source_levels, read, dxt1=N
                 image = pixels.halve(image)
             made = image
             w, h = lw, lh
-        if how == "decode":
+        if how == "decode" or (display and name not in DXT_NAMES.values()):
             stored = made or decode_stored(code, lw, lh, rows, d3d_format)
-            data = encode_plain(name, lw, lh, colour_planes(stored, c))
+            planes = colour_planes(stored, c)
+            data = encode_plain(name, lw, lh, h3x_display.planes(planes) if display else planes)
         else:
             if made is not None:
                 rows = pixels.encode(code, made if code not in (15,) else
                                      pixels.Image(lw, lh, [[(v + 8) // 17 for v in p] for p in made.planes], 4))
             data = dxn_to_dxt5(rows) if how == "dxn" else rows
+            if display:
+                data = h3x_display.colour_blocks(data, name)
         out.append((lw, lh, data))
     # (look64) --dxt1: DXT5 or DXT3 made DXT1 where the alpha is not wanted (settle_dxt1)
     name, out, word = settle_dxt1(name, out, dxt1, format_word(name, constants))
@@ -430,7 +434,7 @@ def power2_size(width, height, limit):
     return (a, b) if width >= height else (b, a)
 
 
-def build_power2(d3d_format, full_width, full_height, source_levels, read, width, height, dxt1=None):
+def build_power2(d3d_format, full_width, full_height, source_levels, read, width, height, dxt1=None, display=False):
     """As build(), for a texture whose sides are not powers of two (--npot power2): level 0 is the smallest retail
     level that is no smaller than width x height on either side (the largest, if none is), resampled to width x
     height (h3x_pixels.resize); the levels under it are made by halving. Written as any texture with sides that are
@@ -452,7 +456,7 @@ def build_power2(d3d_format, full_width, full_height, source_levels, read, width
         lw, lh = max(width >> level, 1), max(height >> level, 1)
         if level:
             image = pixels.halve(image)
-        out.append((lw, lh, encode_plain(name, lw, lh, image.planes)))
+        out.append((lw, lh, encode_plain(name, lw, lh, h3x_display.planes(image.planes) if display else image.planes)))
     # (look64) --dxt1: DXT5 or DXT3 made DXT1 where the alpha is not wanted (settle_dxt1)
     name, out, word = settle_dxt1(name, out, dxt1, format_word(name, constants))
     return b"".join(lay_out_level(name, lw, lh, data, False) for lw, lh, data in out), name, count, word

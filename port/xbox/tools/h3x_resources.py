@@ -47,6 +47,7 @@ import h3x_hash  # noqa: E402
 import h3x_lightmap  # noqa: E402
 import h3x_policy  # noqa: E402
 import h3x_terrain  # noqa: E402
+import h3x_display  # noqa: E402
 import h3x_albedo  # noqa: E402  (mpvis: h3_albedo.py)
 import h3x_textures  # noqa: E402
 from h3x_map import HEADER_SIZE, MAXIMUM_FILE_SIZE, PAGE, MapError, MapFile  # noqa: E402
@@ -375,6 +376,8 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
     started = time.time()
     textures = h3x_textures.collect(m)
     fixups = h3x_cut.whole_fixups(m, textures)
+    # (build 87, h3x_display.py) linear colour textures to the display's terms, before the bakes read them
+    h3x_display.mark(m, textures, options, log)
     h3x_terrain.prepare(m, textures, parts, retail, options, log)
     h3x_albedo.prepare(m, textures, parts, retail, options, log)    # (mpvis: h3_albedo.py)
     cuts = h3x_cut.plan(m, textures, options, fixups)
@@ -384,6 +387,7 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
         cuts = h3x_cut.plan(m, textures, options, fixups)
     by_segment = {(part.segment, part.tier): part for part in parts}
     gone = set()
+    displayed = []
     composites, tag_patches = h3x_terrain.make(m, textures, parts, retail, [c for c in cuts if c.resource not in dropped],
                                                options, log)
     # (mpvis: h3_albedo.py) the common shaders' baked albedos, in the hosts the terrain left
@@ -430,6 +434,10 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
         if secondary is not None:
             gone.add(id(secondary))
         tag_patches += h3x_cut.patches(m, cut, fixups)
+        # (h3x_display.py) its colours are the display's now: marked xRGB, as the renderer reads it
+        if cut.method == "native" and getattr(cut.texture, "to_display", False):
+            tag_patches.append((cut.texture.data_at + 0x15, b"\x01"))
+            displayed.append(cut.texture.tag_name.split(chr(92))[-1])
     if getattr(options, "first_person_models", None):
         lines = options.first_person_models
         log(f"first-person colour maps at {options.fp_side} a side (--fp-side, --fp-budget {options.fp_budget:g} MB), textures and "
@@ -440,6 +448,9 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
     if getattr(options, "half_pairs_dropped", None):
         log(f"--half-pairs none: no data for {len(options.half_pairs_dropped)} half pairs: "
             + ", ".join(sorted(set(options.half_pairs_dropped))))
+    if displayed:
+        log(f"--linear-colours display: {len(displayed)} textures written in the display's terms and marked xRGB: "
+            + ", ".join(sorted(displayed)))
     changed = sum(1 for cut in cuts if cut.method)
     log(f"textures: {changed} of {len(cuts)} resources cut down, {sum(1 for c in cuts if c.method == 'resample')} of them "
         f"by resampling ({time.time() - started:.1f} s)")
@@ -931,6 +942,9 @@ def main():
                              ". With --layout xbox360 the classes count only when this option is given")
     h3x_geometry.add_arguments(parser)
     h3x_lightmap.add_arguments(parser)
+    parser.add_argument("--linear-colours", choices=("retail", "display"), default="retail",
+                        help="linear colour textures (diffuse and detail maps with the curve 'linear'): as the retail "
+                             "map has them (default), or taken to the display's terms and marked xRGB (h3x_display.py)")
     h3x_terrain.add_arguments(parser)
     h3x_albedo.add_arguments(parser)    # (mpvis: h3_albedo.py)
     parser.add_argument("--ui-halve", type=int, default=0, metavar="N",

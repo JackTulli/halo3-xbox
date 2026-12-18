@@ -69,6 +69,13 @@ _CAMPAIGN_EXTRA = {
 _LOOK128_OWN = {"chill", "construct", "cyberdyne", "deadlock", "guardian", "isolation", "salvation", "shrine",
                 "snowbound", "zanzibar"}
 _LOOK128_LATE = {"guardian", "isolation", "salvation", "shrine"}
+# after the late options: Guardian's lightmap at the camera's exposure (not raised 1.4 times) with a shoulder instead
+# of the clip (build 85); High Ground's linear colour maps in the display's terms and its lightmap 0.58 times as
+# bright (build 87, h3x_display.py)
+_LOOK128_EXTRA = {
+    "guardian": ["--lightmap-k-scale=1.0", "--lightmap-shoulder=0.6"],
+    "deadlock": ["--linear-colours", "display", "--lightmap-k-scale", "0.58"],
+}
 
 _MB64_OWN = {"chill", "construct", "cyberdyne", "deadlock", "guardian", "isolation", "riverworld", "salvation",
              "shrine", "snowbound", "zanzibar"}
@@ -90,6 +97,7 @@ def map_options(console, name):
             options += ["@look/tier_a.args", "@look/mp128.args"]
             if name in _LOOK128_LATE:
                 options.append(f"@look/mp128_{name}.late.args")
+            options += _LOOK128_EXTRA.get(name, [])
             return options + _GEOMETRY
         if name in dict(CAMPAIGN):
             return _CAMPAIGN + _CAMPAIGN_EXTRA.get(name, [])

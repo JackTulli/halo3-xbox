@@ -379,6 +379,21 @@ def main():
                 placed_count, placed = struct.unpack_from(">iI", ot, old.m.at(entry[3], 0x640) + placed_at)
                 for k in range(max(0, placed_count)):
                     allow(old.m.at(placed, placed_count * size) + k * size, 2)
+    # (--linear-colours display, h3x_display.py) a linear colour texture written in the display's terms: its
+    # bitmap_data's curve goes from 3 (linear) to 1 (xRGB), and nothing else of it
+    displayed = 0
+    for entry in old.r.tags:
+        if entry[1] != "bitm":
+            continue
+        g = old.m.at(entry[3], 0xA4)
+        image_count, images = struct.unpack_from(">iI", ot, g + 0x60)
+        for image in range(max(0, image_count)):
+            b = old.m.at(images, image_count * 48) + image * 48
+            if ot[b + 0x15] == 3 and nt[b + 0x15] == 1:
+                allow(b + 0x15, 1)
+                displayed += 1
+    if displayed:
+        print(f"      {displayed} images' curves went from linear to xRGB (--linear-colours display)")
     # the baked lightmap's scale: coefficients_map_scale[0] of every lightmap of the 'sLdT' tags
     for entry in old.r.tags:
         if entry[1] == "sLdT":

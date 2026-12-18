@@ -552,10 +552,12 @@ def build(cut, primary, secondary):
                 return read_level(source, level, 0, parts[part], address)
             if shape.power2:
                 data, name, count, word = h3x_native.build_power2(t.d3d_format, t.width, t.height, t.levels, read,
-                                                                  shape.width, shape.height, dxt1=shape.dxt1)
+                                                                  shape.width, shape.height, dxt1=shape.dxt1,
+                                                                  display=getattr(t, "to_display", False))
             else:
                 data, name, count, word = h3x_native.build(t.d3d_format, t.width, t.height, shape.drop,
-                                                           1 if shape.filtered else t.levels, read, dxt1=shape.dxt1)
+                                                           1 if shape.filtered else t.levels, read, dxt1=shape.dxt1,
+                                                           display=getattr(t, "to_display", False))
             shape.levels, shape.word = count, word
             if shape.native and name != shape.native[0]:     # (look64) --dxt1
                 shape.native = (name, "dxt1 " + shape.dxt1)

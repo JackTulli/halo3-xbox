@@ -54,6 +54,7 @@ Pictures are written beside the map: <map>.terrain<N>.png is C, <map>.terrain<N>
 import struct
 
 import h3x_cut
+import h3x_display
 import h3x_native
 import h3x_pixels as pixels
 import h3x_textures
@@ -108,7 +109,11 @@ class Reader:
             w, h = max(t.width >> index, 1), max(t.height >> index, 1)
             rows = pixels.unswap(h3x_cut.read_level(self.layout, index, 0, self.parts[part], address), xenos.endian(t.d3d_format))
             stored = h3x_native.decode_stored(self.code, w, h, rows, t.d3d_format)
-            self.levels[index] = (w, h, h3x_native.colour_planes(stored, self.channels))
+            planes = h3x_native.colour_planes(stored, self.channels)
+            # (h3x_display.py) a linear colour texture as the console will hold it: in the display's terms
+            if getattr(t, "to_display", False):
+                planes = h3x_display.planes(planes)
+            self.levels[index] = (w, h, planes)
         return self.levels[index]
 
     def level_for(self, texels_across):

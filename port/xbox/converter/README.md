@@ -75,7 +75,10 @@ For each map the converter runs the repository's own tools with the options the 
 ([recipes.py](recipes.py)):
 
 - [h3x_resources.py](../tools/h3x_resources.py) cuts the textures down and re-tiles them for the NV2A, strips
-  geometry, re-bakes the lightmaps and repacks the map's resources. The option sets are in
+  geometry, re-bakes the lightmaps and repacks the map's resources. On High Ground it also takes the colour and
+  detail maps the Xbox 360 stores in linear light to the display's terms, as the console draws every texture
+  (`--linear-colours display`, [h3x_display.py](../tools/h3x_display.py)); Guardian's lightmap rolls off where it is
+  brightest instead of clipping (`--lightmap-shoulder`). The option sets are in
   [port/xbox/tools/look](../tools/look). A 64 MB console's maps are made by
   [port/xbox/tools64](../tools64), the copy of the tools they were made and tested with, which also cuts objects
   out and trims the tag section (1.0.0 ran the 64 MB recipes with `tools/` and stopped at Valhalla).
@@ -90,14 +93,15 @@ certificate, as [xbe_flags.py](../tools/xbe_flags.py) writes it at link time), a
 
 The pages are compressed with zlib 1.3 ([port/xbox/tools/zlib](../tools/zlib), zlib licence) on every system,
 so every copy of the converter writes the same files. The converted maps and banks are byte for byte those of
-the build 77 to 81 (128 MB: builds 78 to 81 changed only the program) and build 75 (64 MB) discs, except the 128 MB
+the build 77 to 87 discs (128 MB: builds 78 to 87 kept build 77's maps but for build 85's Guardian and build 87's
+High Ground) and build 75 (64 MB) discs, except the 128 MB
 main menu, where a newer tool keeps one first-person plasma rifle texture a little larger (20 KB).
 
 ## Building the packages
 
 The converter runs from this folder as it is: `python3 converter_main.py`. The packages add the console
-programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.3.0
-build 81's for 128 MB, build 75's for 64 MB) and the two
+programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.4.0
+build 87's for 128 MB, build 75's for 64 MB) and the two
 libraries (`port/xbox/lib`: `h3x_sound_dsp` from [h3x_sound_dsp.c](../tools/h3x_sound_dsp.c) with
 `port/sdk/audio/xma_decoder.c`, and `h3x_deflate` from [h3x_deflate.c](../tools/h3x_deflate.c) with the zlib
 sources). The Windows package is a PyInstaller folder (`--windowed --collect-all tkinterdnd2 --collect-data
