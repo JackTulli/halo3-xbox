@@ -4,7 +4,8 @@
     h3x_profile.py <guest.log> <halo3.map> [--report N] [--top N] [--thread NAME]
 
 Takes the log's last run (after its last "=== " line, when the rig wrote one) and, of that run,
-report N (default: the last complete one; 0 is the first, -1 the last, "all" sums them).
+report N (default: the last complete one; 0 is the first, -1 the last, "all" sums them, "A:B" sums
+reports A to B-1 as a Python slice).
 A sample is an address where a thread was when the millisecond tick took the processor from
 it; "returning" samples (a thread that gave the processor up itself) are listed apart, by
 the call they return to.
@@ -77,7 +78,15 @@ def main():
                     pass
     if not reports:
         sys.exit("no profile lines in the log's last run")
-    chosen = reports if args.report == "all" else [reports[int(args.report)]]
+    if args.report == "all":
+        chosen = reports
+    elif ":" in args.report:
+        first, _, last = args.report.partition(":")
+        chosen = reports[int(first) if first else None:int(last) if last else None]
+    else:
+        chosen = [reports[int(args.report)]]
+    if not chosen:
+        sys.exit(f"no reports in {args.report} (the run has {len(reports)})")
     symbols = load_map(args.map)
     addresses = [s[0] for s in symbols]
     ticks = sum(r["ticks"] for r in chosen)

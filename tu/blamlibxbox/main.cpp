@@ -3254,6 +3254,80 @@ static void main_probe_face_update()
     }
 }
 
+// camera probe (build 84): HALO3_PROBE_CAMERA=x,y,z,tx,ty,tz[/x,y,z,tx,ty,tz...] holds the player (immune) with the
+// eye at x y z looking at tx ty tz, the next spot every HALO3_PROBE_CAMERA_SECONDS (10): a level's look against
+// screenshots of the original taken from the same place
+static void main_probe_camera_update()
+{
+    static int spots = -1;
+    static float spot[8][6];
+    static long seconds;
+    static unsigned long started_ms;
+    static long logged = -1;
+    if (spots == -1) {
+        spots = 0;
+        const char *setting = getenv("HALO3_PROBE_CAMERA");
+        while (setting != 0 && spots < 8) {
+            int count = 0;
+            for (; count < 6; count++) {
+                while (*setting == ' ' || *setting == ',' || *setting == '/' || *setting == ';')
+                    setting++;
+                char *end;
+                spot[spots][count] = (float)strtod(setting, &end);
+                if (end == setting)
+                    break;
+                setting = end;
+            }
+            if (count < 6)
+                break;
+            spots++;
+        }
+        const char *period = getenv("HALO3_PROBE_CAMERA_SECONDS");
+        seconds = period != 0 && atol(period) > 0 ? atol(period) : 10;
+    }
+    if (spots <= 0 || global_scenario == 0 || !game_in_progress())
+        return;
+    const unsigned long now = GetTickCount();
+    if (started_ms == 0)
+        started_ms = now | 1;
+    const long index = (long)((now - started_ms) / 1000UL / (unsigned long)seconds) % spots;
+    const long unit = main_probe_tour_player_unit();
+    if (unit == -1)
+        return;
+    long resource_lock = tag_resources_lock_game();
+    unit_datum *player = (unit_datum *)object_header_get(unit)->datum;
+    player->object.damage_flags |= 0x100; // cannot take damage (object_cannot_take_damage)
+    const float *at = spot[index];
+    real_point3d position;
+    position.x = at[0];
+    position.y = at[1];
+    position.z = at[2] - 0.6f; // the eye is about 0.6 above the origin
+    real_vector3d facing, forward, up;
+    facing.i = at[3] - at[0];
+    facing.j = at[4] - at[1];
+    facing.k = at[5] - at[2];
+    const float flat = __builtin_sqrtf(facing.i * facing.i + facing.j * facing.j);
+    forward.i = flat > 0.001f ? facing.i / flat : 1.0f;
+    forward.j = flat > 0.001f ? facing.j / flat : 0.0f;
+    forward.k = 0.0f;
+    up.i = 0.0f; up.j = 0.0f; up.k = 1.0f;
+    hs_object_teleport_to_position(unit, &position, &forward, &up, true, true);
+    // held still: a spot in the air would otherwise gather the speed of a fall (the game kills a long fall)
+    real_vector3d still;
+    still.i = 0.0f; still.j = 0.0f; still.k = 0.0f;
+    object_set_velocities(unit, &still, &still);
+    player_control_set_facing(0, &facing);
+    tag_resources_unlock_game(resource_lock);
+    if (index != logged) {
+        char text[160];
+        logged = index;
+        csnzprintf(text, sizeof(text), "halo3-xbox: probe camera: spot %ld of %d at %ld s: eye %ld %ld %ld, looking at %ld %ld %ld (tenths)\n",
+            index + 1, spots, (long)((now - started_ms) / 1000UL), (long)(at[0] * 10.0f), (long)(at[1] * 10.0f),
+            (long)(at[2] * 10.0f), (long)(at[3] * 10.0f), (long)(at[4] * 10.0f), (long)(at[5] * 10.0f));
+        nx_log_quiet(text);
+    }
+}
+
 static void main_probe_tour_update()
 {
     static long period_ms = -2;
@@ -3414,6 +3488,7 @@ void main_loop_process_global_state_changes()
 
     main_probe_tour_update();
     main_probe_face_update();
+    main_probe_camera_update(); // port (build 84)
     main_probe_game_won_update(); // port (night camp 01)
     if (main_globals.request3 != 0)
         main_globals.request3 = 0;

@@ -93,6 +93,8 @@ void xr_2d_draw(const struct xr_2d_state *state, int primitive, const struct xr_
 	xr_state_texture(0, texture, state->filter, state->address_u, state->address_v);
 	xr_state_texture(1, NULL, 0, 0, 0);
 	xr_state_combine(state->combine, texture != NULL);
+	/* (build 84) no fog on the screen */
+	xr_state_fog(XR_FOG_NONE, 0);
 	xr_state_immediate_vertices();
 
 	p = xr_push_begin(2);

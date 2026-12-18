@@ -145,6 +145,19 @@ static const char *const console_defaults[][2] =
 	{ "HALO3_XBOX_AI_EVERY", "3" },
 	{ "HALO3_XBOX_AI_STEP", "8" },
 	{ "HALO3_XBOX_AI_MOST", "12" },
+	/* two more levels of detail for the campaign (build 82; tu/objectslibxbox/objects.cpp's override, havok.cpp's):
+	PHYSICS_EVERY 2 would step the physics (Havok) every second tick, over both ticks' time, except while a player sits in
+	a vehicle, while a cinematic plays and outside the campaign; measured on The Covenant it cost MORE (Havok's continuous
+	collision splits a longer step at more impacts and solves again: its solver 60% busier), so 1, every tick as the game
+	has it, is the default; ANIMATION_LOD 1 lets a
+	biped farther than ANIMATION_NEAR world units from every player keep its animated pose for a tick instead of working
+	it out again: every second tick from there, one tick less often each ANIMATION_STEP units farther, at least every
+	ANIMATION_MOST ticks (where it stands, its hit boxes and what it carries still move every tick); 0 turns it off. */
+	{ "HALO3_XBOX_PHYSICS_EVERY", "1" },
+	{ "HALO3_XBOX_ANIMATION_LOD", "1" },
+	{ "HALO3_XBOX_ANIMATION_NEAR", "5" },
+	{ "HALO3_XBOX_ANIMATION_STEP", "8" },
+	{ "HALO3_XBOX_ANIMATION_MOST", "4" },
 	/* the game's pace (port/xbox/src/nx_pace.c): the most game ticks one pass of the main loop may run (2 is the
 	game's own, which ran the console's games in slow motion), no more than fit in the budget's milliseconds by the
 	ticks' measured cost (at least two; 0 no budget), and the render thread below the main thread unless it has
@@ -171,12 +184,18 @@ static const char *const console_defaults[][2] =
 	/* whose detail settings the game draws with: a split screen's of this many players (1 the full detail, 4 the
 	least: tu/blamlibxbox/main_render.cpp's override) */
 	{ "HALO3_XBOX_DETAIL_PLAYERS", "4" },
+	/* (build 86) the level's decorators (ferns, vines, grass: render_structure.cpp, xr_game.c) at the distance of the
+	players playing, whatever the detail above: 0 none */
+	{ "HALO3_XBOX_DECORATORS", "1" },
 	/* how bright a level under its lightmap is drawn (port/xbox/render/xr_game.c light_gain) */
 	{ "HALO3_XBOX_LIGHT_GAIN", "1.8" },
 	/* 1: the renderer logs each skinned vertex buffer once (xr_game.c skinned_debug) */
 	{ "HALO3_XBOX_MESH_DEBUG", "0" },
-	{ "HALO3_XBOX_SKY_ZENITH", "2F5FA8" },
-	{ "HALO3_XBOX_SKY_HORIZON", "B9D2EC" },
+	/* the sky's gradient (port/xbox/render/xr_game.c, xr_water.c), hex RGB: empty, the level's dome where the renderer's
+	table has one (High Ground), else 2F5FA8 overhead and B9D2EC at the horizon. (Build 87: these were the defaults
+	here, so the settings always won over the level's dome.) */
+	{ "HALO3_XBOX_SKY_ZENITH", "" },
+	{ "HALO3_XBOX_SKY_HORIZON", "" },
 	/* a level's water (port/xbox/render/xr_water.c): 0 off, 1 cheap (a tinted surface under one ripple texture), 2
 	full (moving waves that mirror the sky); "auto": full, cheap on a console of 64 MB */
 	{ "HALO3_XBOX_WATER", "auto" },

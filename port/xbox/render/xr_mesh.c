@@ -882,6 +882,64 @@ static unsigned long combiner_color(const float *rgb)
 	return word;
 }
 
+/* (build 85) A material's detail map and sheen (struct xr_mesh). Stage 0: R0 = T0 * (T2, the detail map, or C1, one
+half) + C0 * (one, or T0's alpha with sheen_mask), C0 the sheen; then R0 = 2 * R0 * V0, and with the lightmap
+R0 = 2 * R0 * T1: four times the colour (and the light) times (the texture times the detail map + the sheen), which
+is twice the texture times the colour where the detail map is its middle grey and the sheen nothing, as
+XR_COMBINE_MODULATE_2X and _LIGHTMAP. The colour before the light keeps the product under one (the light is at most
+one, the colour mostly under a half). Alpha: T0's times V0's, as those. Each stage: colour ICW, alpha ICW, colour OCW,
+alpha OCW (sum to R0 0xC00, AB to R0 0xC0, 0x10000 times two). */
+static const unsigned long sheen_stages[4][3][4] =
+{
+	/* the colour alone or a colour a vertex, without a detail map; with one */
+	{ { 0x08020120UL, 0x18140000UL, 0x00000C00UL, 0x000000C0UL },
+	  { 0x0C040000UL, 0x1C300000UL, 0x000200C0UL, 0x000000C0UL } },
+	{ { 0x080A0120UL, 0x18140000UL, 0x00000C00UL, 0x000000C0UL },
+	  { 0x0C040000UL, 0x1C300000UL, 0x000200C0UL, 0x000000C0UL } },
+	/* the lightmap, without a detail map; with one */
+	{ { 0x08020120UL, 0x18140000UL, 0x00000C00UL, 0x000000C0UL },
+	  { 0x0C040000UL, 0x1C300000UL, 0x000100C0UL, 0x000000C0UL },
+	  { 0x0C090000UL, 0x1C300000UL, 0x000100C0UL, 0x000000C0UL } },
+	{ { 0x080A0120UL, 0x18140000UL, 0x00000C00UL, 0x000000C0UL },
+	  { 0x0C040000UL, 0x1C300000UL, 0x000100C0UL, 0x000000C0UL },
+	  { 0x0C090000UL, 0x1C300000UL, 0x000100C0UL, 0x000000C0UL } },
+};
+
+/* (build 87) two_detail's second detail map: after the first stage, R0 = 2 * R0 * T3 (its alpha R0's) */
+static const unsigned long detail2_stage[4] = { 0x0C0B0000UL, 0x1C200000UL, 0x000100C0UL, 0x000000C0UL };
+
+static void sheen_combine(const struct xr_mesh *mesh, int lit, int detail, int detail2)
+{
+	unsigned long stages[4][4];
+	const int which = (lit ? 2 : 0) + (detail ? 1 : 0);
+	const unsigned long count = lit ? 3 : 2;
+	unsigned long stage, out = 0;
+
+	for (stage = 0; stage < count; stage++)
+	{
+		stages[out][0] = sheen_stages[which][stage][0];
+		stages[out][1] = sheen_stages[which][stage][1];
+		stages[out][2] = sheen_stages[which][stage][2];
+		stages[out][3] = sheen_stages[which][stage][3];
+		out++;
+		if (stage == 0 && detail && detail2)
+		{
+			stages[out][0] = detail2_stage[0];
+			stages[out][1] = detail2_stage[1];
+			stages[out][2] = detail2_stage[2];
+			stages[out][3] = detail2_stage[3];
+			out++;
+		}
+	}
+	/* (the sheen times T0's alpha: D = T0.a, 0x18) */
+	if (mesh->sheen_mask)
+		stages[0][0] = (stages[0][0] & ~0xFFUL) | 0x18UL;
+	/* (ids of their own: xr_water.c has 1 and 2; build 87's two detail maps 0x858 on) */
+	xr_state_combiners((detail && detail2 ? 0x858UL + (lit ? 2UL : 0UL) : 0x850UL + (unsigned long)which * 2) +
+		(mesh->sheen_mask ? 1 : 0), out, (const unsigned long (*)[4])stages, 0x0000000CUL, 0x00001C80UL);
+	xr_state_combiner_factors(combiner_color(mesh->sheen), 0x80808080UL);
+}
+
 void xr_mesh_terrain_statistics(unsigned long *draws, unsigned long *passes, unsigned long *indices)
 {
 	*draws = meshes.terrain_draws;
@@ -890,11 +948,100 @@ void xr_mesh_terrain_statistics(unsigned long *draws, unsigned long *passes, uns
 	meshes.terrain_draws = meshes.terrain_passes = meshes.terrain_indices = 0;
 }
 
+/* (build 84) What the fog fades a draw toward, by the way it is blended into the frame: the fog's colour where it
+covers what is behind; nothing (black) where it adds to it, so that it fades away; white where it multiplies the
+frame, grey where it multiplies it twice; none where fading cannot be had (the maximum, the blends that take the
+frame's own alpha). */
+static int fog_target(int blend)
+{
+	switch (blend)
+	{
+	case XR_BLEND_OPAQUE:
+	case XR_BLEND_ALPHA:
+	case XR_BLEND_MOTION_BLUR_STATIC:
+	case XR_BLEND_MOTION_BLUR_INHIBIT:
+		return XR_FOG_VERTEX;
+	case XR_BLEND_ADDITIVE:
+	case XR_BLEND_PREMULTIPLIED_ALPHA:
+	case XR_BLEND_ADD_SOURCE_TIMES_DESTINATION_ALPHA:
+	case XR_BLEND_ADD_SOURCE_TIMES_SOURCE_ALPHA:
+	case XR_BLEND_SUBTRACT:
+		return XR_FOG_VERTEX_BLACK;
+	case XR_BLEND_MULTIPLY:
+		return XR_FOG_VERTEX_WHITE;
+	case XR_BLEND_DOUBLE_MULTIPLY:
+		return XR_FOG_VERTEX_GREY;
+	default:
+		return XR_FOG_NONE;
+	}
+}
+
+/* (build 84) The fog over a draw (xr_fog.c): per_vertex, the one mesh program's, with the fog's constants; else one
+fog for the draw, at the middle of its box (rigid) or its first node (skinned), as the final combiner's constant. The
+mode set; returns it. */
+static int mesh_fog(const struct xr_mesh *mesh, int per_vertex)
+{
+	static float last_point[3];
+	static unsigned long last_fog, last_views;
+	static int last_known;
+	int mode = mesh->fog && xr_fog_active() ? fog_target(mesh->blend) : XR_FOG_NONE;
+	float point[3], middle[3];
+	unsigned long constant = 0;
+
+	if (mode == XR_FOG_NONE)
+	{
+		xr_state_fog(XR_FOG_NONE, 0);
+		return XR_FOG_NONE;
+	}
+	if (per_vertex)
+	{
+		xr_state_constants(XR_MESH_CONSTANT_FOG, xr_fog_constants(), XR_MESH_FOG_CONSTANTS);
+		xr_state_fog(mode, 0);
+		return mode;
+	}
+	mode += XR_FOG_CONSTANT - XR_FOG_VERTEX;
+	if (mesh->kind == XR_MESH_SKINNED || !mesh->nodes || !mesh->node_count)
+	{
+		if (!mesh->nodes || !mesh->node_count)
+		{
+			xr_state_fog(XR_FOG_NONE, 0);
+			return XR_FOG_NONE;
+		}
+		point[0] = mesh->nodes[3];
+		point[1] = mesh->nodes[7];
+		point[2] = mesh->nodes[11];
+	}
+	else
+	{
+		int row;
+
+		middle[0] = mesh->position_shift[0] + 0.5f * mesh->position_scale[0];
+		middle[1] = mesh->position_shift[1] + 0.5f * mesh->position_scale[1];
+		middle[2] = mesh->position_shift[2] + 0.5f * mesh->position_scale[2];
+		for (row = 0; row < 3; row++)
+			point[row] = mesh->nodes[4 * row] * middle[0] + mesh->nodes[4 * row + 1] * middle[1] +
+				mesh->nodes[4 * row + 2] * middle[2] + mesh->nodes[4 * row + 3];
+	}
+	/* (the parts of one object share it: worked out once) */
+	if (last_known && last_views == xr_fog_view() && !memcmp(point, last_point, sizeof(point)))
+		constant = last_fog;
+	else
+	{
+		constant = xr_fog_at(point);
+		memcpy(last_point, point, sizeof(point));
+		last_fog = constant;
+		last_views = xr_fog_view();
+		last_known = 1;
+	}
+	xr_state_fog(mode, constant);
+	return mode;
+}
+
 /* (h3_terrain.py) A terrain's second pass, over the first one's pixels (xr_mesh_terrain.vp puts them at the same
 depth; the depth is tested, not written): the frame times the weights' rest plus each layer's share times its map
 over the map's mean colour (xr_state_combine_terrain), so that every layer has its own grain where it lies. The
 vertex arrays are the first pass's (the lightmap's coordinates go unread). */
-static void terrain_second_pass(const struct xr_mesh *mesh)
+static void terrain_second_pass(const struct xr_mesh *mesh, int fogged)
 {
 	float first[2][4], second[2][4];
 	unsigned long factors[2][8];
@@ -939,6 +1086,9 @@ static void terrain_second_pass(const struct xr_mesh *mesh)
 	if (mesh->terrain_layer_count > 2)
 		factors[0][4] = combiner_color(mesh->terrain_layer_factor[2]);
 	xr_state_combine_terrain(1, factors);
+	/* (build 84) faded to grey in the fog (it multiplies the frame twice: grey leaves it as it is), with the
+	transmittance xr_mesh_terrain.vp works out from the fog's constants the first pass sent */
+	xr_state_fog(fogged ? XR_FOG_VERTEX_GREY : XR_FOG_NONE, 0);
 	push_triangles(mesh);
 	meshes.terrain_passes++;
 	meshes.terrain_indices += mesh->index_count;
@@ -967,7 +1117,7 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	unsigned long physical, stride, light_physical = 0, color_physical = 0, normal_physical = 0;
 	float half_width, half_height, depth_low, depth_range;
 	float texture_width = 1.0f, texture_height = 1.0f;
-	int slot, packed, lit, colored, combine, terrain, shade;
+	int slot, packed, lit, colored, combine, terrain, shade, fog, sheen, detail, detail2;
 
 	if (!xr_in_frame() || xr_scissor_empty() || !mesh || !mesh->vertices || !mesh->vertex_count || !mesh->indices ||
 		!mesh->index_count || !mesh->view_projection || mesh->kind < 0 || mesh->kind >= XR_MESH_KIND_COUNT ||
@@ -1034,6 +1184,57 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 		set4(second[1], (mesh->texcoord_shift[0] * mesh->change_scale[0] + mesh->change_shift[0]) * width,
 			(mesh->texcoord_shift[1] * mesh->change_scale[1] + mesh->change_shift[1]) * height, 0.0f, 1.0f);
 		xr_state_constants(XR_MESH_CONSTANT_TEXCOORD1_SCALE, &second[0][0], 2);
+	}
+	/* (build 85) a material's detail map and sheen (sheen_combine): the mesh program's own draws whose combine is still
+	twice the texture times the colour, with the lightmap or without, not over a terrain's colour map */
+	sheen = mesh->texture && mesh->kind != XR_MESH_SKINNED && !shade && !(lit && mesh->tint_texture) &&
+		(combine == XR_COMBINE_LIGHTMAP || combine == XR_COMBINE_MODULATE_2X) &&
+		(mesh->detail_texture || mesh->sheen[0] > 0.0f || mesh->sheen[1] > 0.0f || mesh->sheen[2] > 0.0f);
+	detail = sheen && mesh->detail_texture != NULL;
+	/* (build 87) two_detail's second detail map, in the fourth stage */
+	detail2 = detail && mesh->detail2_texture != NULL;
+	/* its coordinates (xr_mesh.vp, c[65] and c[66]): the vertex's own to the mesh's texture coordinate (a packed one
+	unpacked as the first texture's is), then the detail map's transform; else the coordinate as it is */
+	if (mesh->kind != XR_MESH_SKINNED && !shade)
+	{
+		/* (build 87) and the fourth texture's (c[67], c[68]): a second detail map's, else the coordinate as it is */
+		float third[4][4];
+
+		if (detail && packed)
+		{
+			set4(third[0], mesh->texcoord_scale[0] * UNSIGNED_SHORT_SCALE * mesh->detail_scale[0],
+				mesh->texcoord_scale[1] * UNSIGNED_SHORT_SCALE * mesh->detail_scale[1], 1.0f, 1.0f);
+			set4(third[1], mesh->texcoord_shift[0] * mesh->detail_scale[0] + mesh->detail_shift[0],
+				mesh->texcoord_shift[1] * mesh->detail_scale[1] + mesh->detail_shift[1], 0.0f, 0.0f);
+		}
+		else if (detail)
+		{
+			set4(third[0], mesh->detail_scale[0], mesh->detail_scale[1], 1.0f, 1.0f);
+			set4(third[1], mesh->detail_shift[0], mesh->detail_shift[1], 0.0f, 0.0f);
+		}
+		else
+		{
+			set4(third[0], 1.0f, 1.0f, 1.0f, 1.0f);
+			set4(third[1], 0.0f, 0.0f, 0.0f, 0.0f);
+		}
+		if (detail2 && packed)
+		{
+			set4(third[2], mesh->texcoord_scale[0] * UNSIGNED_SHORT_SCALE * mesh->detail2_scale[0],
+				mesh->texcoord_scale[1] * UNSIGNED_SHORT_SCALE * mesh->detail2_scale[1], 1.0f, 1.0f);
+			set4(third[3], mesh->texcoord_shift[0] * mesh->detail2_scale[0] + mesh->detail2_shift[0],
+				mesh->texcoord_shift[1] * mesh->detail2_scale[1] + mesh->detail2_shift[1], 0.0f, 0.0f);
+		}
+		else if (detail2)
+		{
+			set4(third[2], mesh->detail2_scale[0], mesh->detail2_scale[1], 1.0f, 1.0f);
+			set4(third[3], mesh->detail2_shift[0], mesh->detail2_shift[1], 0.0f, 0.0f);
+		}
+		else
+		{
+			set4(third[2], 1.0f, 1.0f, 1.0f, 1.0f);
+			set4(third[3], 0.0f, 0.0f, 0.0f, 0.0f);
+		}
+		xr_state_constants(XR_MESH_CONSTANT_DETAIL_SCALE, &third[0][0], 4);
 	}
 	if (colored)
 	{
@@ -1137,11 +1338,19 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 		xr_state_constants(XR_MESH_CONSTANT_NODE, &identity[0][0], 3);
 	}
 
-	if (lit)
+	/* (build 84) the one mesh program's switches (programs/xr_mesh.vp): a colour a vertex or none (c[92]), a
+	lightmap's coordinates or none (c[93]), and with a lightmap no second texture at the first's coordinates (c[94],
+	c[95]) */
+	if (mesh->kind != XR_MESH_SKINNED && !shade)
 	{
 		static const float light[4] = { 65536.0f, UNSIGNED_SHORT_SCALE, 0.0f, 1.0f };
+		static const float vertex_color[4] = { 1.0f, 0.0f, 0.0f, 0.0f }, material_color[4] = { 0.0f, 1.0f, 0.0f, 0.0f };
+		static const float zeros[2][4];
 
-		xr_state_constants(XR_MESH_CONSTANT_LIGHT, light, 1);
+		xr_state_constants(XR_MESH_CONSTANT_SKINNING, colored ? vertex_color : material_color, 1);
+		xr_state_constants(XR_MESH_CONSTANT_LIGHT, lit ? light : zeros[0], 1);
+		if (lit)
+			xr_state_constants(XR_MESH_CONSTANT_TEXCOORD1_SCALE, &zeros[0][0], 2);
 	}
 
 	/* (h3_fpshade) the light's spherical harmonics, in the entries just under the mesh programs' constants: above
@@ -1166,8 +1375,7 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 			xr_state_overlay_program(program_mesh_shaded, sizeof(program_mesh_shaded) / sizeof(program_mesh_shaded[0]));
 	}
 	else
-		xr_state_program(mesh->kind == XR_MESH_SKINNED ? XR_PROGRAM_MESH_SKINNED : lit ? XR_PROGRAM_MESH_LIT :
-			colored ? XR_PROGRAM_MESH_COLOR : XR_PROGRAM_MESH);
+		xr_state_program(mesh->kind == XR_MESH_SKINNED ? XR_PROGRAM_MESH_SKINNED : XR_PROGRAM_MESH);
 	xr_state_depth(mesh->depth);
 	xr_state_cull(mesh->cull);
 	xr_state_alpha_test(mesh->alpha_test);
@@ -1183,14 +1391,17 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	/* (mpvis: h3_particle_alpha.py) the alpha map */
 	else if (combine >= XR_COMBINE_ALPHA_MAP && combine <= XR_COMBINE_ALPHA_MAP_PRODUCT_ADD)
 	{
-		/* (mpvis: h3_particle_frames.py) its coordinates (xr_mesh_color.vp, constants 94 and 95): the first
+		/* (mpvis: h3_particle_frames.py) its coordinates (xr_mesh.vp, constants 94 and 95): the first
 		texture's, times the alpha map's scale (an animated sheet's frame to the whole alpha map) */
 		const float *offset = CONSTANT(XR_MESH_CONSTANT_TEXCOORD_OFFSET);
+		const float *scale = CONSTANT(XR_MESH_CONSTANT_TEXCOORD_SCALE);
 		const float scale_u = mesh->alpha_scale[0] > 0.0f ? mesh->alpha_scale[0] : 1.0f;
 		const float scale_v = mesh->alpha_scale[1] > 0.0f ? mesh->alpha_scale[1] : 1.0f;
 		float second[2][4];
 
-		set4(second[0], scale_u, scale_v, 0.0f, 0.0f);
+		/* (build 84: the one mesh program takes c[94] times the vertex's own coordinate, as the change colours have
+		it; the colour program took it times the first texture's scaled one, so that scale is in here) */
+		set4(second[0], scale[0] * scale_u, scale[1] * scale_v, 0.0f, 0.0f);
 		set4(second[1], offset[0] * scale_u, offset[1] * scale_v, 0.0f, 1.0f);
 		xr_state_constants(XR_MESH_CONSTANT_TEXCOORD1_SCALE, &second[0][0], 2);
 		xr_state_texture(1, mesh->alpha_texture, mesh->filter, mesh->address_u, mesh->address_v);
@@ -1199,13 +1410,18 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 		xr_state_texture(1, NULL, 0, 0, 0);
 	if (lit && mesh->tint_texture)
 		xr_state_texture(2, mesh->tint_texture, XR_FILTER_LINEAR, XR_ADDRESS_CLAMP, XR_ADDRESS_CLAMP);
+	else if (detail)
+		xr_state_texture(2, mesh->detail_texture, mesh->filter, mesh->detail_address[0], mesh->detail_address[1]);
 	else
 		xr_state_texture(2, NULL, 0, 0, 0);
 	/* (mpvis: h3_tintgain.py) the colour map's gain, for the combiners below */
 	xr_state_terrain_gain(lit && mesh->tint_texture ? mesh->tint_gain : 1);
-	/* (h3_terrain.py) the weights in the fourth stage, or nothing */
-	xr_state_texture(3, terrain ? mesh->terrain_weights : NULL, XR_FILTER_TRILINEAR,
-		terrain ? mesh->terrain_weights_address[0] : 0, terrain ? mesh->terrain_weights_address[1] : 0);
+	/* (h3_terrain.py) the weights in the fourth stage, (build 87) or a second detail map, or nothing */
+	if (detail2 && !terrain)
+		xr_state_texture(3, mesh->detail2_texture, mesh->filter, mesh->detail2_address[0], mesh->detail2_address[1]);
+	else
+		xr_state_texture(3, terrain ? mesh->terrain_weights : NULL, XR_FILTER_TRILINEAR,
+			terrain ? mesh->terrain_weights_address[0] : 0, terrain ? mesh->terrain_weights_address[1] : 0);
 	if (terrain)
 	{
 		unsigned long factors[2][8];
@@ -1214,9 +1430,14 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 		factors[0][0] = combiner_color(mesh->terrain_grain_mean);
 		xr_state_combine_terrain(0, factors);
 	}
+	else if (sheen)
+		sheen_combine(mesh, lit, detail, detail2);
 	else
 		xr_state_combine(lit && mesh->tint_texture ? XR_COMBINE_TERRAIN : lit ? XR_COMBINE_LIGHTMAP : combine,
 			mesh->texture != NULL);
+	/* (build 84) the fog: the one mesh program's own a vertex, or one for the whole draw (the skinned and the shaded
+	programs have no room for it) */
+	fog = mesh_fog(mesh, mesh->kind != XR_MESH_SKINNED && !shade);
 
 	/* (h3_vbcopy.py) this draw's copies written back from the processor's cache before the GPU reads them (a
 	textured draw's bind above has already done it) */
@@ -1287,7 +1508,7 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	/* (h3_terrain.py) and a terrain's second pass over them */
 	if (terrain && mesh->terrain_layer_count > 0 && mesh->alpha_test < 0 && mesh->blend == XR_BLEND_OPAQUE &&
 		mesh->depth != XR_DEPTH_OFF)
-		terrain_second_pass(mesh);
+		terrain_second_pass(mesh, fog != XR_FOG_NONE);
 	if (terrain)
 	{
 		meshes.terrain_draws++;
@@ -1297,6 +1518,50 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	meshes.draws++;
 	meshes.indices += mesh->index_count;
 	/* (h3_vbcopy.py) */
+	copy_draw_done();
+	return 1;
+}
+
+/* (build 86) Another copy of what the last xr_mesh_draw drew (a level decorator's next copy, xr_game.c), nothing else
+drawn in between: the same vertices, program, textures and state, with this copy's node, colour and alpha reference,
+and a run of the vertex arrays (count vertices from first, as the mesh's primitive) in place of indices: the arrays'
+own numbers, so that a copy costs a few words of the push buffer, not its indices. A rigid or world mesh only. */
+int xr_mesh_draw_again(const struct xr_mesh *mesh, unsigned long first, unsigned long count)
+{
+	unsigned long *p;
+
+	if (!xr_in_frame() || xr_scissor_empty() || !mesh || mesh->kind == XR_MESH_SKINNED || count < 3 ||
+		first + count > mesh->vertex_count || first + count > 0x01000000UL)
+		return 0;
+	xr_state_constants(XR_MESH_CONSTANT_COLOR, mesh->color, 1);
+	if (mesh->nodes && mesh->node_count)
+		xr_state_constants(XR_MESH_CONSTANT_NODE, mesh->nodes, 3);
+	xr_state_alpha_test(mesh->alpha_test);
+	xr_push_end(xr_push1(xr_push_begin(2), NV097_SET_BEGIN_END,
+		(unsigned long)(mesh->primitive == XR_TRIANGLE_STRIP ? XR_TRIANGLE_STRIP : XR_TRIANGLES)));
+	if (mesh->primitive != XR_TRIANGLE_STRIP)
+		count -= count % 3;
+	meshes.indices += count;
+	while (count)
+	{
+		/* up to 256 vertices a word (the count less one in the top byte), up to 2047 words a method header */
+		const unsigned long words = (count + 255) / 256 > 2047 ? 2047 : (count + 255) / 256;
+		unsigned long word;
+
+		p = xr_push_begin(words + 1);
+		p[0] = XR_METHOD_SAME(words, NV097_DRAW_ARRAYS);
+		for (word = 0; word < words; word++)
+		{
+			const unsigned long run = count > 256 ? 256 : count;
+
+			p[1 + word] = ((run - 1) << 24) | first;
+			first += run;
+			count -= run;
+		}
+		xr_push_end(p + 1 + words);
+	}
+	xr_push_end(xr_push1(xr_push_begin(2), NV097_SET_BEGIN_END, 0));
+	meshes.draws++;
 	copy_draw_done();
 	return 1;
 }

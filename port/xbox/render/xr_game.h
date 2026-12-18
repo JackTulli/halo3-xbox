@@ -185,9 +185,64 @@ struct xr_game_mesh
 	float object_sh[3][9];
 	float object_light_boost;
 	long first_person;
+	/* (build 85) a common shader's detail map (its default albedo is the base map times the detail map, four and a
+	half times over in linear light: twice over in the display's terms): its texture header (NULL: none), its
+	transform and its addressing; and its specular, added under the same light as the albedo (red, green, blue in
+	the display's terms, 0: none): the Forerunner metals' sheen, which the Xbox 360 drew from the lightmap's light
+	and the level's cube maps; sheen_mask 1: times the base map's alpha (the template's "specular mask from diffuse") */
+	const void *detail_texture_header;
+	float detail_transform[4];
+	long detail_address_mode;
+	float sheen[3];
+	long sheen_mask;
+	/* (build 87) two_detail's second detail map (albedo option 7: the base map times both detail maps, each twice
+	over in the display's terms): its texture header (NULL: none), transform and addressing; only with the first */
+	const void *detail2_texture_header;
+	float detail2_transform[4];
+	long detail2_address_mode;
 };
 
 void xr_game_draw_mesh(const struct xr_game_mesh *mesh);
+/* (build 87) the map now loaded (its header's name: deadlock, guardian, ...), for the sky dome's colours */
+void xr_game_set_map(const char *name);
+float xr_game_level_fog_light(int channel);
+void xr_game_sky_colors(unsigned long *zenith, unsigned long *horizon);
+unsigned long xr_game_sky_changes(void);
+
+/* ---------- (build 86) the level's decorators (render_structure.cpp's render_decorators; xr_game.c)
+
+One group of a decorator set's copies (ferns, vines, grass) as the game has it in hand once it has decided to draw it.
+The Xbox 360 drew a group as one strip of all its copies, its vertex shader fetching each copy's record by number;
+the renderer draws each copy as a rigid mesh of the set's model. The hooked unit declares this structure itself: the
+two declarations must match, field for field. */
+
+struct xr_game_decorators
+{
+	/* the set's model: its first vertex buffer (16 bytes a vertex: the position as four 16-bit numbers, the texture
+	coordinates as two, as a rigid mesh's), whose variants follow one another, a strip of index_count vertices each */
+	const void *vertices;
+	long vertex_stride;
+	long vertex_count;
+	long index_count;
+	/* render_mesh_submit_compression's three constants of the model (the bounding box's size, its low corner, the
+	texture rectangle's size and low corner); the Xbox 360's decorator programs had them doubled */
+	float compression[12];
+	const void *texture_header;    /* the set's texture (its bitmap 0) */
+	long two_sided;                /* the set's flag 0: no culling; else clockwise */
+	long render_type;              /* the set's render type (0 default .. 5 shaded) */
+	/* the group's copies: 16 bytes each (the position as four 16-bit numbers, the last one's high byte the model's
+	variant; the rotation and scale as a quaternion of four signed bytes, x y z w; the light as blue, green, red and
+	an exponent) */
+	const unsigned char *instances;
+	long instance_count;
+	float origin[3], step[3];      /* a copy's position: origin + its numbers times step */
+	float eye[3];                  /* the camera */
+	float fade_scale, fade_offset; /* a copy's fade: its distance times the scale plus the offset (1 near; gone at 0.3) */
+	float light_scale0, light_scale1;   /* the level's lightmap's coefficients_map_scale[0] and [1] */
+	float shade[2];                /* the set's pixel_constants_13 (the shaded type's light: x + y * the sun's share) */
+};
+
+void xr_game_draw_decorators(const struct xr_game_decorators *group);
 
 /* ---------- water (render_water.cpp's hook; xr_water.c, WATER.md)
 
@@ -318,6 +373,17 @@ the view; forward_up is the camera's forward vector's vertical part (-1 looking 
 which moves the horizon on the screen. Colours: HALO3_XBOX_SKY_ZENITH and HALO3_XBOX_SKY_HORIZON, RRGGBB. */
 int xr_game_sky_is_gradient(void);
 void xr_game_sky_gradient(float forward_up);
+
+/* (build 84) The view's atmosphere (xr_fog.c), before its sky and meshes: the game's weighted atmosphere
+(populate_atmosphere_parameters) as 24 floats: the sun's colour (3), the sun light's direction (3), the distance's
+bias, the fog's greatest thickness, the Rayleigh extinction (beta_m, 3), the Mie extinction (beta_p, 3), the
+Rayleigh and the Mie phase prefixes (3 each), the Mie phase's g, the sea level, the height scales of beta_p's and
+beta_m's density; valid as the game's; the eye and its forward vector (unit); the view's exposure
+(port_xbox_view_exposure). Without it (valid 0) the view has no fog and the sky its gradient. */
+void xr_game_atmosphere(const float *values, int valid, const float *eye, const float *forward, float exposure);
+/* (build 84) the view's camera for the sky (after xr_game_atmosphere, before xr_game_sky_gradient): forward and up
+(unit), the vertical field of view (radians) and the window's width over its height */
+void xr_game_sky_camera(const float *forward, const float *up, float vertical_field_of_view, float aspect);
 
 /* The view and projection for the meshes that follow (render_setup_window):
 sixteen floats, world to clip space, clip x the first four times (x, y, z,

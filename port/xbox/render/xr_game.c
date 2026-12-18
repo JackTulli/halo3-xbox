@@ -15,6 +15,7 @@ known to fall short (emblems, which blend two textures by constants), the
 case is named below.
 */
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,6 +50,8 @@ static struct
 	unsigned long mesh_skipped[MESH_SKIPPED_COUNT];
 	unsigned long mesh_untextured;
 	unsigned long mesh_lit;                /* mesh parts drawn under the lightmap */
+	/* (build 85) mesh parts drawn with their material's detail map, with its sheen */
+	unsigned long detail_draws, detail2_draws, sheen_draws;
 	/* (mpvis: h3_objlight.py) object parts drawn under their own light, without one, and their lights (thousandths;
 	the darkest plus one, 0: none yet) */
 	unsigned long object_lit, object_unlit, object_light_sum[3], object_light_low, object_light_high;
@@ -68,6 +71,8 @@ static struct
 	int view_projection_set;
 	/* the exposure the last screen effect asked of the materials (up to two), and what this frame's are drawn with */
 	float exposure_materials, exposure_applied;
+	/* (build 86) the level's decorators drawn: groups and copies, since the last statistics line */
+	unsigned long decorator_groups, decorator_copies;
 } game;
 
 void xr_game_set_view_projection(const float *matrix)
@@ -257,8 +262,12 @@ void xr_game_frame_end(void)
 		/* (two lines: the log's line is 256 characters) */
 		xr_log("game: %lu mesh parts drawn (%lu indices), %lu of them grey for want of their texture", mesh_draws,
 			mesh_indices, game.mesh_untextured);
-		xr_log("game: %lu mesh parts under the lightmap", game.mesh_lit);
-		game.mesh_lit = 0;
+		xr_log("game: %lu mesh parts under the lightmap; %lu with their detail map (%lu with two), %lu with their sheen",
+			game.mesh_lit, game.detail_draws, game.detail2_draws, game.sheen_draws);
+		game.mesh_lit = game.detail_draws = game.detail2_draws = game.sheen_draws = 0;
+		if (game.decorator_groups)
+			xr_log("game: decorators: %lu groups, %lu copies drawn", game.decorator_groups, game.decorator_copies);
+		game.decorator_groups = game.decorator_copies = 0;
 		if (game.object_lit || game.object_unlit)
 			xr_log("game: object light: %lu object parts under their own light (mean %lu %lu %lu, darkest %lu, brightest %lu "
 				"thousandths), %lu under the constant%s", game.object_lit,
@@ -399,6 +408,81 @@ static unsigned long sky_color(const char *name, unsigned long fallback)
 	return end != text ? (value & 0xFFFFFFUL) : fallback;
 }
 
+/* (build 87) the dome behind the air, a level at a time. On the Xbox 360 a level's sky dome is a mesh with a constant
+colour lit by the sky's own light, seen through the atmosphere; the console paints the gradient in its place, and the
+air (xr_fog_sky) over it. Fitted to the original's pictures of High Ground: its haze, (155 168 184) just over the far
+hills where it hides the dome, wants the light the game's formula gives times fog_light (red, green, blue: xr_fog.c,
+with HALO3_XBOX_FOG_LIGHT) at the exposure of the level's converted lightmap (the port's exposure, the lightmap's k /
+4, is fitted to the level's surfaces: h3x_lightmap.py --lightmap-k-scale 0.58 once its colour maps are in the
+display's terms, h3x_display.py); and its sky, (122 141 173) about 23 degrees up, where the formula lets 45% of the
+dome through, wants the dome (82 108 160) there: a gradient from 324d87 overhead to 5f78aa at the horizon. Levels
+without an entry keep the old colours; the settings (HALO3_XBOX_SKY_ZENITH, _HORIZON) override both. light
+multiplies the light gain (HALO3_XBOX_LIGHT_GAIN, light_gain below), which was fitted to levels whose linear colour
+maps the renderer draws as they are (too dark): High Ground's, taken to the display's terms, want 1.5, not 1.8, for the
+middle of the original's pictures (a luminance of 124 to 137). */
+static const struct sky_dome
+{
+	const char *map;
+	unsigned long zenith, horizon;
+	float fog_light[3];
+	float light;
+} sky_domes[] =
+{
+	{ "deadlock", 0x324D87UL, 0x5F78AAUL, { 3.5f, 3.9f, 4.25f }, 0.83f },
+};
+static const struct sky_dome *sky_dome_now;
+static unsigned long sky_map_changes;
+
+void xr_game_set_map(const char *name)
+{
+	unsigned long index;
+
+	sky_dome_now = NULL;
+	sky_map_changes++;
+	for (index = 0; name && index < sizeof(sky_domes) / sizeof(sky_domes[0]); index++)
+	{
+		if (strncmp(name, sky_domes[index].map, 32) == 0)
+		{
+			sky_dome_now = &sky_domes[index];
+			xr_log("game: %s's sky dome: %06lx overhead, %06lx at the horizon; the haze's light x(%d %d %d) hundredths",
+				name, sky_dome_now->zenith, sky_dome_now->horizon, (int)(sky_dome_now->fog_light[0] * 100.0f + 0.5f),
+				(int)(sky_dome_now->fog_light[1] * 100.0f + 0.5f), (int)(sky_dome_now->fog_light[2] * 100.0f + 0.5f));
+			xr_log("game: %s's light gain x%d hundredths", name, (int)(sky_dome_now->light * 100.0f + 0.5f));
+		}
+	}
+}
+
+/* (build 87) the sky's colours (0xRRGGBB) for the gradient and the water (xr_water.c): the settings
+(HALO3_XBOX_SKY_ZENITH, _HORIZON), read once, where set; else the level's dome; else the old defaults. And a count
+that changes with the map, for whoever keeps them */
+static unsigned long zenith_setting = 0xFFFFFFFFUL, horizon_setting = 0xFFFFFFFFUL;
+
+void xr_game_sky_colors(unsigned long *zenith, unsigned long *horizon)
+{
+	static int settings_read;
+
+	if (!settings_read)
+	{
+		settings_read = 1;
+		zenith_setting = sky_color("HALO3_XBOX_SKY_ZENITH", 0xFFFFFFFFUL);
+		horizon_setting = sky_color("HALO3_XBOX_SKY_HORIZON", 0xFFFFFFFFUL);
+	}
+	*zenith = zenith_setting != 0xFFFFFFFFUL ? zenith_setting : sky_dome_now ? sky_dome_now->zenith : 0x2F5FA8UL;
+	*horizon = horizon_setting != 0xFFFFFFFFUL ? horizon_setting : sky_dome_now ? sky_dome_now->horizon : 0xB9D2ECUL;
+}
+
+unsigned long xr_game_sky_changes(void)
+{
+	return sky_map_changes;
+}
+
+/* (build 87) the level's fog light (xr_fog.c): 1 where the table has no entry */
+float xr_game_level_fog_light(int channel)
+{
+	return sky_dome_now && channel >= 0 && channel < 3 && sky_dome_now->fog_light[channel] > 0.0f ?
+		sky_dome_now->fog_light[channel] : 1.0f;
+}
+
 int xr_game_sky_is_gradient(void)
 {
 	static int answer = -1;
@@ -412,10 +496,65 @@ int xr_game_sky_is_gradient(void)
 	return answer;
 }
 
+/* (build 84) the camera the sky is painted for (render_objects.cpp, c_player_view::render): its forward, up and right
+vectors and the tangents of half its view across and up */
+static struct
+{
+	int set;
+	float forward[3], up[3], right[3];
+	float tan_x, tan_y;
+} sky_camera;
+
+#define SKY_COLUMNS 9
+#define SKY_ROWS 7
+
+void xr_game_sky_camera(const float *forward, const float *up, float vertical_field_of_view, float aspect)
+{
+	float half;
+
+	sky_camera.set = 0;
+	/* (radians; degrees taken too) */
+	if (vertical_field_of_view >= 3.1f && vertical_field_of_view < 179.0f)
+		vertical_field_of_view *= 0.0174532925f;
+	if (!forward || !up || !(vertical_field_of_view > 0.01f && vertical_field_of_view < 3.1f) || !(aspect > 0.1f))
+		return;
+	memcpy(sky_camera.forward, forward, sizeof(sky_camera.forward));
+	memcpy(sky_camera.up, up, sizeof(sky_camera.up));
+	/* right = forward x up (the game's left is up x forward) */
+	sky_camera.right[0] = forward[1] * up[2] - forward[2] * up[1];
+	sky_camera.right[1] = forward[2] * up[0] - forward[0] * up[2];
+	sky_camera.right[2] = forward[0] * up[1] - forward[1] * up[0];
+	half = 0.5f * vertical_field_of_view;
+	sky_camera.tan_y = (float)(sin((double)half) / cos((double)half));
+	sky_camera.tan_x = sky_camera.tan_y * aspect;
+	sky_camera.set = 1;
+}
+
+/* the gradient's colour at a row of the screen (as the strip below draws it) */
+static unsigned long sky_gradient_at(float y, float upper, float line, unsigned long zenith, unsigned long horizon)
+{
+	unsigned long color = 0xFF000000UL;
+	float share;
+	int channel;
+
+	if (y <= upper || line <= upper)
+		return y <= upper ? zenith : horizon;
+	if (y >= line)
+		return horizon;
+	share = (y - upper) / (line - upper);
+	for (channel = 0; channel < 3; channel++)
+	{
+		const float a = (float)((zenith >> (8 * channel)) & 0xFFUL), b = (float)((horizon >> (8 * channel)) & 0xFFUL);
+
+		color |= (unsigned long)(a + (b - a) * share + 0.5f) << (8 * channel);
+	}
+	return color;
+}
+
 void xr_game_sky_gradient(float forward_up)
 {
-	static unsigned long zenith, horizon;
-	static int colors_read;
+	static unsigned long logged_change;
+	unsigned long zenith, horizon;
 	const struct xr_viewport *viewport = xr_viewport();
 	struct xr_2d_state state;
 	struct xr_screen_vertex vertices[8];
@@ -424,11 +563,15 @@ void xr_game_sky_gradient(float forward_up)
 
 	if (!xr_in_frame() || viewport->right <= viewport->left || viewport->bottom <= viewport->top)
 		return;
-	if (!colors_read)
+	xr_game_sky_colors(&zenith, &horizon);
+	zenith |= 0xFF000000UL;
+	horizon |= 0xFF000000UL;
+	if (logged_change != sky_map_changes + 1)
 	{
-		colors_read = 1;
-		zenith = 0xFF000000UL | sky_color("HALO3_XBOX_SKY_ZENITH", 0x2F5FA8UL);
-		horizon = 0xFF000000UL | sky_color("HALO3_XBOX_SKY_HORIZON", 0xB9D2ECUL);
+		logged_change = sky_map_changes + 1;
+		xr_log("game: the sky's gradient: %06lx overhead, %06lx at the horizon (%s)", zenith & 0xFFFFFFUL,
+			horizon & 0xFFFFFFUL, zenith_setting != 0xFFFFFFFFUL || horizon_setting != 0xFFFFFFFFUL ? "the settings" :
+			sky_dome_now ? "the level's dome" : "the default");
 	}
 	left = (float)viewport->left;
 	right = (float)viewport->right;
@@ -452,6 +595,52 @@ void xr_game_sky_gradient(float forward_up)
 		vertices[count].x = right; vertices[count].y = row; vertices[count].u = 0.0f; vertices[count].v = 0.0f; \
 		vertices[count].color = (color_value); count++; \
 	} while (0)
+	/* (build 84) with the level's atmosphere: a grid over the view, each vertex the gradient behind the air in its
+	direction and the light the air scatters toward the eye along it (xr_fog_sky) */
+	if (xr_fog_active() && sky_camera.set)
+	{
+		struct xr_screen_vertex grid[2 * SKY_COLUMNS];
+		unsigned long colors[SKY_ROWS][SKY_COLUMNS];
+		float ys[SKY_ROWS], xs[SKY_COLUMNS];
+		int row, column;
+
+		for (column = 0; column < SKY_COLUMNS; column++)
+			xs[column] = left + (right - left) * (float)column / (float)(SKY_COLUMNS - 1);
+		for (row = 0; row < SKY_ROWS; row++)
+		{
+			ys[row] = top + height * (float)row / (float)(SKY_ROWS - 1);
+			for (column = 0; column < SKY_COLUMNS; column++)
+			{
+				/* (the screen's x and y to -1 to 1, right and up) */
+				const float sx = 2.0f * (float)column / (float)(SKY_COLUMNS - 1) - 1.0f;
+				const float sy = 1.0f - 2.0f * (float)row / (float)(SKY_ROWS - 1);
+				float direction[3];
+				int axis;
+
+				for (axis = 0; axis < 3; axis++)
+					direction[axis] = sky_camera.forward[axis] + sx * sky_camera.tan_x * sky_camera.right[axis] +
+						sy * sky_camera.tan_y * sky_camera.up[axis];
+				colors[row][column] = xr_fog_sky(direction, sky_gradient_at(ys[row], upper, line, zenith, horizon));
+			}
+		}
+		for (row = 0; row + 1 < SKY_ROWS; row++)
+		{
+			for (column = 0; column < SKY_COLUMNS; column++)
+			{
+				grid[2 * column].x = xs[column];
+				grid[2 * column].y = ys[row];
+				grid[2 * column].u = grid[2 * column].v = 0.0f;
+				grid[2 * column].color = colors[row][column];
+				grid[2 * column + 1].x = xs[column];
+				grid[2 * column + 1].y = ys[row + 1];
+				grid[2 * column + 1].u = grid[2 * column + 1].v = 0.0f;
+				grid[2 * column + 1].color = colors[row + 1][column];
+			}
+			xr_2d_draw(&state, XR_TRIANGLE_STRIP, grid, 2 * SKY_COLUMNS);
+			game.frame_draws++;
+		}
+		return;
+	}
 	SKY_ROW(top, zenith);
 	SKY_ROW(upper, zenith);
 	SKY_ROW(line, horizon);
@@ -696,7 +885,8 @@ static float light_gain(void)
 
 		gain = value < 0.25 ? 0.25f : value > 4.0 ? 4.0f : (float)value;
 	}
-	return gain;
+	/* (build 87) times the level's own factor (the sky's table above) */
+	return sky_dome_now && sky_dome_now->light > 0.0f ? gain * sky_dome_now->light : gain;
 }
 
 static int lightmaps_enabled(void)
@@ -1308,6 +1498,8 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 			return;
 	}
 	memset(&mesh, 0, sizeof(mesh));
+	/* (build 84) the atmosphere's fog over all but the first-person meshes */
+	mesh.fog = !source->first_person;
 
 	/* ---------- the vertices: the game's three mesh layouts
 	(g_rasterizer_vertex_buffer_declarations 1 to 3). A world vertex is a
@@ -1650,6 +1842,76 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 		else if (source->object_light_set || mesh.kind != XR_MESH_WORLD)
 			game.object_unlit++;
 	}
+	/* ---------- (build 85) the material's detail map and sheen (xr_game.h; render_mesh.cpp, port_xbox_material_look):
+	for the mesh program's draws that the light above left as twice the texture times the colour (with the lightmap
+	or without), not a terrain's colour map or the change colours. The sheen is the level's alone (a lightmap, a
+	colour a vertex, one colour for an instance): it is the stage's constant C0 = sheen / (2 * the material's colour),
+	which the combiners add to the texture (times the detail map, or a half) before the colour and the light
+	(xr_mesh.c, sheen_combine); a colour too dark to carry it is raised to sheen / 1.8, the constant then 0.9. */
+	if (mesh.texture && mesh.kind != XR_MESH_SKINNED && !mesh.tint_texture && !source->illum_kind &&
+		!source->change_texture_header && (mesh.combine == XR_COMBINE_LIGHTMAP || mesh.combine == XR_COMBINE_MODULATE_2X) &&
+		xr_game_sky_layer_now() < 0.0f)
+	{
+		const int level = mesh.combine == XR_COMBINE_LIGHTMAP || source->light_kind == 2 || source->light_kind == 3;
+		int channel;
+
+		if (source->detail_texture_header)
+		{
+			mesh.detail_texture = xr_bitmap_texture(source->detail_texture_header);
+			if (mesh.detail_texture && mesh.detail_texture->linear)
+				mesh.detail_texture = NULL;
+			mesh.detail_scale[0] = source->detail_transform[0];
+			mesh.detail_scale[1] = source->detail_transform[1];
+			mesh.detail_shift[0] = source->detail_transform[2];
+			mesh.detail_shift[1] = source->detail_transform[3];
+			mesh.detail_address[0] = address_of(source->detail_address_mode & 15);
+			mesh.detail_address[1] = address_of((source->detail_address_mode >> 4) & 15);
+			if (mesh.detail_texture)
+				game.detail_draws++;
+			/* (build 87) two_detail's second detail map: with the first only (else neither) */
+			if (mesh.detail_texture && source->detail2_texture_header)
+			{
+				mesh.detail2_texture = xr_bitmap_texture(source->detail2_texture_header);
+				if (mesh.detail2_texture && mesh.detail2_texture->linear)
+					mesh.detail2_texture = NULL;
+				if (!mesh.detail2_texture)
+					mesh.detail_texture = NULL;
+				mesh.detail2_scale[0] = source->detail2_transform[0];
+				mesh.detail2_scale[1] = source->detail2_transform[1];
+				mesh.detail2_shift[0] = source->detail2_transform[2];
+				mesh.detail2_shift[1] = source->detail2_transform[3];
+				mesh.detail2_address[0] = address_of(source->detail2_address_mode & 15);
+				mesh.detail2_address[1] = address_of((source->detail2_address_mode >> 4) & 15);
+				if (mesh.detail2_texture)
+					game.detail2_draws++;
+			}
+		}
+		for (channel = 0; level && channel < 3; channel++)
+		{
+			const float sheen = source->sheen[channel] > 1.0f ? 1.0f : source->sheen[channel];
+			float own = tint[channel];
+
+			if (sheen <= 0.0f)
+				continue;
+			if (own < sheen / 1.8f)
+			{
+				/* the colour the light multiplies (as above: the scale's half, the light's scale and gain, an
+				instance's one colour) for the raised colour */
+				const float light = (source->light_scale > 0.0f ? source->light_scale : 1.0f) * light_gain() *
+					(source->light_kind == 3 && mesh.combine != XR_COMBINE_LIGHTMAP ? source->light_color[channel] : 1.0f);
+				const float value = scale * 0.5f * (sheen / 1.8f) * light;
+
+				own = sheen / 1.8f;
+				mesh.color[channel] = value > 1.0f ? 1.0f : value;
+			}
+			mesh.sheen[channel] = sheen / (2.0f * own);
+			if (mesh.sheen[channel] > 1.0f)
+				mesh.sheen[channel] = 1.0f;
+		}
+		mesh.sheen_mask = source->sheen_mask ? 1 : 0;
+		if (mesh.sheen[0] > 0.0f || mesh.sheen[1] > 0.0f || mesh.sheen[2] > 0.0f)
+			game.sheen_draws++;
+	}
 	/* the game's e_sampler_filter_mode: 0 trilinear, 1 point, 2 bilinear, 3
 	to 6 anisotropic (drawn trilinear) */
 	mesh.filter = source->filter_mode == 1 ? XR_FILTER_POINT : source->filter_mode == 2 ? XR_FILTER_LINEAR :
@@ -1779,6 +2041,217 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 		mesh_skipped(MESH_SKIPPED_MEMORY, mesh.kind == XR_MESH_SKINNED && mesh.node_count > XR_MESH_NODE_MAXIMUM ?
 			"it has more nodes than the constant table holds" : "its vertices are not in memory the GPU can read",
 			mesh.kind == XR_MESH_SKINNED ? (long)mesh.node_count : (long)source->vertex_type);
+}
+
+/* ---------- (build 86) the level's decorators (xr_game.h; render_structure.cpp's render_decorators)
+
+What the Xbox 360's decorator programs did with a copy (decorator_shaded and its kin, read from the retail shader
+microcode): its position is the group's origin plus its four numbers times the group's step; its quaternion q, four
+signed bytes over 127, turns and scales the model by q p q* (the scale is |q| squared; the programs' model
+constants were doubled, so twice that here); its variant of the model is the high byte of its fourth number; its
+light is its colour's red, green and blue over 255 times 2 to the (exponent byte - 127) / 4, in the units of the
+level's light probes; its fade is saturate(distance * scale + offset), and its pixels are those whose texture alpha
+times the fade is at least 0.3. The shaded type lights a vertex by x + y * the sun's share (the set's
+pixel_constants_13), taken here at 0.4 of the share for all of it. The renderer lights a copy as an instance lit by
+a probe (light kind 3 in xr_game_draw_mesh: the light over the lightmap's first scale, at most one, to the display's
+gamma, times its second scale and the gain). Wind (the default and wavy types) is left out. */
+/* indices that number count vertices from first (a decorator group's first copy; the others take the arrays' own) */
+static const unsigned short *decorator_identity(long first, long count)
+{
+	static unsigned short identity[4096];
+	static int made;
+
+	if (!made)
+	{
+		long index;
+
+		for (index = 0; index < 4096; index++)
+			identity[index] = (unsigned short)index;
+		made = 1;
+	}
+	if (first < 0 || count <= 0 || first + count > 4096)
+		return NULL;
+	return identity + first;
+}
+
+void xr_game_draw_decorators(const struct xr_game_decorators *group)
+{
+	static float gamma_table[257], exponent_table[256];
+	static int tables_made;
+	static unsigned long serial;
+	static int logged;
+	struct xr_mesh mesh;
+	float node[3][4], base[3], scale, shade;
+	long instance, variants;
+	int drawn = 0, channel, lit;
+
+	if (!xr_in_frame() || !group || !group->vertices || !group->instances || group->instance_count <= 0 ||
+		group->index_count < 3 || group->vertex_stride < 12 || group->vertex_stride > 255 ||
+		group->vertex_count < group->index_count || !game.view_projection_set)
+		return;
+	if (!tables_made)
+	{
+		int index;
+
+		for (index = 0; index <= 256; index++)
+			gamma_table[index] = powf((float)index / 256.0f, 1.0f / 2.2f);
+		exponent_table[127] = 1.0f;
+		for (index = 128; index < 256; index++)
+			exponent_table[index] = exponent_table[index - 1] * 1.18920712f;
+		for (index = 126; index >= 0; index--)
+			exponent_table[index] = exponent_table[index + 1] / 1.18920712f;
+		tables_made = 1;
+	}
+	variants = group->vertex_count / group->index_count;
+	memset(&mesh, 0, sizeof(mesh));
+	mesh.kind = XR_MESH_RIGID;
+	mesh.vertices = group->vertices;
+	mesh.vertex_stride = (unsigned long)group->vertex_stride;
+	mesh.vertex_count = (unsigned long)group->vertex_count;
+	mesh.position_offset = 0;
+	mesh.texcoord_offset = 8;
+	mesh.primitive = XR_TRIANGLE_STRIP;
+	mesh.view_projection = game.view_projection;
+	mesh.reversed_depth = 1;
+	mesh.position_scale[0] = group->compression[0];
+	mesh.position_scale[1] = group->compression[1];
+	mesh.position_scale[2] = group->compression[2];
+	mesh.position_shift[0] = group->compression[4];
+	mesh.position_shift[1] = group->compression[5];
+	mesh.position_shift[2] = group->compression[6];
+	mesh.texcoord_scale[0] = group->compression[8];
+	mesh.texcoord_scale[1] = group->compression[9];
+	mesh.texcoord_shift[0] = group->compression[10];
+	mesh.texcoord_shift[1] = group->compression[11];
+	mesh.texture_scale[0] = mesh.texture_scale[1] = 1.0f;
+	mesh.nodes = &node[0][0];
+	mesh.node_count = 1;
+	if (group->texture_header && group->texture_header != (const void *)-1)
+		mesh.texture = xr_bitmap_texture_capped(group->texture_header, mesh_texture_side());
+	if (!mesh.texture)
+		return;
+	mesh.filter = XR_FILTER_LINEAR;
+	mesh.address_u = mesh.address_v = XR_ADDRESS_WRAP;
+	mesh.combine = XR_COMBINE_MODULATE_2X;
+	mesh.blend = XR_BLEND_OPAQUE;
+	mesh.depth = XR_DEPTH_READ_WRITE;
+	mesh.cull = group->two_sided ? XR_CULL_NONE : XR_CULL_CLOCKWISE;
+	mesh.fog = 1;
+	mesh.color[3] = 1.0f;
+
+	/* the colour before the copy's own light: the opaque materials' scale and the view's exposure (as
+	xr_game_draw_mesh), half of it (the combiner doubles), the lightmap's second scale, the gain, the shading */
+	if (!game.material_scale_set)
+		xr_game_set_material_scale(-1, 1.0f);
+	scale = game.material_scale[XR_GAME_MATERIALS_OPAQUE];
+	if (game.exposure_applied > 0.0f)
+		scale *= game.exposure_applied;
+	shade = 1.0f;
+	if (group->render_type == 5)
+	{
+		shade = group->shade[0] + 0.4f * group->shade[1];
+		if (!(shade > 0.05f) || shade > 2.0f)
+			shade = 1.0f;
+	}
+	lit = lightmaps_enabled() && group->light_scale0 > 0.0f && group->light_scale1 > 0.0f;
+	for (channel = 0; channel < 3; channel++)
+		base[channel] = scale * 0.5f * light_gain() * shade * (lit ? group->light_scale1 : 0.8f);
+
+	for (instance = 0; instance < group->instance_count; instance++)
+	{
+		const unsigned char *record = group->instances + instance * 16;
+		unsigned short numbers[4];
+		const signed char *q = (const signed char *)(record + 8);
+		float x, y, z, w, position[3], offset[3], distance, fade, light;
+		long variant;
+
+		memcpy(numbers, record, sizeof(numbers));
+		variant = numbers[3] >> 8;
+		if (variant >= variants)
+			variant = 0;
+		for (channel = 0; channel < 3; channel++)
+		{
+			position[channel] = group->origin[channel] + (float)numbers[channel] * group->step[channel];
+			offset[channel] = position[channel] - group->eye[channel];
+		}
+		distance = sqrtf(offset[0] * offset[0] + offset[1] * offset[1] + offset[2] * offset[2]);
+		fade = distance * group->fade_scale + group->fade_offset;
+		if (fade > 1.0f)
+			fade = 1.0f;
+		if (!(fade > 0.3f))
+			continue;
+		/* the turn and scale: q p q* for q = (x, y, z, w), twice over for the programs' doubled model constants */
+		x = (float)(q[0] < -127 ? -127 : q[0]) / 127.0f;
+		y = (float)(q[1] < -127 ? -127 : q[1]) / 127.0f;
+		z = (float)(q[2] < -127 ? -127 : q[2]) / 127.0f;
+		w = (float)(q[3] < -127 ? -127 : q[3]) / 127.0f;
+		node[0][0] = 2.0f * (w * w + x * x - y * y - z * z);
+		node[0][1] = 4.0f * (x * y - w * z);
+		node[0][2] = 4.0f * (x * z + w * y);
+		node[0][3] = position[0];
+		node[1][0] = 4.0f * (x * y + w * z);
+		node[1][1] = 2.0f * (w * w - x * x + y * y - z * z);
+		node[1][2] = 4.0f * (y * z - w * x);
+		node[1][3] = position[1];
+		node[2][0] = 4.0f * (x * z - w * y);
+		node[2][1] = 4.0f * (y * z + w * x);
+		node[2][2] = 2.0f * (w * w - x * x - y * y + z * z);
+		node[2][3] = position[2];
+		mesh.nodes_serial = ++serial;
+		/* its light: blue, green, red, exponent */
+		for (channel = 0; channel < 3; channel++)
+		{
+			float value = 1.0f;
+
+			if (lit)
+			{
+				light = (float)record[14 - channel] / 255.0f * exponent_table[record[15]] / group->light_scale0;
+				light = light < 0.0f ? 0.0f : light > 1.0f ? 1.0f : light;
+				{
+					const float at = light * 256.0f;
+					const int index = (int)at;
+					const float part = at - (float)index;
+
+					value = index >= 256 ? gamma_table[256] :
+						gamma_table[index] + (gamma_table[index + 1] - gamma_table[index]) * part;
+				}
+			}
+			value *= base[channel];
+			mesh.color[channel] = value > 1.0f ? 1.0f : value;
+		}
+		/* the texture's alpha times the fade at least 0.3 */
+		mesh.alpha_test = (long)(0.3f / fade * 255.0f + 0.5f);
+		if (mesh.alpha_test > 255)
+			continue;
+		if (!drawn)
+		{
+			mesh.indices = decorator_identity(variant * group->index_count, group->index_count);
+			if (!mesh.indices)
+				return;
+			mesh.index_count = (unsigned long)group->index_count;
+			if (!xr_mesh_draw(&mesh))
+				return;
+			drawn = 1;
+		}
+		else if (!xr_mesh_draw_again(&mesh, (unsigned long)(variant * group->index_count), (unsigned long)group->index_count))
+			return;
+		game.frame_draws++;
+		game.decorator_copies++;
+		/* (the log takes no floats: thousandths) */
+		if (logged < 8)
+		{
+			logged++;
+			xr_log("decorators: type %ld, %ld copies, %ld vertices (%ld variants of %ld), texture %dx%d; a copy at %ld %ld "
+				"%ld, scale %ld, light %02x%02x%02x e%d over scale0 %ld millionths -> colour %ld %ld %ld, fade %ld",
+				group->render_type, group->instance_count, group->vertex_count, variants, group->index_count,
+				(int)mesh.texture->width, (int)mesh.texture->height, (long)(position[0] * 1000.0f),
+				(long)(position[1] * 1000.0f), (long)(position[2] * 1000.0f),
+				(long)(2000.0f * (x * x + y * y + z * z + w * w)), record[14], record[13], record[12], (int)record[15],
+				(long)(group->light_scale0 * 1000000.0f), (long)(mesh.color[0] * 1000.0f), (long)(mesh.color[1] * 1000.0f),
+				(long)(mesh.color[2] * 1000.0f), (long)(fade * 1000.0f));
+		}
+	}
+	game.decorator_groups++;
 }
 
 /* h3_fx: what the effects ask of this unit */

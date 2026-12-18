@@ -366,12 +366,12 @@ static struct
 	float zenith[3], horizon[3], sun[3], sun_color[3];
 	int sun_fixed;       /* the settings say where the sun stands: the level's own is not taken */
 	int changed;         /* the cube map is of another sun */
+	unsigned long read_changes;   /* the map the colours were read for (xr_game_sky_changes) */
 } sky;
 
 static void sky_read(void)
 {
-	const unsigned long zenith_word = setting_color("HALO3_XBOX_SKY_ZENITH", 0x2F5FA8UL);
-	const unsigned long horizon_word = setting_color("HALO3_XBOX_SKY_HORIZON", 0xB9D2ECUL);
+	unsigned long zenith_word, horizon_word;
 	const unsigned long sun_word = setting_color("HALO3_XBOX_WATER_SUN_COLOR", 0xFFF4D8UL);
 	/* where the sun stands: degrees round from the world's x axis, and above the horizon. Without the settings
 	it is the level's own sun, when the game's atmosphere gives one (xr_game_water's sun). */
@@ -380,6 +380,9 @@ static void sky_read(void)
 	const double height = setting_number("HALO3_XBOX_WATER_SUN_HEIGHT", 38.0, 0.0, 90.0) * 0.01745329;
 	int channel;
 
+	/* (build 87) the gradient's own colours: the settings, else the level's dome (xr_game.c) */
+	xr_game_sky_colors(&zenith_word, &horizon_word);
+	sky.read_changes = xr_game_sky_changes();
 	for (channel = 0; channel < 3; channel++)
 	{
 		sky.zenith[channel] = (float)((zenith_word >> (16 - 8 * channel)) & 255UL) / 255.0f;
@@ -639,9 +642,10 @@ static int textures_make(int mode, float straight_down)
 		}
 		/* the sky's colour a third of the way up from the horizon: what the full water's waves mirror on the whole */
 		{
-			const unsigned long horizon = setting_color("HALO3_XBOX_SKY_HORIZON", 0xB9D2ECUL);
-			const unsigned long zenith = setting_color("HALO3_XBOX_SKY_ZENITH", 0x2F5FA8UL);
+			unsigned long horizon, zenith;
 			int shift;
+
+			xr_game_sky_colors(&zenith, &horizon);
 
 			textures.sky_color = 0;
 			for (shift = 0; shift < 24; shift += 8)
@@ -1072,6 +1076,12 @@ void xr_game_draw_water(const struct xr_game_water *source)
 			const float turns = speed / ((source->period > 0.05f ? source->period : 0.8f) * 3.5f);
 			const float since = source->seconds - water.wave_seconds;
 
+			/* (build 87) another level's sky: its colours again */
+			if (sky.read && sky.read_changes != xr_game_sky_changes())
+			{
+				sky_read();
+				sky.changed = 1;
+			}
 			if (textures.sky_fresnel != fresnel || sky.changed)
 				sky_fill(textures.sky, fresnel);
 			/* the waves are made again thirty times a second at most (every other frame of sixty): they move a
@@ -1165,6 +1175,8 @@ void xr_game_draw_water(const struct xr_game_water *source)
 	xr_state_cull(XR_CULL_NONE);
 	xr_state_alpha_test(-1);
 	xr_state_blend(XR_BLEND_ALPHA);
+	/* (build 84) no fog over the water yet: its program has none */
+	xr_state_fog(XR_FOG_NONE, 0);
 	if (mode == WATER_FULL)
 	{
 		/* stage 0 reads the normal map; stages 1 and 2 are the first two rows' dot products with it (they read no

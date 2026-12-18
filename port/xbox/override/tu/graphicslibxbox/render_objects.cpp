@@ -183,6 +183,9 @@ extern "C" int xr_game_sky_is_gradient(void);
 extern "C" int xr_game_sky_layers(void);               // (HALO3_XBOX_SKY=layers: port/xbox/render/SKY.md)
 extern "C" const void *port_xbox_sky_materials;        // (render_mesh.cpp's hook)
 extern "C" void xr_game_sky_gradient(float forward_up);
+// (build 84) the view's atmosphere and the camera the sky is painted for (port/xbox/render/xr_game.h)
+extern "C" void xr_game_atmosphere(const float *values, int valid, const float *eye, const float *forward, float exposure);
+extern "C" void xr_game_sky_camera(const float *forward, const float *up, float vertical_field_of_view, float aspect);
 extern "C" void port_xbox_render_water();   // (render_water.cpp's hook)
 extern "C" void xr_game_particles_draw(const float *eye, const float *forward, const float *left, const float *up, float seconds);
 
@@ -2599,10 +2602,54 @@ void c_player_view::render()
     atmosphere_constants_index = -1;
     memset(&atmosphere.sun_color, 0, sizeof(atmosphere) - offsetof(s_weighted_atmosphere_parameters, sun_color));
 #ifndef PORT_XBOX_RENDER
-    // DROPPED: the atmosphere's fog (shader constants; no fog yet)
     c_atmosphere_fog_interface::populate_atmosphere_parameters(starting_cluster, &atmosphere);
     render_objects_set_default_atmosphere_constants(&atmosphere);
     render_objects_set_atmosphere_constants();
+#else
+    // (build 84) KEPT: the atmosphere's fog, weighed by the clusters around the camera as the Xbox 360 had it. The
+    // NV2A renderer works it out for each vertex and paints the sky with it (port/xbox/render/xr_fog.c); the shader
+    // constants above are the Xbox 360's and are not set. The weighted struct's names are not what its fields hold
+    // (render_lightmap_shadows_compute_scattering reads them): sun_intensity is the distance's bias, distance_bias
+    // the fog's greatest thickness, rayleigh_height the sea level, fog_intensity the height scale of mie_scattering's
+    // density, mie_height that of rayleigh_scattering's; fog_color and mie_color are the two phases' prefixes.
+    {
+        float values[24];
+        const bool shell = game_is_ui_shell();
+        if (!shell)
+            c_atmosphere_fog_interface::populate_atmosphere_parameters(starting_cluster, &atmosphere);
+        values[0] = atmosphere.sun_color.red;
+        values[1] = atmosphere.sun_color.green;
+        values[2] = atmosphere.sun_color.blue;
+        values[3] = atmosphere.sun_direction.i;
+        values[4] = atmosphere.sun_direction.j;
+        values[5] = atmosphere.sun_direction.k;
+        values[6] = atmosphere.sun_intensity;
+        values[7] = atmosphere.distance_bias;
+        values[8] = atmosphere.rayleigh_scattering.red;
+        values[9] = atmosphere.rayleigh_scattering.green;
+        values[10] = atmosphere.rayleigh_scattering.blue;
+        values[11] = atmosphere.mie_scattering.red;
+        values[12] = atmosphere.mie_scattering.green;
+        values[13] = atmosphere.mie_scattering.blue;
+        values[14] = atmosphere.fog_color.red;
+        values[15] = atmosphere.fog_color.green;
+        values[16] = atmosphere.fog_color.blue;
+        values[17] = atmosphere.mie_color.red;
+        values[18] = atmosphere.mie_color.green;
+        values[19] = atmosphere.mie_color.blue;
+        values[20] = atmosphere.mie_anisotropy;
+        values[21] = atmosphere.rayleigh_height;
+        values[22] = atmosphere.fog_intensity;
+        values[23] = atmosphere.mie_height;
+        const float eye[3] = { camera->position.x, camera->position.y, camera->position.z };
+        const float forward[3] = { rasterizer_camera.forward.i, rasterizer_camera.forward.j, rasterizer_camera.forward.k };
+        const float up[3] = { rasterizer_camera.up.i, rasterizer_camera.up.j, rasterizer_camera.up.k };
+        const rectangle2d *bounds = &rasterizer_camera.window_pixel_bounds;
+        const float aspect = bounds->y1 > bounds->y0 ? (float)(bounds->x1 - bounds->x0) / (float)(bounds->y1 - bounds->y0)
+            : 4.0f / 3.0f;
+        xr_game_atmosphere(values, atmosphere.valid && !shell, eye, forward, port_xbox_view_exposure());
+        xr_game_sky_camera(forward, up, rasterizer_camera.vertical_field_of_view, aspect);
+    }
 #endif
     rasterizer_set_default_render_targets();
     c_rasterizer::begin_tiling();

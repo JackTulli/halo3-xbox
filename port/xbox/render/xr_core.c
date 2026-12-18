@@ -208,6 +208,12 @@ static struct
 	/* (mpvis: h3_tintgain.py) the terrain colour map's gain asked for, and the output shift the combiners now have */
 	int terrain_gain;
 	unsigned long combine_shift;
+	/* (build 84) the fog's mode (xr_state_fog) and the constant fog it last sent; the final combiner's second word the
+	combiners' set-up asks for, and the two words the GPU has (final_sent0 UNKNOWN: not known) */
+	int fog_mode;
+	unsigned long fog_constant;
+	int fog_constant_known;
+	unsigned long final1, final_sent0, final_sent1;
 } state;
 
 /* (mpvis: h3_tintgain.py) The terrain's first product, 4 * T0 * T2 (XR_COMBINE_TERRAIN's first stage, the layers'
@@ -231,6 +237,56 @@ static void forget_state(void)
 	memset(state.stage, 0xfe, sizeof(state.stage));
 	memset(state.array_format, 0xfe, sizeof(state.array_format));
 	memset(state.array_offset, 0xfe, sizeof(state.array_offset));
+	state.fog_mode = XR_FOG_NONE;
+	state.final1 = 0x00001C80UL;
+	state.final_sent0 = state.final_sent1 = UNKNOWN;
+}
+
+/* ---------- (build 84) the fog in the final combiner
+
+The final combiner's first word for each fog mode (xr_internal.h, enum xr_fog): A * B + (1 - A) * C + D, A the fog's
+alpha (the fog register's, 0x13: the program's o[FOGC] through the fog unit; or the final combiner's first constant's,
+0x11), B R0 (0x0C), C what the fog fades toward: the fog's colour (the specular colour, 0x05, the program's o[COL1]; or
+the first constant, 0x01), zero, one (zero inverted, 0x20), grey (the fog register's colour, 0x03; or the second
+constant, 0x02: both grey, xr_core.c's baseline). Without fog, D alone: R0 (0x0C), as the Halo CE device had it. The
+second word (each set-up's) takes the alpha (R0's, mostly) and sets the specular clamp. */
+static const unsigned long fog_final0[XR_FOG_COUNT] =
+{
+	0x0000000CUL,
+	0x130C0500UL, 0x130C0000UL, 0x130C2000UL, 0x130C0300UL,
+	0x110C0100UL, 0x110C0000UL, 0x110C2000UL, 0x110C0200UL,
+};
+
+/* the final combiner as a set-up of the stages asks for it (its second word), with the fog's mode: two words */
+static unsigned long *push_final(unsigned long *p, unsigned long final1)
+{
+	const unsigned long final0 = fog_final0[state.fog_mode];
+
+	state.final1 = final1;
+	state.final_sent0 = final0;
+	state.final_sent1 = final1;
+	return xr_push2(p, NV097_SET_COMBINER_SPECULAR_FOG_CW0, final0, final1);
+}
+
+void xr_state_fog(int mode, unsigned long constant)
+{
+	unsigned long *p;
+
+	if (mode < 0 || mode >= XR_FOG_COUNT)
+		mode = XR_FOG_NONE;
+	if (mode >= XR_FOG_CONSTANT && (!state.fog_constant_known || state.fog_constant != constant))
+	{
+		p = xr_push_begin(2);
+		xr_push_end(xr_push1(p, NV097_SET_SPECULAR_FOG_FACTOR, constant));
+		state.fog_constant = constant;
+		state.fog_constant_known = 1;
+	}
+	state.fog_mode = mode;
+	if (state.final_sent0 != fog_final0[mode] || state.final_sent1 != state.final1)
+	{
+		p = xr_push_begin(3);
+		xr_push_end(push_final(p, state.final1));
+	}
 }
 
 /* ---------- the vertex programs */
@@ -250,15 +306,7 @@ static const unsigned long program_mesh_skinned[] =
 #include "programs/xr_mesh_skinned.inl"
 };
 
-static const unsigned long program_mesh_lit[] =
-{
-#include "programs/xr_mesh_lit.inl"
-};
-
-static const unsigned long program_mesh_color[] =
-{
-#include "programs/xr_mesh_color.inl"
-};
+/* (build 84: xr_mesh_lit.vp and xr_mesh_color.vp are xr_mesh.vp's now, with the fog: see that program) */
 
 /* (h3_terrain.py) */
 static const unsigned long program_mesh_terrain[] =
@@ -276,8 +324,6 @@ static struct
 	{ program_2d, sizeof(program_2d) / sizeof(program_2d[0]), 0 },
 	{ program_mesh, sizeof(program_mesh) / sizeof(program_mesh[0]), 0 },
 	{ program_mesh_skinned, sizeof(program_mesh_skinned) / sizeof(program_mesh_skinned[0]), 0 },
-	{ program_mesh_lit, sizeof(program_mesh_lit) / sizeof(program_mesh_lit[0]), 0 },
-	{ program_mesh_color, sizeof(program_mesh_color) / sizeof(program_mesh_color[0]), 0 },
 	{ program_mesh_terrain, sizeof(program_mesh_terrain) / sizeof(program_mesh_terrain[0]), 0 },
 };
 
@@ -660,7 +706,7 @@ void xr_state_combine(int combine, int textured)
 			p = xr_push1(p, NV097_SET_COMBINER_COLOR_OCW + 4 * stage, stages[stage][2]);
 			p = xr_push1(p, NV097_SET_COMBINER_ALPHA_OCW + 4 * stage, stages[stage][3]);
 		}
-		p = xr_push2(p, NV097_SET_COMBINER_SPECULAR_FOG_CW0, 0x0000000CUL, 0x00001C80UL);
+		p = push_final(p, 0x00001C80UL);
 		xr_push_end(p);
 		return;
 	}
@@ -682,7 +728,7 @@ void xr_state_combine(int combine, int textured)
 		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_OCW + 4, 0x000000C0UL);
 		/* the first stage's constant (1, 0, 0): as the change colours' first stage has it */
 		p = xr_push1(p, NV097_SET_COMBINER_FACTOR0, 0xFFFF0000UL);
-		p = xr_push2(p, NV097_SET_COMBINER_SPECULAR_FOG_CW0, 0x0000000CUL, 0x00001C80UL);
+		p = push_final(p, 0x00001C80UL);
 		xr_push_end(p);
 		if (state.factors_known && state.factors[0][0] != 0xFFFF0000UL)
 			state.factors_known = 0;
@@ -706,7 +752,7 @@ void xr_state_combine(int combine, int textured)
 		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_ICW + 4, 0x1C140000UL);
 		p = xr_push1(p, NV097_SET_COMBINER_COLOR_OCW + 4, 0x000000C0UL);
 		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_OCW + 4, 0x000000C0UL);
-		p = xr_push2(p, NV097_SET_COMBINER_SPECULAR_FOG_CW0, 0x0000000CUL, 0x00001C80UL);
+		p = push_final(p, 0x00001C80UL);
 		xr_push_end(p);
 		return;
 	}
@@ -742,7 +788,7 @@ void xr_state_combine(int combine, int textured)
 	/* the final combiner, as the Halo CE device set it without fog: the
 	colour is R0 (D, the low byte: 0xC), the alpha R0's (G: 0x1C), the
 	specular clamp on (0x80) */
-	p = xr_push2(p, NV097_SET_COMBINER_SPECULAR_FOG_CW0, 0x0000000CUL, 0x00001C80UL);
+	p = push_final(p, 0x00001C80UL);
 	xr_push_end(p);
 }
 
@@ -755,10 +801,10 @@ Pass 1, textures: the weights (T0), three layers' maps (T1 to T3). R0 = T0 . (1,
 first two layers' shares; R0.a = T0's blue (the third's); T0 = T0 . (1, 1, 1) (stage 1's C0: the three together) and
 R1 *= T2; R0 *= T1 and R1.a = (1 - T0's blue) * 0.5 (half of what the three leave; zero mapped "half bias negate" is
 0.5); R0 = 4 * (R0 * C0 + R1 * C1) with stage 3's constants 0.125 / those maps' mean colours; T3 = 4 * T3 * C0 (stage
-4's, the third's) and T3.a = 0.5; R0 += T3 * R0.a; the final combiner adds R1.a. That is half of (1 - the shares +
-each share * its map / its mean), which XR_BLEND_DOUBLE_MULTIPLY doubles into the frame; the alpha is 0.5, which
-leaves the frame's as it was. (The weights' alpha is the first pass's: it may count a layer whose map this pass draws
-too.) */
+4's, the third's) and T3.a = 0.5; R0 += T3 * R0.a; R0 += R1.a (build 84: a stage of its own, so that the final
+combiner can fade R0 to grey in the fog; it added R1.a before). That is half of (1 - the shares + each share * its
+map / its mean), which XR_BLEND_DOUBLE_MULTIPLY doubles into the frame; the alpha is 0.5, which leaves the frame's as
+it was. (The weights' alpha is the first pass's: it may count a layer whose map this pass draws too.) */
 static const unsigned long terrain_layers_stages[4][4] =
 {
 	{ 0x1B083B01UL, 0x18140000UL, 0x00000C00UL, 0x000000C0UL },
@@ -766,7 +812,7 @@ static const unsigned long terrain_layers_stages[4][4] =
 	{ 0x0C090000UL, 0x1C300000UL, 0x000000C0UL, 0x000000C0UL },
 	{ 0x0C040000UL, 0x1C300000UL, 0x000100C0UL, 0x000000C0UL },
 };
-static const unsigned long terrain_detail_stages[6][4] =
+static const unsigned long terrain_detail_stages[7][4] =
 {
 	{ 0x08010802UL, 0x08300000UL, 0x000030CDUL, 0x000000C0UL },
 	{ 0x08010D0AUL, 0, 0x0000208DUL, 0 },
@@ -774,12 +820,13 @@ static const unsigned long terrain_detail_stages[6][4] =
 	{ 0x0C010D02UL, 0, 0x00020C00UL, 0 },
 	{ 0x0B010000UL, 0xB0300000UL, 0x000200B0UL, 0x000000B0UL },
 	{ 0x0C200B1CUL, 0, 0x00000C00UL, 0 },
+	{ 0x0C201D20UL, 0, 0x00000C00UL, 0 },   /* R0 = R0 * 1 + R1.a * 1 */
 };
 
 void xr_state_combine_terrain(int pass, unsigned long factors[2][8])
 {
 	const unsigned long (*stages)[4] = pass ? terrain_detail_stages : terrain_layers_stages;
-	const unsigned long count = pass ? 6 : 4, id = pass ? XR_COMBINE_TERRAIN_DETAIL : XR_COMBINE_TERRAIN_LAYERS;
+	const unsigned long count = pass ? 7 : 4, id = pass ? XR_COMBINE_TERRAIN_DETAIL : XR_COMBINE_TERRAIN_LAYERS;
 	unsigned long stage, *p;
 	int index;
 
@@ -799,10 +846,9 @@ void xr_state_combine_terrain(int pass, unsigned long factors[2][8])
 				(stages[stage][2] & ~0x38000UL) | state.combine_shift : stages[stage][2]);
 			p = xr_push1(p, NV097_SET_COMBINER_ALPHA_OCW + 4 * stage, stages[stage][3]);
 		}
-		/* the final combiner: pass 0 R0 and R0's alpha (as every other set-up); pass 1 R0 + R1.a (0 * 0 + (1 - 0) * R0
-		+ R1.a) and T3's alpha */
-		p = xr_push2(p, NV097_SET_COMBINER_SPECULAR_FOG_CW0, pass ? 0x00000C1DUL : 0x0000000CUL,
-			pass ? 0x00001B80UL : 0x00001C80UL);
+		/* the final combiner: R0 (faded by the fog's mode), with R0's alpha (pass 0, as every other set-up) or T3's
+		(pass 1) */
+		p = push_final(p, pass ? 0x00001B80UL : 0x00001C80UL);
 		xr_push_end(p);
 	}
 	if (state.factors_known && !memcmp(factors, state.factors, sizeof(state.factors)))
@@ -1100,7 +1146,20 @@ static const unsigned long baseline[][2] =
 	{ NV097_SET_COLOR_MASK, 0x01010101 },
 	{ NV097_SET_DITHER_ENABLE, 0 },
 	{ NV097_SET_LOGIC_OP_ENABLE, 0 },
-	{ NV097_SET_FOG_ENABLE, 0 },
+	/* (build 84) the fog, on for every draw: the final combiner decides whether a draw takes it (xr_state_fog). As the
+	Halo CE device set it for a vertex program's own fog (d3d8_nv2a.c, apply_fog, D3DFOG_NONE): linear, 1 + 1 * fog
+	- 1, so the factor is the program's o[FOGC].x (the transmittance) */
+	{ NV097_SET_FOG_GEN_MODE, 0 },
+	{ NV097_SET_FOG_MODE, 0x2601 },
+	{ NV097_SET_FOG_PARAMS + 0, 0x3F800000 },
+	{ NV097_SET_FOG_PARAMS + 4, 0x3F800000 },
+	{ NV097_SET_FOG_PARAMS + 8, 0 },
+	{ NV097_SET_FOG_ENABLE, 1 },
+	/* the fog register's colour: grey, a terrain's second pass's "nothing" (it multiplies the frame twice) */
+	{ NV097_SET_FOG_COLOR, 0xFF808080 },
+	/* the final combiner's second constant: the same grey, for the CONSTANT_GREY mode */
+	{ NV097_SET_SPECULAR_FOG_FACTOR + 4, 0xFF808080 },
+	{ NV097_SET_TWO_SIDE_LIGHT_EN, 0 },               /* (the back faces' colours are the front ones') */
 	{ NV097_SET_ALPHA_TEST_ENABLE, 0 },
 	{ NV097_SET_ALPHA_FUNC, 0x0207 },                 /* always */
 	{ NV097_SET_ALPHA_REF, 0 },
@@ -1723,7 +1782,16 @@ void xr_state_combiners(unsigned long id, unsigned long count, const unsigned lo
 		p = xr_push1(p, NV097_SET_COMBINER_COLOR_OCW + 4 * stage, stages[stage][2]);
 		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_OCW + 4 * stage, stages[stage][3]);
 	}
-	p = xr_push2(p, NV097_SET_COMBINER_SPECULAR_FOG_CW0, final0, final1);
+	/* (build 84) R0 as it is: the fog's mode fades it (the set-ups that end otherwise take none) */
+	if (final0 == 0x0000000CUL)
+		p = push_final(p, final1);
+	else
+	{
+		state.final1 = final1;
+		state.final_sent0 = final0;
+		state.final_sent1 = final1;
+		p = xr_push2(p, NV097_SET_COMBINER_SPECULAR_FOG_CW0, final0, final1);
+	}
 	xr_push_end(p);
 }
 

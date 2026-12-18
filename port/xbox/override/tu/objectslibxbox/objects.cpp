@@ -45,6 +45,8 @@
 #include "math/real_math_types.h"
 #include "math/matrix_math_types.h"
 #include "game/game_time_types.h"
+#include "game/game_globals_inline.h"
+#include "cutscene/cinematics.h"
 #include "objects/object_types.h"
 #include "objects/damage_reporting_types.h"
 #include "objects/object_datum.h"
@@ -5975,6 +5977,217 @@ static __forceinline void objects_postprocess_biped_node_matrices(long object_in
     }
 }
 // @address 0x31d8d0 ?object_compute_node_matrices_non_recursive@@YAXJ@Z
+// Build 82: two more levels of detail for the campaign, each a setting of halo3-xbox.txt (port/xbox/src/xbox_runtime.c
+// lists them with their defaults). The user, after the AI's level of detail: "what if we only do physics every other
+// frame in campaign?" In The Covenant's play (build 81's profile) Havok's step took 10% of the main thread and
+// working out the bipeds' animated poses (decoding and blending their animations) 15%.
+//   HALO3_XBOX_PHYSICS_EVERY=2: Havok steps every second tick, over both ticks' time (havok.cpp's havok_update asks
+//     port_xbox_physics_step_length). Every tick while a player sits in a vehicle (the one driven or ridden, and its
+//     camera, move at 30 Hz), while a cinematic plays, and outside the campaign. The game's own per-tick pushes
+//     (gravity, which the game adds itself: the Havok world's is zero; lifts; the players' proxies) still go into the
+//     bodies' velocities every tick, in object_update, so nothing falls slower. Measured on The Covenant (rig, 270 s,
+//     against build 81, scaled by the rest of the game's work) it cost MORE: the world is continuous, and a step twice
+//     as long meets more impacts in it, splits there and solves again (phys_solver::step_jacobian +63%, the simplex and
+//     impulse export 2-4 times). So the default is 1, every tick as the game has it; 2 stays for comparing.
+//   HALO3_XBOX_ANIMATION_LOD=1 (default): a biped farther than HALO3_XBOX_ANIMATION_NEAR world units (default 5, about
+//     15 m) from every player keeps the pose it has (its node orientations, kept in the object) for a tick instead of
+//     working it out again: every second tick from there, one tick less often each HALO3_XBOX_ANIMATION_STEP units
+//     farther (default 8), at least every HALO3_XBOX_ANIMATION_MOST ticks (default 4). Its node matrices are still
+//     built from that pose every tick, so where it stands, which way it faces, its hit boxes and what it carries move
+//     every tick; only its limbs wait. Never a player's own body, an animation that moves the body in the world
+//     (world relative), anything while a cinematic plays, or outside the campaign. 0 turns it off.
+// Every 300 ticks the log counts the steps and the poses worked out and kept.
+extern "C" char *port_xbox_getenv(const char *name);
+extern "C" void nx_print(const char *text);
+extern "C" int snprintf(char *buffer, size_t count, const char *format, ...);
+
+#define PORT_XBOX_POSE_SLOTS 2048
+
+static struct
+{
+    bool read;
+    long physics_every;
+    bool animation_lod;
+    float animation_near, animation_step;
+    long animation_most;
+    long tick;                      // the tick the snapshot below is of
+    bool campaign, cinematic, player_in_vehicle;
+    short player_count;
+    long player_units[4];
+    real_point3d players[4];
+    long physics_pending;           // ticks not stepped yet
+    long physics_last_tick;
+    long pose_object[PORT_XBOX_POSE_SLOTS];  // by object slot: the object whose pose was worked out ...
+    long pose_tick[PORT_XBOX_POSE_SLOTS];    // ... and on which tick
+    long report_tick;
+    unsigned long steps, skipped, vehicle_steps, poses_built, poses_kept;
+} s_port_xbox_lod;
+
+static long port_xbox_lod_setting(const char *name, long fallback)
+{
+    const char *text = port_xbox_getenv(name);
+    long value = 0;
+    if (!text || *text < '0' || *text > '9')
+        return fallback;
+    for (; *text >= '0' && *text <= '9' && value < 100000; text++)
+        value = value * 10 + (*text - '0');
+    return value;
+}
+
+// the tick's players (where their bodies are, whether one sits in a vehicle), once a tick
+static void port_xbox_lod_snapshot()
+{
+    long tick = game_time_get();
+    if (s_port_xbox_lod.read && s_port_xbox_lod.tick == tick)
+        return;
+    if (!s_port_xbox_lod.read)
+    {
+        s_port_xbox_lod.physics_every = port_xbox_lod_setting("HALO3_XBOX_PHYSICS_EVERY", 1);
+        if (s_port_xbox_lod.physics_every < 1)
+            s_port_xbox_lod.physics_every = 1;
+        if (s_port_xbox_lod.physics_every > 4)
+            s_port_xbox_lod.physics_every = 4;
+        s_port_xbox_lod.animation_lod = port_xbox_lod_setting("HALO3_XBOX_ANIMATION_LOD", 1) != 0;
+        s_port_xbox_lod.animation_near = (float)port_xbox_lod_setting("HALO3_XBOX_ANIMATION_NEAR", 5);
+        s_port_xbox_lod.animation_step = (float)port_xbox_lod_setting("HALO3_XBOX_ANIMATION_STEP", 8);
+        if (s_port_xbox_lod.animation_step < 1.0f)
+            s_port_xbox_lod.animation_step = 1.0f;
+        s_port_xbox_lod.animation_most = port_xbox_lod_setting("HALO3_XBOX_ANIMATION_MOST", 4);
+        if (s_port_xbox_lod.animation_most < 2)
+            s_port_xbox_lod.animation_most = 2;
+        if (s_port_xbox_lod.animation_most > 15)
+            s_port_xbox_lod.animation_most = 15;
+        s_port_xbox_lod.report_tick = tick;
+        s_port_xbox_lod.read = true;
+        char line[300];
+        snprintf(line, sizeof(line), "halo3-xbox: campaign level of detail: physics every %ld ticks (every tick in a "
+            "vehicle or a cinematic); animation %s (every tick within %ld units of a player, then every second, one tick "
+            "less often each %ld units farther, at least every %ld ticks)\n", s_port_xbox_lod.physics_every,
+            s_port_xbox_lod.animation_lod ? "on" : "off", (long)s_port_xbox_lod.animation_near,
+            (long)s_port_xbox_lod.animation_step, s_port_xbox_lod.animation_most);
+        nx_print(line);
+    }
+    s_port_xbox_lod.tick = tick;
+    s_port_xbox_lod.campaign = game_is_campaign();
+    s_port_xbox_lod.cinematic = cinematic_in_progress();
+    s_port_xbox_lod.player_in_vehicle = false;
+    s_port_xbox_lod.player_count = 0;
+    for (long player_index = ::data_next_index(player_data, -1); player_index != -1;
+        player_index = inl_data_next_index(player_data, player_index))
+    {
+        player_datum *player = datum_get<player_datum>(player_data, player_index);
+        if (player->unit_index == -1 || s_port_xbox_lod.player_count >= 4)
+            continue;
+        object_datum *unit = (object_datum *)object_get_and_verify_type(player->unit_index, -1);
+        if (unit->parent_object_index != -1)
+            s_port_xbox_lod.player_in_vehicle = true;
+        s_port_xbox_lod.player_units[s_port_xbox_lod.player_count] = player->unit_index;
+        object_get_origin(player->unit_index, &s_port_xbox_lod.players[s_port_xbox_lod.player_count]);
+        s_port_xbox_lod.player_count++;
+    }
+    if (tick - s_port_xbox_lod.report_tick >= 300 || tick < s_port_xbox_lod.report_tick)
+    {
+        if (s_port_xbox_lod.steps + s_port_xbox_lod.skipped + s_port_xbox_lod.poses_built + s_port_xbox_lod.poses_kept)
+        {
+            char line[300];
+            snprintf(line, sizeof(line), "halo3-xbox: campaign level of detail: physics stepped on %lu ticks, put off on "
+                "%lu (%lu steps at full rate with a player in a vehicle); biped poses worked out %lu times, kept %lu\n",
+                s_port_xbox_lod.steps, s_port_xbox_lod.skipped, s_port_xbox_lod.vehicle_steps,
+                s_port_xbox_lod.poses_built, s_port_xbox_lod.poses_kept);
+            nx_print(line);
+        }
+        s_port_xbox_lod.steps = s_port_xbox_lod.skipped = s_port_xbox_lod.vehicle_steps = 0;
+        s_port_xbox_lod.poses_built = s_port_xbox_lod.poses_kept = 0;
+        s_port_xbox_lod.report_tick = tick;
+    }
+}
+
+// how long Havok steps this tick (havok.cpp's havok_update): the tick's length, the ticks put off with it, or 0 (no
+// step this tick)
+extern "C" float port_xbox_physics_step_length(float tick_length)
+{
+    port_xbox_lod_snapshot();
+    long tick = s_port_xbox_lod.tick;
+    // (a new game, a revert or a gap: nothing put off carries over)
+    if (tick != s_port_xbox_lod.physics_last_tick + 1)
+        s_port_xbox_lod.physics_pending = 0;
+    s_port_xbox_lod.physics_last_tick = tick;
+    s_port_xbox_lod.physics_pending++;
+    bool full_rate = s_port_xbox_lod.physics_every <= 1 || !s_port_xbox_lod.campaign || s_port_xbox_lod.cinematic ||
+        s_port_xbox_lod.player_in_vehicle;
+    if (!full_rate && s_port_xbox_lod.physics_pending < s_port_xbox_lod.physics_every)
+    {
+        s_port_xbox_lod.skipped++;
+        return 0.0f;
+    }
+    float length = tick_length * (float)s_port_xbox_lod.physics_pending;
+    s_port_xbox_lod.physics_pending = 0;
+    s_port_xbox_lod.steps++;
+    if (s_port_xbox_lod.player_in_vehicle && s_port_xbox_lod.physics_every > 1 && s_port_xbox_lod.campaign)
+        s_port_xbox_lod.vehicle_steps++;
+    return length;
+}
+
+// whether a biped keeps the pose it has this tick (object_compute_node_matrices_non_recursive); keeping it, its
+// render-only-nodes flag goes back to what the last pose left
+static bool port_xbox_object_keeps_pose(long object_index, long object_type, bool scratch_orientations, bool render_only_before)
+{
+    // (only a biped, and only one whose pose is kept in the object: without stored orientations there is nothing to keep)
+    if (scratch_orientations || object_type != 0)
+        return false;
+    port_xbox_lod_snapshot();
+    if (!s_port_xbox_lod.animation_lod || !s_port_xbox_lod.campaign || s_port_xbox_lod.cinematic ||
+        s_port_xbox_lod.player_count == 0)
+        return false;
+    object_datum *object = (object_datum *)object_get_and_verify_type(object_index, -1);
+    if (!objects_has_animation_manager(object_index))
+        return false;
+    const c_animation_manager *manager = (const c_animation_manager *)((const char *)object + object->animation.offset);
+    if (manager->m_graph_tag_index == -1 || !manager->valid())
+        return false;
+    const c_model_animation *animation = objects_animation_manager_get_state_animation(manager);
+    if (!animation || animation->animation_is_world_relative())
+        return false;
+    float nearest = 1.0e30f;
+    for (short index = 0; index < s_port_xbox_lod.player_count; index++)
+    {
+        if (s_port_xbox_lod.player_units[index] == object_index)
+            return false;
+        float dx = object->position.x - s_port_xbox_lod.players[index].x;
+        float dy = object->position.y - s_port_xbox_lod.players[index].y;
+        float dz = object->position.z - s_port_xbox_lod.players[index].z;
+        float distance = dx * dx + dy * dy + dz * dz;
+        if (distance < nearest)
+            nearest = distance;
+    }
+    long slot = (object_index & 0xFFFF) & (PORT_XBOX_POSE_SLOTS - 1);
+    long tick = s_port_xbox_lod.tick;
+    bool known = s_port_xbox_lod.pose_object[slot] == object_index;
+    float reach = s_port_xbox_lod.animation_near;
+    if (known && nearest > reach * reach)
+    {
+        // every second tick past NEAR, one tick less often each STEP farther (squared distances: no square root)
+        long every = 2;
+        reach += s_port_xbox_lod.animation_step;
+        while (every < s_port_xbox_lod.animation_most && nearest > reach * reach)
+        {
+            every++;
+            reach += s_port_xbox_lod.animation_step;
+        }
+        long since = tick - s_port_xbox_lod.pose_tick[slot];
+        if (since >= 0 && since < every)
+        {
+            objects_flags_set(&object->flags, 30, render_only_before);
+            s_port_xbox_lod.poses_kept++;
+            return true;
+        }
+    }
+    s_port_xbox_lod.pose_object[slot] = object_index;
+    s_port_xbox_lod.pose_tick[slot] = tick;
+    s_port_xbox_lod.poses_built++;
+    return false;
+}
+
 void object_compute_node_matrices_non_recursive(long object_index)
 {
     object_datum *object = ((object_datum *)object_get_and_verify_type(object_index, -1));
@@ -5983,6 +6196,7 @@ void object_compute_node_matrices_non_recursive(long object_index)
     real_matrix4x3 *node_matrices = (real_matrix4x3 *)((char *)object + object->node_matrices.offset);
     c_static_flags<255> simulation_controlled_nodes;
     bool success = false;
+    const bool render_only_before = ((object->flags >> 30) & 1) != 0; // (build 82: a kept pose keeps it)
     objects_flags_set(&object->flags, 30, false);
     objects_flags_set(&object->flags, 14, false);
     simulation_controlled_nodes.clear();
@@ -6019,7 +6233,8 @@ void object_compute_node_matrices_non_recursive(long object_index)
                 parent_mirrored = (bool)((((object_datum *)object_get_and_verify_type(object->parent_object_index, -1))->flags >> 10) & 1);
             }
             if (!objects_node_orientations_frozen(object_index)
-                && !((1 << definition->object_type) & 1 && motor_system_is_relaxed(object_index) != 0 && !objects_biped_flags_test(object_index, 9))) {
+                && !((1 << definition->object_type) & 1 && motor_system_is_relaxed(object_index) != 0 && !objects_biped_flags_test(object_index, 9))
+                && !port_xbox_object_keeps_pose(object_index, definition->object_type, node_orientations_initialized, render_only_before)) {
                 if (!node_orientations_initialized)
                     object_initialize_node_orientations((s_objects_element_array *)render_model, node_matrices_count, (char (*)[32])node_orientations);
                 if (objects_has_animation_manager(object_index)) {
