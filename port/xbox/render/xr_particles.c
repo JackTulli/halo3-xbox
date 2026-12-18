@@ -806,6 +806,8 @@ static void draw_look(int look_index, int first, const short *next, const float 
 	mesh.alpha_test = -1;
 	mesh.depth = XR_DEPTH_READ;
 	mesh.cull = XR_CULL_NONE;
+	/* (build 84) in the air, as the rest of the world */
+	mesh.fog = 1;
 	/* (the GPU keeps vertices it fetched by their index: these are new ones at old addresses) */
 	xr_state_forget_fetched_vertices();
 	if (xr_mesh_draw(&mesh))

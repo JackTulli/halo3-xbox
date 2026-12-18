@@ -1,7 +1,11 @@
 !!VP1.1
 # XR_MESH.VP
 #
-# The game's world and rigid meshes (xr_mesh.c).
+# The game's world and rigid meshes (xr_mesh.c): one program for all of them,
+# with or without a lightmap, with or without a colour a vertex, and with the
+# level's atmosphere (fog) for each vertex. (Build 84: xr_mesh_lit.vp and
+# xr_mesh_color.vp were folded in here, so that the fog fits the NV2A's 136
+# instructions of program memory.)
 #
 # The vertex as the game's buffers hold it: a position of three floats (world
 # vertices) or of four unsigned 16-bit numbers (rigid ones, packed into the
@@ -11,6 +15,23 @@
 # c[85]; zero for floats), and the scale and offset constants then unpack the
 # number (one, and nothing, for floats).
 #
+# c[65], c[66]    (build 85) the third texture's coordinate: the vertex's own
+#                 times c[65] plus c[66] (a material's detail map; ones and
+#                 zeros for the coordinate as it is: a terrain's colour map;
+#                 w stays one, which the texture unit divides by). Two
+#                 instructions: an instruction reads one constant.
+# c[67], c[68]    (build 87) the fourth texture's coordinate, likewise (a
+#                 second detail map: two_detail; ones and zeros for the
+#                 coordinate as it is: a terrain's layer weights).
+# c[59] to c[64]  the fog (xr_game.c, "the atmosphere"; zeros give none):
+#                 c[59] minus the eye (x, y, z), the distance's bias (w)
+#                 c[60] minus the sun's direction (x, y, z), one (w)
+#                 c[61] 0.5, half the eye's height less the sea's, then minus
+#                       log2(e) over each height scale (Mie's, Rayleigh's)
+#                 c[62] minus each extinction times log2(e) (Mie's, Rayleigh's),
+#                       minus twice the phase's g, one plus g
+#                 c[63] the Rayleigh light's colour for the display (xyz) and
+#                       its weight (w); c[64] the Mie light's, likewise
 # c[76] to c[79]  world to clip space, a row each (the game's view and projection)
 # c[80]           clip space to the frame buffer: the x, y and depth scales; its
 #                 w is 0, the program's zero
@@ -19,11 +40,18 @@
 # c[85] to c[87]  the texture coordinates' sign repair, scale and offset
 # c[88]           the vertex colour: the material's
 # c[89] to c[91]  the mesh's node: model to world space, a row each
+# c[92]           x: 1 with a colour a vertex (v[COL0]), 0 without; y: one less x
+# c[93]           a lightmap's coordinates (v[TEX1]): x 65536, y 1 / 65535,
+#                 z 0, w 1; zeros without one
+# c[94], c[95]    the second texture's scale and offset at the first's
+#                 coordinates (change colours, alpha maps); zeros with a lightmap
 #
 # The position leaves as Direct3D's programs left it on this GPU: scaled to the
 # frame buffer, divided by w (RCC: clamped, so a vertex on the eye's plane
 # divides by a small number, not by zero), offset, with w itself passed on for
-# the clipping and the textures' perspective.
+# the clipping and the textures' perspective. (Its instructions are the same as
+# before, in the same order: a terrain's second pass, xr_mesh_terrain.vp, must
+# land on the same depths.)
 SLT R1, v[OPOS], c[80].w;
 MAD R0, R1, c[82], v[OPOS];
 MUL R0, R0, c[83];
@@ -40,11 +68,72 @@ MUL R3.xyz, R3, c[80];
 RCC R1.x, R3.w;
 MAD o[HPOS].xyz, R3, R1.x, c[81];
 MOV o[HPOS].w, R3.w;
+#
+# The texture coordinates: the first texture's through the material's
+# transform; the second's from a lightmap's own coordinates (v[TEX1]) or from
+# the first's through c[94] and c[95]; the vertex's own coordinate through
+# c[65]/c[66] and c[67]/c[68] in the third and fourth (ones and zeros: a
+# terrain's colour map and layer weights lie once over the mesh while its
+# detail map repeats; a material's detail maps: their transforms). Without a lightmap c[93] is zero, and
+# v[TEX1] (no buffer: the GPU's last value for it) is multiplied away.
 SLT R1, v[TEX0], c[80].w;
 MAD R0, R1, c[85], v[TEX0];
-MUL R2, R0, c[94];
-ADD o[TEX1], R2, c[95];
+MUL R5, R0, c[65];
+ADD o[TEX2], R5, c[66];
+MUL R6, R0, c[67];
+ADD o[TEX3], R6, c[68];
+SLT R1, v[TEX1], c[80].w;
+MAD R1, R1, c[93].x, v[TEX1];
+MUL R1, R1, c[93].yyzw;
+MAD R1, R0, c[94], R1;
+ADD o[TEX1], R1, c[95];
 MUL R0, R0, c[86];
 ADD o[TEX0], R0, c[87];
-MOV o[COL0], c[88];
+#
+# The colour: the vertex's (times c[92].x) or one (c[92].y), times the material's.
+MAD R1, v[COL0], c[92].x, c[92].y;
+MUL o[COL0], R1, c[88];
+#
+# The fog, as the Xbox 360's atmosphere (render_lightmap_shadows_compute_scattering
+# works it out the same way on the processor): the light that reaches the eye
+# through the air is the surface's times the transmittance (o[FOGC].x, which the
+# final combiner takes as the fog's alpha), plus the light the air scatters
+# toward the eye (o[COL1], the fog's colour).
+#
+# The distance through the air: the eye's distance, less the bias, not below 0.
+ADD R4.xyz, R2, c[59];
+DP3 R4.w, R4, R4;
+RSQ R5.x, R4.w;
+MAD R5.y, R4.w, R5.x, c[59].w;
+MAX R5.y, R5.y, c[80].w;
+# The air's density at the middle of the way, above the sea level (each height
+# scale's exponential), times each extinction, times the distance: the optical
+# depth (in powers of two, negated), and the transmittance.
+MAD R5.z, R2.z, c[61].x, c[61].y;
+MAX R5.z, R5.z, c[80].w;
+MUL R6.xy, R5.z, c[61].zwzw;
+EXP R7.z, R6.x;
+EXP R8.z, R6.y;
+MUL R7.z, R7.z, c[62].x;
+MAD R7.z, R8.z, c[62].y, R7.z;
+MUL R7.z, R7.z, R5.y;
+EXP R7.z, R7.z;
+MOV o[FOGC].x, R7.z;
+# The scattered light by the angle between the sun's light and the view: the
+# Rayleigh phase (1 + cos^2) and the Mie phase (1 + g - 2 g cos)^-1.5, each
+# with its colour; the display's gamma is a square root over their weighted
+# sum (xr_game.c scales the colours so that it is exact at the view's middle).
+DP3 R9.x, R4, c[60];
+MUL R9.x, R9.x, R5.x;
+MAD R9.y, R9.x, R9.x, c[60].w;
+MAD R9.z, R9.x, c[62].z, c[62].w;
+RSQ R9.w, R9.z;
+MUL R10.x, R9.w, R9.w;
+MUL R9.z, R10.x, R9.w;
+MUL R10.x, R9.y, c[63].w;
+MAD R10.x, R9.z, c[64].w, R10.x;
+RSQ R10.y, R10.x;
+MUL R11.xyz, R9.y, c[63];
+MAD R11.xyz, R9.z, c[64], R11;
+MUL o[COL1].xyz, R11, R10.y;
 END

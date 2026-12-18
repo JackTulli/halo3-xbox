@@ -24,6 +24,7 @@
 // @address 0x16fd28 rasterizer_set_alpha_test_enabled
 // @address 0x16f0a8 rasterizer_set_packed_blend_state
 #include "cache/cache_files.h"
+#include "cache/cache_file_header.h"
 #include "cache/cache_file_tag_resource_runtime_interface.h"
 #include "cache/geometry_storage.h"
 #include "cache/tag_resource_cache_thread_lock.h"
@@ -149,10 +150,21 @@ struct xr_game_mesh
     float object_sh[3][9];
     float object_light_boost;   // what the game's minimum (light_scale) multiplied the light by (1: none)
     long first_person;          // drawn in the first-person pass (c_player_view::render_first_person)
+    // (build 85) the material's detail map and specular (xr_game.h)
+    const void *detail_texture_header;
+    float detail_transform[4];
+    long detail_address_mode;
+    float sheen[3];
+    long sheen_mask;
+    // (build 87) two_detail's second detail map (xr_game.h)
+    const void *detail2_texture_header;
+    float detail2_transform[4];
+    long detail2_address_mode;
 };
 extern "C" unsigned char g_render_first_person_active;   // render_player_view.cpp
 extern "C" void xr_game_set_window(long x0, long y0, long x1, long y1, long screen_width, long screen_height);
 extern "C" void xr_game_draw_mesh(const struct xr_game_mesh *mesh);
+extern "C" void xr_game_set_map(const char *name);
 extern "C" int xr_game_sky_layers(void);
 extern "C" void xr_game_mesh_sky_layer(float opacity);
 // the level's sky model's materials, which render_objects.cpp's hook notes when it submits the sky object
@@ -356,8 +368,12 @@ static const void *port_xbox_material_texture(const s_render_method_postprocess_
 // light switched off. HALO3_XBOX_GLOWS=0: not drawn so; HALO3_XBOX_GLOW_LOG=1: each material's glow logged once.
 extern "C" char *port_xbox_getenv(const char *name);
 extern "C" void xr_log(const char *format, ...);
+// (build 85) halogram_albedo: a halogram's albedo option (-1: a common shader). A halogram whose albedo map is its
+// self-illumination map (Guardian's light beams, guardian_light_volume_a: a soft beam, its albedo colour light blue)
+// takes its albedo colour into the glow as well: the Xbox 360 added the albedo's lit colour to the self-illumination,
+// and the beams' blue was that.
 static void port_xbox_additive_glow(xr_game_mesh *draw, const s_render_method_postprocess_definition *postprocess,
-    long tag_index, int mode, long illumination, long overlay, long edge_fade)
+    long tag_index, int mode, long illumination, long overlay, long edge_fade, long halogram_albedo = -1)
 {
     static int enabled = -1;
     static int logging = 0;
@@ -433,6 +449,27 @@ static void port_xbox_additive_glow(xr_game_mesh *draw, const s_render_method_po
             color[channel] = (constants[next].n[channel] * weights[0] + constants[next + 1].n[channel] * weights[1] +
                 constants[next + 2].n[channel] * weights[2]) * constants[next + 3].i;
     }
+    // (build 85) the albedo colour of a halogram whose albedo map is its self-illumination map (above); its colour
+    // follows the detail map's transform (albedo option 0: the base map, the detail map, then the colour)
+    if (halogram_albedo == 0 && illumination == 1 && first_index >= 2 && textures[1].transform != 255 &&
+        (long)textures[1].transform + 1 < count)
+    {
+        real_vector4d unused;
+        const void *albedo_header = port_xbox_material_texture(postprocess, tag_index, mode, 0, &unused, 0);
+        const void *illum_header = port_xbox_material_texture(postprocess, tag_index, mode, first_index, &unused, 0);
+        if (albedo_header && albedo_header == illum_header)
+            for (long channel = 0; channel < 3; channel++)
+            {
+                const float albedo = constants[textures[1].transform + 1].n[channel];
+                color[channel] += albedo > 0.0f ? albedo : 0.0f;
+            }
+    }
+    // (build 85) the shield's floor below is for a glow whose own colour is nothing (its intensity an object function
+    // at rest); a glow of its own colour (Guardian's light beams) keeps it
+    float own_largest = 0.0f;
+    for (long channel = 0; channel < 3; channel++)
+        if (color[channel] > own_largest)
+            own_largest = color[channel];
     long fade_thousandths = 1000;
     if (edge_fade == 1 && postprocess->real_constants.count() == count && count >= 3)
     {
@@ -461,7 +498,7 @@ static void port_xbox_additive_glow(xr_game_mesh *draw, const s_render_method_po
                     thousandths = thousandths * 10 + (*text - '0');
             floor_fraction = (float)thousandths / 1000.0f;
         }
-        if (illumination == 1 && floor_fraction > 0.0f)
+        if (illumination == 1 && floor_fraction > 0.0f && own_largest <= 0.001f)
             for (long channel = 0; channel < 3; channel++)
             {
                 const float floor = constants[next].n[channel] * floor_fraction;
@@ -876,9 +913,51 @@ static void port_xbox_object_light_direction(long bsp, float scale0, float red[9
     }
 }
 
+// (fast78) powf(value, 1 / 2.2), the converter's light curve, remembered by value: the objects' parts and the level's
+// one-light instances ask it three times a draw with the same few values frame after frame, and each answer is a call
+// into the C library's pow (1.2% of the render thread). The same powf expression gives every answer it has not seen;
+// a value seen before gets the float that call returned for it, bit for bit (pow is a pure function of its value:
+// no state, and no errno for these). Each slot keeps its value's bits with the answer's bits in ONE 64-bit word, read
+// and written whole (an aligned 8-byte atomic: x87 fild/fistp on the Pentium III), so even a second thread could only
+// ever see a whole pair; every slot starts as the answer for +0 (worked out by the same call), published with a
+// release store of the flag, so no bit pattern can find a slot that does not hold its own answer.
+#define PORT_XBOX_GAMMA_SLOTS 256
+static float port_xbox_gamma(float value)
+{
+    static unsigned long long slots[PORT_XBOX_GAMMA_SLOTS]; // answer bits << 32 | value bits
+    static bool filled = false;
+    if (!__atomic_load_n(&filled, __ATOMIC_ACQUIRE))
+    {
+        const float zero = 0.0f;
+        const float answer = powf(zero, 1.0f / 2.2f);
+        unsigned long answer_bits;
+        memcpy(&answer_bits, &answer, sizeof(answer_bits));
+        for (long i = 0; i < PORT_XBOX_GAMMA_SLOTS; i++)
+            __atomic_store_n(&slots[i], (unsigned long long)answer_bits << 32, __ATOMIC_RELAXED);
+        __atomic_store_n(&filled, true, __ATOMIC_RELEASE);
+    }
+    unsigned long key;
+    memcpy(&key, &value, sizeof(key));
+    // (the low mantissa bits vary most between nearby values; the exponent's low bits fold in for 0..1)
+    const unsigned long slot = (key ^ (key >> 7) ^ (key >> 19)) & (PORT_XBOX_GAMMA_SLOTS - 1);
+    unsigned long long entry = __atomic_load_n(&slots[slot], __ATOMIC_RELAXED);
+    if ((unsigned long)entry != key)
+    {
+        const float answer = powf(value, 1.0f / 2.2f);
+        unsigned long answer_bits;
+        memcpy(&answer_bits, &answer, sizeof(answer_bits));
+        entry = (unsigned long long)answer_bits << 32 | key;
+        __atomic_store_n(&slots[slot], entry, __ATOMIC_RELAXED);
+    }
+    const unsigned long answer_bits = (unsigned long)(entry >> 32);
+    float answer;
+    memcpy(&answer, &answer_bits, sizeof(answer));
+    return answer;
+}
+
 // (h3_fpshade) sh: the light's nine spherical harmonic coefficients a colour, for the renderer to shade the object's
 // surfaces by the way they face (xr_game.c, "shading"); boost: the game's minimum's factor
-static bool port_xbox_object_light(float light[3], float sh[3][9], float *boost, bool first_person)
+static bool port_xbox_object_light_compute(float light[3], float sh[3][9], float *boost, bool first_person)
 {
     const render_lighting *lighting = (const render_lighting *)port_xbox_object_lighting;
     if (!lighting || !global_scenario || global_scenario->lightmap.index == NONE)
@@ -939,6 +1018,73 @@ static bool port_xbox_object_light(float light[3], float sh[3][9], float *boost,
         sh[2][i] = blue[i];
     }
     *boost = scale;
+    return true;
+}
+
+// (build 83) The answers for the last few objects' lights, each by its sample's every byte: an object's parts are drawn
+// one after another, and each part asked for the same light again (2.2% of the render thread). The answer depends only
+// on the sample, first person or not, the BSP and its lightmap data, the sky's sun (port_xbox_sky_sun: by scenario and
+// BSP) and settings read once: a part whose key matches gets that call's floats, bit for bit. Not while the light log
+// (a test setting) counts every call.
+#define PORT_XBOX_OBJECT_LIGHT_MEMO 8
+struct s_port_xbox_object_light_memo
+{
+    const void *scenario, *data;
+    long bsp;
+    bool first_person, result;
+    s_geometry_sample sample;
+    float light[3], sh[3][9], boost;
+};
+static s_port_xbox_object_light_memo port_xbox_object_light_memo[PORT_XBOX_OBJECT_LIGHT_MEMO];
+static long port_xbox_object_light_memo_count = 0, port_xbox_object_light_memo_next = 0;
+
+static bool port_xbox_object_light(float light[3], float sh[3][9], float *boost, bool first_person)
+{
+    const render_lighting *lighting = (const render_lighting *)port_xbox_object_lighting;
+    if (!lighting || !global_scenario || global_scenario->lightmap.index == NONE || port_xbox_object_light_logging)
+        return port_xbox_object_light_compute(light, sh, boost, first_person);
+    long bsp = 0;
+    while (bsp < 16 && !(g_active_structure_bsp_mask & (1ul << bsp)))
+        bsp++;
+    if (bsp >= 16)
+        return false;
+    if (port_xbox_drawing_bsp >= 0 && port_xbox_drawing_bsp < 16 && (g_active_structure_bsp_mask & (1ul << port_xbox_drawing_bsp)))
+        bsp = port_xbox_drawing_bsp;
+    const s_scenario_lightmap_bsp_data *data = scenario_lightmap_find_bsp(global_scenario->lightmap.index, bsp);
+    if (!data)
+        return false;
+    for (long m = 0; m < port_xbox_object_light_memo_count; m++)
+    {
+        const s_port_xbox_object_light_memo *entry = &port_xbox_object_light_memo[m];
+        if (entry->data == (const void *)data && entry->scenario == (const void *)global_scenario && entry->bsp == bsp &&
+            entry->first_person == first_person && memcmp(&entry->sample, &lighting->sample, sizeof(entry->sample)) == 0)
+        {
+            if (!entry->result)
+                return false;
+            memcpy(light, entry->light, sizeof(entry->light));
+            memcpy(sh, entry->sh, sizeof(entry->sh));
+            *boost = entry->boost;
+            return true;
+        }
+    }
+    s_port_xbox_object_light_memo *entry = &port_xbox_object_light_memo[port_xbox_object_light_memo_next];
+    port_xbox_object_light_memo_next = (port_xbox_object_light_memo_next + 1) % PORT_XBOX_OBJECT_LIGHT_MEMO;
+    if (port_xbox_object_light_memo_count < PORT_XBOX_OBJECT_LIGHT_MEMO)
+        port_xbox_object_light_memo_count++;
+    entry->scenario = (const void *)global_scenario;
+    entry->data = (const void *)data;
+    entry->bsp = bsp;
+    entry->first_person = first_person;
+    memcpy(&entry->sample, &lighting->sample, sizeof(entry->sample));
+    entry->result = port_xbox_object_light_compute(entry->light, entry->sh, &entry->boost, first_person);
+    // (the compute may have turned the light log on: it reads the settings at its first call)
+    if (port_xbox_object_light_logging)
+        entry->data = 0;
+    if (!entry->result)
+        return false;
+    memcpy(light, entry->light, sizeof(entry->light));
+    memcpy(sh, entry->sh, sizeof(entry->sh));
+    *boost = entry->boost;
     return true;
 }
 
@@ -1093,6 +1239,297 @@ static void port_xbox_terrain_layers_fill(xr_game_mesh *draw, const c_render_met
     memcpy(draw->layer_filter_mode, layers->filter_modes, sizeof(draw->layer_filter_mode));
 }
 
+// (build 85) A common shader's ('rmsh') look beyond its diffuse map, as its template's options and named parameters
+// give it (a material's real constants are in the order of its template's names, a block of string ids at +0x48 of
+// the 'rmt2' tag; its textures in the order of the names at +0x6C), worked out once a material and map:
+//   - its colour: the Xbox 360's shaders multiply the albedo colour (and a lit material's diffuse coefficient) in
+//     linear light, so in the display's terms, which this renderer works in, it is that colour to the power 1 / 2.2
+//     (Guardian's metals hold 16/255: drawn as it stands that was a fifth of the colour, nearly black). Not for the
+//     converter's baked albedos (their colours are the display's already) or the colour mask templates.
+//   - its detail map: the default albedo is the base map times the detail map times 4.59 (2 to the power 2.2) in
+//     linear light, twice the detail map in the display's terms (neutral at its middle grey).
+//   - its specular (material models 1 cook-torrance and 2 two-lobe phong): what the Xbox 360 added from the
+//     lightmap's dominant light, its area light and the level's cube map (the surface's normals and the cube maps
+//     are not on the console), as a constant sheen in the display's terms under the same light: the specular
+//     coefficient times the contributions (the cube map's times its tint) times the tint (between the normal and
+//     the glancing tints, blended toward the albedo colour as the material asks), to the power 1 / 2.2, times
+//     HALO3_XBOX_SHEEN hundredths (36); times the base map's alpha where the template takes its specular mask from it.
+// HALO3_XBOX_MATERIALS: bit 1 the colours, 2 the detail maps, 4 the specular (7, all; 0 none). HALO3_XBOX_MATERIAL_LOG=n:
+// the first n materials' looks logged.
+// (build 87) two_detail (albedo option 7: High Ground's cliffs and concrete): the base map times both detail maps, each
+// 4.59 times over in linear light, twice over in the display's terms: drawn when both detail maps' colours are the
+// display's (their bitmaps' curve is not linear: the converter's --linear-colours display takes linear ones there,
+// h3x_display.py; a linear detail map drawn as it stands is about half as bright as it should be, twice over here).
+extern "C" unsigned long xbox_map_generation(void);
+// (build 87) The parameter names the look reads, as the map's own string ids. A Halo 3 map's string ids are places in
+// its own string table (the engine's 1882 strings, then the rest: an id is its string's place less 1882 on Guardian,
+// High Ground and Valhalla alike), and the names move with each map's strings: detail_map is 0x688 on Guardian, 0x69a
+// on High Ground, 0x693 on Valhalla. Build 85 had Guardian's ids written in, so on every other map no diffuse
+// coefficient, detail map or specular was found. They are read from the map's string table as it loads
+// (port_xbox_render_names_load, from cache_files.cpp after the tags); NONE until then, or where a name is not there.
+enum
+{
+    k_port_xbox_name_albedo_color,
+    k_port_xbox_name_detail_map,
+    k_port_xbox_name_detail_map2,
+    k_port_xbox_name_diffuse_coefficient,
+    k_port_xbox_name_specular_coefficient,
+    k_port_xbox_name_area_specular,
+    k_port_xbox_name_analytical_specular,
+    k_port_xbox_name_environment_specular,
+    k_port_xbox_name_normal_specular_tint,
+    k_port_xbox_name_glancing_specular_tint,
+    k_port_xbox_name_albedo_specular_tint_blend,
+    k_port_xbox_name_env_tint_color,
+    k_port_xbox_name_base_map,
+    k_port_xbox_name_count
+};
+static const char *const port_xbox_name_strings[k_port_xbox_name_count] =
+{
+    "albedo_color", "detail_map", "detail_map2", "diffuse_coefficient", "specular_coefficient",
+    "area_specular_contribution", "analytical_specular_contribution", "environment_map_specular_contribution",
+    "normal_specular_tint", "glancing_specular_tint", "albedo_specular_tint_blend", "env_tint_color", "base_map"
+};
+static long port_xbox_name_ids[k_port_xbox_name_count] =
+{
+    NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE
+};
+#define PORT_XBOX_ENGINE_STRINGS 1882
+#define PORT_XBOX_NAME_CHUNK 0x4000
+
+extern "C" void port_xbox_render_names_load(const s_cache_file_header *header)
+{
+    static char chunk[PORT_XBOX_NAME_CHUNK];
+    for (long name = 0; name < k_port_xbox_name_count; name++)
+        port_xbox_name_ids[name] = NONE;
+    // (the map's name, for its sky dome: xr_game.c)
+    if (header)
+    {
+        char map_name[33];
+        memcpy(map_name, header->name, 32);
+        map_name[32] = 0;
+        xr_game_set_map(map_name);
+    }
+    if (!header || header->string_id_count <= 0 || header->string_id_buffer_size <= 0)
+    {
+        xr_log("material names: the map has no string table");
+        return;
+    }
+    const long size = header->string_id_buffer_size;
+    // (the table's offset is an address in the debug section, section 0; cache_file_blocking_read's first argument is
+    // the section whose delta it adds, header +0x46C: 2 the tags, 3 the language packs. The game itself never reads
+    // this table in a release build)
+    const long table = (long)header->string_id_buffer_offset;
+    char current[64];
+    long length = 0, index = 0;
+    bool too_long = false;
+    for (long at = 0; at < size; at += PORT_XBOX_NAME_CHUNK)
+    {
+        const long wanted = size - at < PORT_XBOX_NAME_CHUNK ? size - at : PORT_XBOX_NAME_CHUNK;
+        // (reads of whole 4 KB pieces, as the language packs' are; the table starts on one)
+        const long rounded = (wanted + 4095) & ~4095L;
+        if (!cache_file_blocking_read(0, table + at, rounded, chunk))
+        {
+            xr_log("material names: the string table could not be read at %ld", at);
+            for (long name = 0; name < k_port_xbox_name_count; name++)
+                port_xbox_name_ids[name] = NONE;
+            return;
+        }
+        for (long offset = 0; offset < wanted; offset++)
+        {
+            const char c = chunk[offset];
+            if (c)
+            {
+                if (length < (long)sizeof(current) - 1)
+                    current[length++] = c;
+                else
+                    too_long = true;
+                continue;
+            }
+            current[length] = 0;
+            if (!too_long && index >= PORT_XBOX_ENGINE_STRINGS)
+            {
+                for (long name = 0; name < k_port_xbox_name_count; name++)
+                {
+                    if (port_xbox_name_ids[name] == NONE && strcmp(current, port_xbox_name_strings[name]) == 0)
+                        port_xbox_name_ids[name] = index - PORT_XBOX_ENGINE_STRINGS;
+                }
+            }
+            index++;
+            length = 0;
+            too_long = false;
+        }
+    }
+    xr_log("material names: %ld strings (the header says %ld); base_map 0x%lx, detail_map 0x%lx, detail_map2 0x%lx, "
+        "albedo_color 0x%lx, diffuse_coefficient 0x%lx, specular_coefficient 0x%lx", index, (long)header->string_id_count,
+        port_xbox_name_ids[k_port_xbox_name_base_map], port_xbox_name_ids[k_port_xbox_name_detail_map],
+        port_xbox_name_ids[k_port_xbox_name_detail_map2], port_xbox_name_ids[k_port_xbox_name_albedo_color],
+        port_xbox_name_ids[k_port_xbox_name_diffuse_coefficient], port_xbox_name_ids[k_port_xbox_name_specular_coefficient]);
+    if (index != header->string_id_count)
+    {
+        xr_log("material names: the count does not match: none used");
+        for (long name = 0; name < k_port_xbox_name_count; name++)
+            port_xbox_name_ids[name] = NONE;
+    }
+}
+
+struct s_port_xbox_material_look
+{
+    long tag_index;             // the material; an empty slot holds 0 with generation 0
+    unsigned long generation;   // the map it was worked out on (xbox_map_generation, from 1)
+    long template_index;
+    bool gamma;                 // the albedo colour taken to the display's terms
+    float diffuse;              // the diffuse coefficient in the display's terms (1: none)
+    long detail;                // the detail map's entry in the material's textures (NONE: none)
+    long detail2;               // (build 87) two_detail's second detail map's entry (NONE: none)
+    float sheen[3];
+    long sheen_mask;
+};
+
+// (build 87) a material texture's bitmap's curve (bitmap_data: 1 xRGB, 3 linear, 0 unknown); -1 without a bitmap
+static long port_xbox_texture_curve(const s_render_method_postprocess_definition *postprocess, long texture_index)
+{
+    if (texture_index < 0 || texture_index >= postprocess->textures.count)
+        return -1;
+    const s_render_method_texture *texture = &((const s_render_method_texture *)postprocess->textures.address)[texture_index];
+    if (texture->bitmap.index == NONE)
+        return -1;
+    const bitmap_group *group = (const bitmap_group *)tag_get('bitm', texture->bitmap.index);
+    if (!group || group->bitmaps.count <= 0)
+        return -1;
+    long image = texture->index;
+    if (image >= group->bitmaps.count)
+        image = group->bitmaps.count - 1;
+    return ((const bitmap_data *)group->bitmaps.address)[image].curve;
+}
+#define PORT_XBOX_MATERIAL_LOOKS 512
+static s_port_xbox_material_look port_xbox_material_looks[PORT_XBOX_MATERIAL_LOOKS];
+
+static long port_xbox_template_name(const char *shader_template, long offset, long name)
+{
+    if (name == NONE)
+        return NONE;
+    const s_tag_block *names = (const s_tag_block *)(shader_template + offset);
+    for (long index = 0; index < names->count; index++)
+    {
+        if (((const long *)names->address)[index] == name)
+            return index;
+    }
+    return NONE;
+}
+
+static const s_port_xbox_material_look *port_xbox_material_look(const c_render_method *tag,
+    const s_render_method_postprocess_definition *postprocess, long tag_index)
+{
+    static long settings = -1;
+    static float sheen_scale = 0.36f;
+    static long log_left = 0;
+    if (settings < 0)
+    {
+        const char *text = port_xbox_getenv("HALO3_XBOX_MATERIALS");
+        settings = text && text[0] >= '0' && text[0] <= '9' ? atol(text) & 7 : 7;
+        text = port_xbox_getenv("HALO3_XBOX_SHEEN");
+        if (text && text[0] >= '0' && text[0] <= '9')
+            sheen_scale = (float)atol(text) / 100.0f;
+        text = port_xbox_getenv("HALO3_XBOX_MATERIAL_LOG");
+        log_left = text ? atol(text) : 0;
+        xr_log("materials: colours %s, detail maps %s, specular %s (sheen %ld hundredths)", settings & 1 ? "on" : "off",
+            settings & 2 ? "on" : "off", settings & 4 ? "on" : "off", (long)(sheen_scale * 100.0f + 0.5f));
+    }
+    if (!settings)
+        return 0;
+    const unsigned long generation = xbox_map_generation() + 1;
+    s_port_xbox_material_look *look = &port_xbox_material_looks[(unsigned long)tag_index % PORT_XBOX_MATERIAL_LOOKS];
+    if (look->generation == generation && look->tag_index == tag_index &&
+        look->template_index == postprocess->template_reference.index)
+        return look;
+    memset(look, 0, sizeof(*look));
+    look->tag_index = tag_index;
+    look->generation = generation;
+    look->template_index = postprocess->template_reference.index;
+    look->diffuse = 1.0f;
+    look->detail = NONE;
+    look->detail2 = NONE;
+    if (postprocess->template_reference.index == NONE)
+        return look;
+    const char *shader_template = (const char *)tag_get('rmt2', postprocess->template_reference.index);
+    if (!shader_template)
+        return look;
+    const real_vector4d *constants = (const real_vector4d *)((const s_tag_block &)postprocess->real_constants).address;
+    const long count = postprocess->real_constants.count();
+    const long albedo = tag->get_selected_option(0);
+    const long specular_mask = tag->get_selected_option(3);
+    const long model = tag->get_selected_option(4);
+    struct { long name; const real_vector4d *value; } found[] =
+    {
+        { k_port_xbox_name_albedo_color, 0 }, { k_port_xbox_name_diffuse_coefficient, 0 },
+        { k_port_xbox_name_specular_coefficient, 0 }, { k_port_xbox_name_area_specular, 0 },
+        { k_port_xbox_name_analytical_specular, 0 }, { k_port_xbox_name_environment_specular, 0 },
+        { k_port_xbox_name_normal_specular_tint, 0 }, { k_port_xbox_name_glancing_specular_tint, 0 },
+        { k_port_xbox_name_albedo_specular_tint_blend, 0 }, { k_port_xbox_name_env_tint_color, 0 },
+    };
+    for (long index = 0; index < (long)(sizeof(found) / sizeof(found[0])); index++)
+    {
+        const long at = port_xbox_template_name(shader_template, 0x48, port_xbox_name_ids[found[index].name]);
+        found[index].value = at != NONE && at < count ? &constants[at] : 0;
+    }
+    const real_vector4d *albedo_color = found[0].value, *diffuse = found[1].value, *specular = found[2].value;
+    const real_vector4d *area = found[3].value, *analytical = found[4].value, *environment = found[5].value;
+    const real_vector4d *normal_tint = found[6].value, *glancing_tint = found[7].value, *blend = found[8].value;
+    const real_vector4d *env_tint = found[9].value;
+    const bool lit_model = model == 1 || model == 2;
+    // (albedo options 0 default, 1 detail blend, 2 constant colour: their colour is the template's albedo_color)
+    if ((settings & 1) && (albedo == 0 || albedo == 1 || albedo == 2))
+        look->gamma = true;
+    if ((settings & 1) && lit_model && diffuse)
+        look->diffuse = port_xbox_gamma(diffuse->i < 0.0f ? 0.0f : diffuse->i > 1.0f ? 1.0f : diffuse->i);
+    if ((settings & 2) && (albedo == 0 || albedo == 7))
+    {
+        const long entry = port_xbox_template_name(shader_template, 0x6C, port_xbox_name_ids[k_port_xbox_name_detail_map]);
+        if (entry != NONE && entry < postprocess->textures.count)
+            look->detail = entry;
+        // (build 87) two_detail: both detail maps, if both are in the display's terms; else the base map alone, as before
+        if (albedo == 7)
+        {
+            const long entry2 = port_xbox_template_name(shader_template, 0x6C, port_xbox_name_ids[k_port_xbox_name_detail_map2]);
+            if (look->detail != NONE && entry2 != NONE && entry2 < postprocess->textures.count &&
+                port_xbox_texture_curve(postprocess, look->detail) != 3 && port_xbox_texture_curve(postprocess, entry2) != 3)
+                look->detail2 = entry2;
+            else
+                look->detail = NONE;
+        }
+    }
+    if ((settings & 4) && lit_model && specular)
+    {
+        const float coefficient = specular->i < 0.0f ? 0.0f : specular->i;
+        const float direct = (area ? area->i : 0.0f) + (analytical ? analytical->i : 0.0f);
+        const float mirror = environment ? environment->i : 0.0f;
+        const float mix = blend ? (blend->i < 0.0f ? 0.0f : blend->i > 1.0f ? 1.0f : blend->i) : 0.0f;
+        for (long channel = 0; channel < 3; channel++)
+        {
+            const float normal = normal_tint ? normal_tint->n[channel] : 1.0f;
+            const float glancing = glancing_tint ? glancing_tint->n[channel] : normal;
+            const float own = albedo_color ? albedo_color->n[channel] : 1.0f;
+            const float tint = (0.5f * (normal + glancing)) * (1.0f - mix) + own * mix;
+            const float reflected = env_tint ? env_tint->n[channel] : 1.0f;
+            float value = coefficient * tint * (direct + mirror * reflected);
+            value = value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value;
+            look->sheen[channel] = sheen_scale * port_xbox_gamma(value);
+        }
+        look->sheen_mask = specular_mask == 1 ? 1 : 0;
+    }
+    if (log_left > 0)
+    {
+        log_left--;
+        xr_log("material %08lx: albedo option %ld, specular mask %ld, model %ld: colour %s, diffuse %ld/1000, "
+            "detail maps %ld %ld, sheen %ld %ld %ld/1000%s", tag_index, albedo, specular_mask, model,
+            look->gamma ? "to the display's terms" : "as it is", (long)(look->diffuse * 1000.0f), look->detail, look->detail2,
+            (long)(look->sheen[0] * 1000.0f), (long)(look->sheen[1] * 1000.0f), (long)(look->sheen[2] * 1000.0f),
+            look->sheen_mask ? " times the base map's alpha" : "");
+    }
+    return look;
+}
+
 static void port_xbox_render_mesh_part(const s_mesh *mesh, const s_part *part, int mode, const unsigned long *selection,
     const geometry_material *materials, const c_rasterizer_index_buffer *buffer, const c_rasterizer_vertex_buffer *resource,
     const c_rasterizer_vertex_buffer *light)
@@ -1223,10 +1660,17 @@ static void port_xbox_render_mesh_part(const s_mesh *mesh, const s_part *part, i
     draw.blend_mode = postprocess->alpha_blend_mode;
     draw.alpha_test = (postprocess->flags & 2) != 0;
     const bool diffuse_found = draw.texture_header != 0;
+    // (build 85) a common shader's look beyond its map (port_xbox_material_look); not for the converter's baked
+    // albedos (their "diffuse map green" names the bake)
+    const s_port_xbox_material_look *look = 0;
+    if (materials[part->material_index].render_method.group_tag == 'rmsh' &&
+        postprocess->query_constants[s_render_method_postprocess_definition::_runtime_queryable_property_diffuse_map_green] == NONE)
+        look = port_xbox_material_look(tag, postprocess, tag_index);
     // The material's diffuse colour: one of its real constants, which the template marks as the diffuse map is. The
     // game's own reading of a surface's colour (sample_diffuse_textures, geometry_sampling.cpp) is the map, white
-    // where there is none, times this constant; a material of one plain colour has only the constant. The values
-    // are display colours as they stand (levels\shared\shaders\simple\grey100 holds 100/255).
+    // where there is none, times this constant; a material of one plain colour has only the constant. (Build 85: the
+    // Xbox 360's shaders multiply it in linear light, so a common shader's is taken to the display's terms, times
+    // its diffuse coefficient: port_xbox_material_look.)
     {
         short color_index = postprocess->query_constants[s_render_method_postprocess_definition::_runtime_queryable_property_diffuse_color];
         if (color_index != NONE && color_index >= 0 && color_index < postprocess->real_constants.count())
@@ -1235,8 +1679,55 @@ static void port_xbox_render_mesh_part(const s_mesh *mesh, const s_part *part, i
             draw.color[0] = color->i;
             draw.color[1] = color->j;
             draw.color[2] = color->k;
+            if (look && look->gamma)
+            {
+                for (long channel = 0; channel < 3; channel++)
+                    draw.color[channel] = port_xbox_gamma(draw.color[channel] < 0.0f ? 0.0f : draw.color[channel]) * look->diffuse;
+            }
             draw.color_set = 1;
         }
+    }
+    // (build 85) its detail map, and its specular
+    if (look && diffuse_found)
+    {
+        if (look->detail != NONE)
+        {
+            real_vector4d detail_transform;
+            const s_render_method_texture *detail_texture = 0;
+            const void *header = port_xbox_material_texture(postprocess, tag_index, mode, look->detail, &detail_transform,
+                &detail_texture);
+            if (header && detail_texture)
+            {
+                draw.detail_texture_header = header;
+                draw.detail_transform[0] = detail_transform.i;
+                draw.detail_transform[1] = detail_transform.j;
+                draw.detail_transform[2] = detail_transform.k;
+                draw.detail_transform[3] = detail_transform.l;
+                draw.detail_address_mode = detail_texture->address_mode;
+            }
+        }
+        if (look->detail2 != NONE && draw.detail_texture_header)
+        {
+            real_vector4d detail_transform;
+            const s_render_method_texture *detail_texture = 0;
+            const void *header = port_xbox_material_texture(postprocess, tag_index, mode, look->detail2, &detail_transform,
+                &detail_texture);
+            if (header && detail_texture)
+            {
+                draw.detail2_texture_header = header;
+                draw.detail2_transform[0] = detail_transform.i;
+                draw.detail2_transform[1] = detail_transform.j;
+                draw.detail2_transform[2] = detail_transform.k;
+                draw.detail2_transform[3] = detail_transform.l;
+                draw.detail2_address_mode = detail_texture->address_mode;
+            }
+            else
+                draw.detail_texture_header = 0;
+        }
+        draw.sheen[0] = look->sheen[0];
+        draw.sheen[1] = look->sheen[1];
+        draw.sheen[2] = look->sheen[2];
+        draw.sheen_mask = look->sheen_mask;
     }
 
     // the common shaders' change colours and glows
@@ -1245,9 +1736,17 @@ static void port_xbox_render_mesh_part(const s_mesh *mesh, const s_part *part, i
     // (night render) a halogram's glow (option 1 self-illumination, 5 overlay, 6 edge fade: the bubble shield's dome),
     // with or without its diffuse map (a blended surface without its diffuse map is left out; the glow needs only
     // its own maps)
+    // (build 85) a halogram's "multilayer additive" self-illumination (8: the self-illumination map's layers at
+    // depths, averaged; Salvation's and Guardian's data plate holograms, jitter_dataplate*) as its map once, a simple
+    // one: before, its grey base map was added three times over and the holograms stood white and solid
     else if (materials[part->material_index].render_method.group_tag == 'rmhg')
-        port_xbox_additive_glow(&draw, postprocess, tag_index, mode, tag->get_selected_option(1),
-            tag->get_selected_option(5), tag->get_selected_option(6));
+    {
+        long illumination = tag->get_selected_option(1);
+        if (illumination == 8)
+            illumination = 1;
+        port_xbox_additive_glow(&draw, postprocess, tag_index, mode, illumination,
+            tag->get_selected_option(5), tag->get_selected_option(6), tag->get_selected_option(0));
+    }
 
     // The level's own surfaces (its clusters: world vertices with a second buffer of lightmap coordinates, two
     // 16-bit numbers a vertex) under the baked lightmap.

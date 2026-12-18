@@ -158,12 +158,18 @@ static const char *const console_defaults[][2] =
 	/* whose detail settings the game draws with: a split screen's of this many players (1 the full detail, 4 the
 	least: tu/blamlibxbox/main_render.cpp's override) */
 	{ "HALO3_XBOX_DETAIL_PLAYERS", "4" },
+	/* (build 86) the level's decorators (ferns, vines, grass: render_structure.cpp, xr_game.c) at the distance of the
+	players playing, whatever the detail above: 0 none */
+	{ "HALO3_XBOX_DECORATORS", "1" },
 	/* how bright a level under its lightmap is drawn (port/xbox/render/xr_game.c light_gain) */
 	{ "HALO3_XBOX_LIGHT_GAIN", "1.8" },
 	/* 1: the renderer logs each skinned vertex buffer once (xr_game.c skinned_debug) */
 	{ "HALO3_XBOX_MESH_DEBUG", "0" },
-	{ "HALO3_XBOX_SKY_ZENITH", "2F5FA8" },
-	{ "HALO3_XBOX_SKY_HORIZON", "B9D2EC" },
+	/* the sky's gradient (port/xbox/render/xr_game.c, xr_water.c), hex RGB: empty, the level's dome where the renderer's
+	table has one (High Ground), else 2F5FA8 overhead and B9D2EC at the horizon. (Build 87: these were the defaults
+	here, so the settings always won over the level's dome.) */
+	{ "HALO3_XBOX_SKY_ZENITH", "" },
+	{ "HALO3_XBOX_SKY_HORIZON", "" },
 	/* a level's water (port/xbox/render/xr_water.c): 0 off, 1 cheap (a tinted surface under one ripple texture), 2
 	full (moving waves that mirror the sky); "auto": full, cheap on a console of 64 MB */
 	{ "HALO3_XBOX_WATER", "auto" },

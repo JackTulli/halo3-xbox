@@ -592,6 +592,7 @@ extern "C" void xbox_fixup_check(const char *when);
 extern "C" void xbox_pager_filler(void *block, unsigned long size);
 extern "C" unsigned long xbox_pager_room(void);
 
+extern "C" void port_xbox_render_names_load(const s_cache_file_header *header);   // render_mesh.cpp (build 87)
 // @address 0x1a1c60 ?cache_file_blocking_read@@YA_NJJJPAX@Z
 bool cache_file_blocking_read(long file, long offset, long size, void *destination)
 {
@@ -829,6 +830,9 @@ bool scenario_tags_load(const char *scenario_path)
                 loading_basic_progress_phase_end();
                 xbox_tags_log("the tags read: ok, first word", (unsigned long)success,
                     *(const unsigned long *)g_cache_file_globals.tag_cache_base_address);
+                // (build 87) the material parameters' names as this map's string ids (render_mesh.cpp)
+                if (success)
+                    port_xbox_render_names_load(cache_file_globals_get_header());
             }
             if (success)
             {

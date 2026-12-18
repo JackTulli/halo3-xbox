@@ -1745,6 +1745,91 @@ extern "C" void observer_update_collision(long user_index, float *effect, float 
     }
 }
 
+// port (build 85): HALO3_PROBE_VIEW=x,y,z,tx,ty,tz[/x,y,z,tx,ty,tz...] draws the first player's view from x y z
+// looking at tx ty tz (the next spot every HALO3_PROBE_VIEW_SECONDS, 10), the player standing where it is: a
+// level's look against screenshots of the original taken from the same place, from anywhere (the camera probe in
+// main.cpp moves the player, and the game kills a player held in the air)
+#include <stdlib.h>
+extern "C" unsigned long __stdcall GetTickCount();
+extern "C" void nx_log_quiet(const char *text);
+static void observer_probe_view()
+{
+    static int spots = -1;
+    static float spot[8][6];
+    static unsigned long seconds;
+    static unsigned long started_ms;
+    if (spots == -1) {
+        spots = 0;
+        const char *setting = getenv("HALO3_PROBE_VIEW");
+        while (setting != 0 && spots < 8) {
+            int count = 0;
+            for (; count < 6; count++) {
+                while (*setting == ' ' || *setting == ',' || *setting == '/' || *setting == ';')
+                    setting++;
+                char *end;
+                spot[spots][count] = (float)strtod(setting, &end);
+                if (end == setting)
+                    break;
+                setting = end;
+            }
+            if (count < 6)
+                break;
+            spots++;
+        }
+        const char *period = getenv("HALO3_PROBE_VIEW_SECONDS");
+        seconds = period != 0 && atol(period) > 0 ? (unsigned long)atol(period) : 10UL;
+    }
+    if (spots <= 0 || !players_user_is_active(0))
+        return;
+    const unsigned long now = GetTickCount();
+    if (started_ms == 0)
+        started_ms = now | 1;
+    const unsigned long index = (now - started_ms) / 1000UL / seconds % (unsigned long)spots;
+    const float *at = spot[index];
+    static long logged = -1;
+    if (logged != (long)index) {
+        char text[200];
+        logged = (long)index;
+        csnzprintf(text, sizeof(text), "halo3-xbox: probe view: spot %lu of %d at %lu ms: eye %ld %ld %ld looking at "
+            "%ld %ld %ld (tenths)\n", index, spots, now - started_ms, (long)(at[0] * 10.0f), (long)(at[1] * 10.0f),
+            (long)(at[2] * 10.0f), (long)(at[3] * 10.0f), (long)(at[4] * 10.0f), (long)(at[5] * 10.0f));
+        nx_log_quiet(text);
+    }
+    s_player_block *observer = observer_get(0);
+    real_vector3d forward;
+    forward.i = at[3] - at[0];
+    forward.j = at[4] - at[1];
+    forward.k = at[5] - at[2];
+    const float length = __builtin_sqrtf(forward.i * forward.i + forward.j * forward.j + forward.k * forward.k);
+    if (length < 0.001f)
+        return;
+    forward.i /= length;
+    forward.j /= length;
+    forward.k /= length;
+    // up: square to forward, in the plane of forward and the world's up
+    real_vector3d up;
+    up.i = -forward.i * forward.k;
+    up.j = -forward.j * forward.k;
+    up.k = 1.0f - forward.k * forward.k;
+    const float up_length = __builtin_sqrtf(up.i * up.i + up.j * up.j + up.k * up.k);
+    if (up_length < 0.001f)
+        return;
+    up.i /= up_length;
+    up.j /= up_length;
+    up.k /= up_length;
+    observer->camera_result.position.x = at[0];
+    observer->camera_result.position.y = at[1];
+    observer->camera_result.position.z = at[2];
+    observer->camera_result.forward = forward;
+    observer->camera_result.up = up;
+    observer->result.forward = forward;
+    observer->result.up = up;
+    s_location location;
+    scenario_location_from_point(&location, &observer->camera_result.position);
+    if (location.cluster_reference.bsp_index != -1)
+        observer->camera_result.location = location;
+}
+
 // @address 0x12bce0 ?observer_update@@YAXM@Z
 void observer_update(float elapsed)
 {
@@ -1783,6 +1868,7 @@ void observer_update(float elapsed)
         }
 #endif
     }
+    observer_probe_view(); // port (build 85)
     if (!globals->initialized)
         observer_post_global_update_list();
     globals->initialized = false;

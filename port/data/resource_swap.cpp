@@ -732,6 +732,8 @@ uint32_t keyframe_total(s_animation_section *s, uint32_t offset, uint32_t channe
  *     rotation channel table from +0x30 and the translation and scale tables at their offsets (one word per node:
  *     key count | first key << 12); key times of 8 bits (4, 6) or 16 (5, 7); rotation keys of four 16-bit
  *     components, translation keys of three floats, scale keys one float.
+ *   9 the console's packed rotations (see case 9).
+ *   10 the console's lossy codec: kept keys, coarser numbers (see case 10).
  */
 void swap_codec(s_animation_section *s)
 {
@@ -760,6 +762,111 @@ void swap_codec(s_animation_section *s)
         else section_swap(s, 0x20, (uint64_t)rotations * rotation_stride / 4u, 4);
         section_swap(s, translation_offset, (uint64_t)translations * translation_stride / 4u, 4);
         section_swap(s, scale_offset, (uint64_t)scales * scale_stride / 4u, 4);
+        if (s->stats) s->stats->animation_codecs++;
+        return;
+    }
+    case 9: {
+        // the console's packed rotations (port/xbox/override/include/animations/codecs/packed_rotation_codec.h,
+        // written by port/xbox/tools/h3x_animpack.py): codec 3's header words, then a 16-byte record a rotation channel
+        // (four 16-bit minimums, the 32-bit offset of its bits, four byte widths), the bits (bytes: not swapped), and
+        // codec 3's translations and scales
+        if (s->size < 0x20 || 0x20u + rotations * 16u > s->size) break;
+        const uint32_t translation_offset = section_word(s, 0x0c), scale_offset = section_word(s, 0x10);
+        const uint32_t rotation_stride = section_word(s, 0x14), translation_stride = section_word(s, 0x18),
+                       scale_stride = section_word(s, 0x1c);
+        swap32_n(s->data + 0x0c, 5);
+        const uint64_t keys = rotation_stride / 8u;
+        for (uint32_t r = 0; r < rotations; r++) {
+            uint8_t *track = s->data + 0x20 + r * 16u;
+            const uint32_t bits_offset = section_word(s, 0x20 + r * 16u + 8u);
+            const uint32_t key_bits = (uint32_t)track[12] + track[13] + track[14] + track[15];
+            swap16_n(track, 4);
+            swap32_n(track + 8, 1);
+            // a component is read as the 32-bit word at its first byte
+            if (track[12] > 16 || track[13] > 16 || track[14] > 16 || track[15] > 16 ||
+                (uint64_t)bits_offset + (keys * key_bits + 7u) / 8u + 4u > s->size) {
+                record_error(s->stats, 0xffffffffu, k_port_resource_swap_error_bounds, 0x20 + r * 16u);
+                s->ok = 0;
+                return;
+            }
+        }
+        section_swap(s, translation_offset, (uint64_t)translations * translation_stride / 4u, 4);
+        section_swap(s, scale_offset, (uint64_t)scales * scale_stride / 4u, 4);
+        if (s->stats) s->stats->animation_codecs++;
+        return;
+    }
+    case 10: {
+        // the console's lossy codec (port/xbox/override/include/animations/codecs/lossy_codec.h, written by
+        // port/xbox/tools/h3x_animpack.py --lossy): codec 3's header words, a 24-byte record a rotation channel (four
+        // 16-bit minimums, the 32-bit offsets of its bits and its kept-frame mask, four byte widths, a shift), 32-byte
+        // translation records (four floats, two offsets, three widths) and 20-byte scale records (two floats, two
+        // offsets, a width) at the header's offsets; masks and bits are bytes (not swapped)
+        if (s->size < 0x20 || 0x20u + rotations * 24u > s->size) break;
+        const uint32_t translation_offset = section_word(s, 0x0c), scale_offset = section_word(s, 0x10);
+        const uint32_t rotation_stride = section_word(s, 0x14), translation_stride = section_word(s, 0x18),
+                       scale_stride = section_word(s, 0x1c);
+        swap32_n(s->data + 0x0c, 5);
+        if ((uint64_t)translation_offset + translations * 32u > s->size ||
+            (uint64_t)scale_offset + scales * 20u > s->size) {
+            record_error(s->stats, 0xffffffffu, k_port_resource_swap_error_bounds, 0x0c);
+            s->ok = 0;
+            return;
+        }
+        // kind 0 rotations, 1 translations, 2 scales: record size, words to swap after the shorts, components
+        for (uint32_t kind = 0; kind < 3; kind++) {
+            const uint32_t count = kind == 0 ? rotations : kind == 1 ? translations : scales;
+            const uint32_t base = kind == 0 ? 0x20u : kind == 1 ? translation_offset : scale_offset;
+            const uint32_t size = kind == 0 ? 24u : kind == 1 ? 32u : 20u;
+            const uint32_t components = kind == 0 ? 4u : kind == 1 ? 3u : 1u;
+            const uint32_t frames = kind == 0 ? rotation_stride / 8u : kind == 1 ? translation_stride / 12u
+                                                                                 : scale_stride / 4u;
+            for (uint32_t n = 0; n < count; n++) {
+                uint8_t *track = s->data + base + n * size;
+                uint32_t bits_at, mask_at;
+                const uint8_t *width;
+                if (kind == 0) {
+                    swap16_n(track, 4);
+                    swap32_n(track + 8, 2);
+                    memcpy(&bits_at, track + 8, 4);
+                    memcpy(&mask_at, track + 12, 4);
+                    width = track + 16;
+                } else if (kind == 1) {
+                    swap32_n(track, 6);
+                    memcpy(&bits_at, track + 16, 4);
+                    memcpy(&mask_at, track + 20, 4);
+                    width = track + 24;
+                } else {
+                    swap32_n(track, 4);
+                    memcpy(&bits_at, track + 8, 4);
+                    memcpy(&mask_at, track + 12, 4);
+                    width = track + 16;
+                }
+                uint32_t key_bits = 0, bad = frames == 0;
+                for (uint32_t c = 0; c < components; c++) {
+                    key_bits += width[c];
+                    if (width[c] > 16) bad = 1;
+                }
+                if (kind == 0 && track[20] > 15) bad = 1;
+                uint64_t kept = frames;
+                if (!bad && mask_at) {
+                    const uint64_t mask_bytes = ((uint64_t)frames + 31u) / 32u * 4u;
+                    if (mask_at + mask_bytes > s->size) bad = 1;
+                    else {
+                        kept = 0;
+                        for (uint32_t f = 0; f < frames; f++) kept += (s->data[mask_at + f / 8u] >> (f & 7)) & 1u;
+                        // the first and the last frame are always kept (the codec's search relies on it)
+                        if (!(s->data[mask_at] & 1u) ||
+                            !((s->data[mask_at + (frames - 1u) / 8u] >> ((frames - 1u) & 7)) & 1u)) bad = 1;
+                    }
+                }
+                // a key is read as 32-bit words from its first byte
+                if (bad || (uint64_t)bits_at + (kept * key_bits + 7u) / 8u + 4u > s->size) {
+                    record_error(s->stats, 0xffffffffu, k_port_resource_swap_error_bounds, base + n * size);
+                    s->ok = 0;
+                    return;
+                }
+            }
+        }
         if (s->stats) s->stats->animation_codecs++;
         return;
     }

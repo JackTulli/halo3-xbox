@@ -2264,6 +2264,29 @@ void decorator_set_wind(const s_wind_definition *wind)
 // Explicit shader indices by decorator render type.
 static const long k_decorator_explicit_shaders[] = { 0x2f, 0x46, 0x47, 0x48, 0x49, 0x52 };
 
+// (build 86) port/xbox/render/xr_game.h's struct xr_game_decorators, field for field
+extern "C" {
+struct port_xbox_decorators
+{
+    const void *vertices;
+    long vertex_stride;
+    long vertex_count;
+    long index_count;
+    float compression[12];
+    const void *texture_header;
+    long two_sided;
+    long render_type;
+    const unsigned char *instances;
+    long instance_count;
+    float origin[3], step[3];
+    float eye[3];
+    float fade_scale, fade_offset;
+    float light_scale0, light_scale1;
+    float shade[2];
+};
+void xr_game_draw_decorators(const port_xbox_decorators *group);
+}
+
 void c_structure_renderer::render_decorators()
 {
     const float distance_scale = g_player_render_tuning.decorator_distance_scale;
@@ -2352,10 +2375,80 @@ void c_structure_renderer::render_decorators()
             if (!visibility_region_test_sphere(region, visible_index, &group.bounding_center, radius, &fully_contained))
                 continue;
 
-            c_rasterizer::set_explicit_shaders(k_decorator_explicit_shaders[set->render_type], _vertex_type_decorator,
-                _transfer_vector_vertex_none, _entry_point_default);
             const float fade_scale = 0.7f / (fade_start - fade_end);
             const real_vector4d fade = {{fade_scale, 1.0f - fade_scale * fade_start, 0.0f, 0.0f}};
+            // (build 86) the console's renderer draws the group (xr_game.c, xr_game_draw_decorators): the Xbox 360's
+            // one strip of all its copies, which a vertex shader placed, has no program here
+            {
+                const render_model_definition *model = TAG_GET('mode', const render_model_definition, set->render_model.index);
+                const s_render_geometry &geometry = model->render_geometry;
+                const c_rasterizer_vertex_buffer *vertices = render_geometry_get_vertex_buffer(&geometry, 0);
+                const c_rasterizer_vertex_buffer *instance_buffer = render_geometry_get_vertex_buffer(
+                    &bsp->decorator_instance_buffer, group.instance_buffer_index);
+                if (!vertices || !vertices->get_d3d_buffer() || !instance_buffer || !instance_buffer->get_d3d_buffer() ||
+                    instance_buffer->get_vertex_stride() != 16 || geometry.compression_info.count <= 0 ||
+                    model->instance_starting_mesh_index < 0 || model->instance_starting_mesh_index >= geometry.meshes.count ||
+                    set->texture.index == NONE)
+                    continue;
+                const s_mesh *mesh = TAG_BLOCK_GET_ELEMENT(&geometry.meshes, model->instance_starting_mesh_index, const s_mesh);
+                if (mesh->subparts.count <= 0)
+                    continue;
+                const s_subpart *subpart = TAG_BLOCK_GET_ELEMENT(&mesh->subparts, 0, const s_subpart);
+                const s_compression_info *compression = static_cast<const s_compression_info *>(geometry.compression_info.address);
+                c_rasterizer_texture_ref texture_ref;
+                texture_ref.clear();
+                const bitmap_data *texture_data;
+                if (!bitmap_group_get_xenon_hardware_format(set->texture.index, 0, &texture_ref, &texture_data, 0) ||
+                    !texture_ref.valid())
+                    continue;
+                port_xbox_decorators draw;
+                memset(&draw, 0, sizeof(draw));
+                draw.vertices = (const void *)((size_t)vertices->get_d3d_buffer()->Format.BaseAddress << 2);
+                draw.vertex_stride = vertices->get_vertex_stride();
+                draw.vertex_count = vertices->get_vertex_count();
+                draw.index_count = subpart->index_count;
+                draw.compression[0] = compression->x.upper - compression->x.lower;
+                draw.compression[1] = compression->y.upper - compression->y.lower;
+                draw.compression[2] = compression->z.upper - compression->z.lower;
+                draw.compression[3] = 1.0f;
+                draw.compression[4] = compression->x.lower;
+                draw.compression[5] = compression->y.lower;
+                draw.compression[6] = compression->z.lower;
+                draw.compression[8] = compression->u.upper - compression->u.lower;
+                draw.compression[9] = compression->v.upper - compression->v.lower;
+                draw.compression[10] = compression->u.lower;
+                draw.compression[11] = compression->v.lower;
+                draw.texture_header = texture_ref.get_d3d_texture();
+                draw.two_sided = TEST_BIT(set->flags, 0) ? 1 : 0;
+                draw.render_type = set->render_type;
+                draw.instances = (const unsigned char *)((size_t)instance_buffer->get_d3d_buffer()->Format.BaseAddress << 2) +
+                    group.instance_buffer_offset;
+                draw.instance_count = group.instance_count;
+                draw.origin[0] = group.instance_shader_parameters.i;
+                draw.origin[1] = group.instance_shader_parameters.j;
+                draw.origin[2] = group.instance_shader_parameters.k;
+                draw.step[0] = group.instance_shader_parameters_tail.i;
+                draw.step[1] = group.instance_shader_parameters_tail.j;
+                draw.step[2] = group.instance_shader_parameters_tail.k;
+                draw.eye[0] = camera_position.x;
+                draw.eye[1] = camera_position.y;
+                draw.eye[2] = camera_position.z;
+                draw.fade_scale = fade.i;
+                draw.fade_offset = fade.j;
+                const s_scenario_lightmap_bsp_data *lighting = bsp_index >= 0 && bsp_index < 16 ?
+                    g_render_structure_globals.lightmap_bsp_data[bsp_index] : 0;
+                if (lighting)
+                {
+                    draw.light_scale0 = lighting->coefficients_map_scale[0].scale;
+                    draw.light_scale1 = lighting->coefficients_map_scale[1].scale;
+                }
+                draw.shade[0] = set->pixel_constants_13.i;
+                draw.shade[1] = set->pixel_constants_13.j;
+                xr_game_draw_decorators(&draw);
+                continue;
+            }
+            c_rasterizer::set_explicit_shaders(k_decorator_explicit_shaders[set->render_type], _vertex_type_decorator,
+                _transfer_vector_vertex_none, _entry_point_default);
             c_rasterizer::set_vertex_shader_constant(245, 1, &fade);
             c_rasterizer::set_vertex_shader_constant(246, 1, &set->vertex_constants_246);
             c_rasterizer::set_pixel_shader_constant(13, 1, &set->pixel_constants_13);

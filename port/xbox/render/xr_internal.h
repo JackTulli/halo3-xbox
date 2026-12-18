@@ -41,7 +41,13 @@ are those the Halo CE console device sent, port/xbox/src/d3d8_nv2a.c) */
 #define NV097_SET_COMBINER_ALPHA_ICW 0x0260
 #define NV097_SET_COMBINER_SPECULAR_FOG_CW0 0x0288
 #define NV097_SET_CONTROL0 0x0290
+#define NV097_SET_FOG_MODE 0x029C
+#define NV097_SET_FOG_GEN_MODE 0x02A0
 #define NV097_SET_FOG_ENABLE 0x02A4
+#define NV097_SET_FOG_COLOR 0x02A8
+#define NV097_SET_FOG_PARAMS 0x09C0
+#define NV097_SET_TWO_SIDE_LIGHT_EN 0x17C4
+#define NV097_SET_SPECULAR_FOG_FACTOR 0x1E20
 #define NV097_SET_WINDOW_CLIP_TYPE 0x02B4
 #define NV097_SET_WINDOW_CLIP_HORIZONTAL 0x02C0
 #define NV097_SET_WINDOW_CLIP_VERTICAL 0x02E0
@@ -228,10 +234,8 @@ void xr_log(const char *format, ...);
 enum xr_program
 {
 	XR_PROGRAM_2D,
-	XR_PROGRAM_MESH,           /* world and rigid meshes */
+	XR_PROGRAM_MESH,           /* world and rigid meshes: with or without a lightmap, a colour a vertex; with the fog */
 	XR_PROGRAM_MESH_SKINNED,
-	XR_PROGRAM_MESH_LIT,       /* world and rigid meshes with a second texture's coordinates */
-	XR_PROGRAM_MESH_COLOR,     /* world and rigid meshes with a colour a vertex */
 	XR_PROGRAM_MESH_TERRAIN,   /* (h3_terrain.py) a terrain's second pass: four textures at the vertex's own coordinate */
 	XR_PROGRAM_COUNT
 };
@@ -265,7 +269,7 @@ enum
 	XR_MESH_CONSTANT_COLOR,
 	XR_MESH_CONSTANT_NODE,                                     /* three rows: 89 to 91 */
 	XR_MESH_CONSTANT_SKINNING = 92,
-	XR_MESH_CONSTANT_LIGHT = 93,                               /* xr_mesh_lit.vp's */
+	XR_MESH_CONSTANT_LIGHT = 93,                               /* xr_mesh.vp's lightmap coordinates */
 	/* xr_mesh.vp's and xr_mesh_skinned.vp's second texture: its coordinates' scale and offset */
 	XR_MESH_CONSTANT_TEXCOORD1_SCALE = 94,
 	XR_MESH_CONSTANT_TEXCOORD1_OFFSET = 95,
@@ -279,6 +283,41 @@ just below the mesh constants, in the nodes' entries: a skinned mesh is shaded o
 #define XR_MESH_CONSTANT_SHADE 65
 #define XR_MESH_SHADE_CONSTANTS 11
 #define XR_MESH_SHADE_NODE_MAXIMUM ((XR_CONSTANT_BASE + XR_MESH_CONSTANT_SHADE) / 3)
+/* (build 84) the fog's constants (programs/xr_mesh.vp, xr_mesh_terrain.vp; xr_game.c, "the atmosphere"), just below
+the shaded programs': a skinned mesh's nodes past 51 go over them, and the next draw that needs them sends them again
+(xr_state_table_constants forgets them) */
+#define XR_MESH_CONSTANT_FOG 59
+#define XR_MESH_FOG_CONSTANTS 6
+/* (build 85) xr_mesh.vp's third texture coordinate: the vertex's own times c[65] plus c[66] (a material's detail map;
+one and zero otherwise, the coordinate as it is for a terrain's colour map). The shaded programs' entries, which the
+mesh program does not read otherwise: each draw sends what it needs (xr_state_constants keeps them a register each). */
+#define XR_MESH_CONSTANT_DETAIL_SCALE 65
+#define XR_MESH_CONSTANT_DETAIL_OFFSET 66
+/* (build 87) the fourth texture's coordinate (xr_mesh.vp): a second detail map's transform; ones and zeros for the
+coordinate as it is (a terrain's layer weights) */
+#define XR_MESH_CONSTANT_DETAIL2_SCALE 67
+#define XR_MESH_CONSTANT_DETAIL2_OFFSET 68
+
+/* (build 84) how the final combiner ends a draw: as it is, or faded by the fog (its alpha the transmittance) toward
+the fog's colour, or toward what leaves the frame as it was for the draw's blend: black for the blends that add, white
+for the one that multiplies, grey for the one that multiplies twice. The fog of the VERTEX modes comes from the
+program (o[FOGC], o[COL1]: xr_mesh.vp), that of the CONSTANT modes from xr_state_fog's colour (a draw's one value:
+the skinned and the shaded programs have no fog of their own). */
+enum xr_fog
+{
+	XR_FOG_NONE,
+	XR_FOG_VERTEX,
+	XR_FOG_VERTEX_BLACK,
+	XR_FOG_VERTEX_WHITE,
+	XR_FOG_VERTEX_GREY,
+	XR_FOG_CONSTANT,
+	XR_FOG_CONSTANT_BLACK,
+	XR_FOG_CONSTANT_WHITE,
+	XR_FOG_CONSTANT_GREY,
+	XR_FOG_COUNT
+};
+/* the mode, and (the CONSTANT modes) the fog as 0xAARRGGBB: alpha the transmittance, the colour the fog's */
+void xr_state_fog(int mode, unsigned long constant);
 
 enum xr_depth_mode
 {
@@ -536,11 +575,42 @@ struct xr_mesh
 	carry none). Not with a lightmap or a colour a vertex; a draw that cannot have them is drawn unshaded. */
 	int shade;
 	float shade_constants[XR_MESH_SHADE_CONSTANTS][4];
+	/* (build 84) the view's atmosphere's fog over the draw (xr_fog.c): 0 none (a first-person mesh, the interface) */
+	int fog;
+	/* (build 85) a material's detail map: in the third stage at the vertex's own coordinate through its own
+	transform (xr_mesh.vp, c[65] and c[66]), multiplying the first texture twice over (NULL: none); and its sheen,
+	0 to 1 a channel, added to that product before the colour and the light (times the first texture's alpha with
+	sheen_mask): the mesh program's draws with a lightmap, a colour a vertex or the colour alone (xr_mesh.c,
+	sheen_combine). Not with a terrain's colour map, the change colours or an alpha map. */
+	const struct xr_texture *detail_texture;
+	float detail_scale[2], detail_shift[2];
+	int detail_address[2];
+	float sheen[3];
+	int sheen_mask;
+	/* (build 87) a second detail map (two_detail), with the first only: in the fourth stage at the vertex's own
+	coordinate through its own transform (xr_mesh.vp, c[67] and c[68]), multiplying twice over again */
+	const struct xr_texture *detail2_texture;
+	float detail2_scale[2], detail2_shift[2];
+	int detail2_address[2];
 };
+
+/* (build 84) the view's atmosphere (xr_fog.c): whether the view has fog; the programs' constants (XR_MESH_FOG_CONSTANTS
+of four floats, at c[XR_MESH_CONSTANT_FOG]); the fog at a point of the world as 0xAARRGGBB (alpha the transmittance,
+the colour the fog's, for the display); a sky direction's colour behind the air (background 0xAARRGGBB) as it shows
+through the whole thickness of it */
+int xr_fog_active(void);
+const float *xr_fog_constants(void);
+unsigned long xr_fog_at(const float *point);
+unsigned long xr_fog_sky(const float *direction, unsigned long background);
+/* the views the atmosphere was given so far (a new view: a new number) */
+unsigned long xr_fog_view(void);
 
 /* returns 0 when the draw was left out (its vertices are not where the GPU
 can read them, it has more nodes than the table holds, nothing to draw) */
 int xr_mesh_draw(const struct xr_mesh *mesh);
+/* (build 86) another copy of the mesh the last xr_mesh_draw drew, nothing drawn in between: its node, colour and alpha
+reference, and count vertices of the arrays from first (xr_mesh.c) */
+int xr_mesh_draw_again(const struct xr_mesh *mesh, unsigned long first, unsigned long count);
 /* the draws made, their indices, and the draws left out for their vertices'
 memory or their nodes, since this was last called */
 void xr_mesh_statistics(unsigned long *draws, unsigned long *indices, unsigned long *refused);
