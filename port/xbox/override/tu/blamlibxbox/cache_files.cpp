@@ -46,6 +46,8 @@ extern "C" volatile unsigned int port_cache_swap_last_header_va, port_cache_swap
 // (with the tags' paging, only the part of that room that is memory while the tags load: port/xbox/src/nx_pager.c)
 extern "C" unsigned long xbox_pager_scratch(void *begin, unsigned long size);
 extern "C" void xbox_tags_do_not_fit(unsigned long tags, unsigned long room);
+extern "C" void xbox_pager_tags_conversion_failed(unsigned long line, unsigned long size, unsigned long header,
+    unsigned long base);
 // (large_scratch_patch.py) the large paging on a console of 128 MB (HALO3_XBOX_LARGE_PAGING=1): the tags load in the
 // top of the pool's memory as on 64 MB, and a campaign level's tables (4.8 MB of visited bits for Sierra 117's 38 MB
 // of tags) are more than the heap has
@@ -913,6 +915,9 @@ bool scenario_tags_load(const char *scenario_path)
                 xbox_tags_log("the tags could not be put in the processor's byte order: the failing check's line, the tag section's size",
                     port_cache_swap_failure, port_cache_swap_last_size);
                 xbox_tags_log("the conversion was given: the tags' header address, the tag section's base address",
+                    port_cache_swap_last_header_va, port_cache_swap_last_base);
+                // BUILD 90: the same and the scratch it had, in one line the exit screen keeps (port/xbox/src/nx_pager.c)
+                xbox_pager_tags_conversion_failed(port_cache_swap_failure, port_cache_swap_last_size,
                     port_cache_swap_last_header_va, port_cache_swap_last_base);
                 success = false;
             }

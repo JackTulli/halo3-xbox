@@ -1449,6 +1449,19 @@ extern void port_cache_swap_set_paged_scratch(void *(*take)(size_t), void (*rele
 static unsigned long tag_scratch_used, tag_scratch_most;
 /* FIT64 TAG OWNERS (fit64_tag_scratch.py): refusals, logged at the 1st, 2nd, 4th, 8th... */
 static unsigned long tag_scratch_refused;
+/* BUILD 90 (High Ground on a real 64 MB console: "the tags could not be put in the processor's byte order", while
+xemu loaded it from the menu and at start): the only map whose conversion needs this scratch is High Ground (19.3 MB
+of tags, 2472 KB of visited bits; the others' fit their own scratch or the heap), and the scratch was the resource
+swap's too, one user at a time, so a resource page still being converted (the main menu's pages, read from a real
+drive) made the tags' first request a refusal. The tags' conversion now has addresses of its own in the block area
+(PAGER_TAG_SCRATCH, after the swap scratch; the blocks of a 64 MB console take 5632 KB of the other 9216), shared as
+before only when the area has no room. tag_scratch_why: the last refusal's reason, for the failure's line
+(xbox_pager_tags_conversion_failed); tag_scratch_last: the KB the last conversion used; own_scratch_last: what the
+conversion's own scratch was (xbox_pager_scratch). */
+#define PAGER_TAG_SCRATCH 0x00300000UL
+static unsigned long tag_scratch_address, tag_scratch_last, own_scratch_last;
+static int tag_scratch_shared;
+static const char *tag_scratch_why = "none";
 
 /* the tags' byte swap: the next bytes of the scratch (zeros: nothing has touched them since the last discard) */
 static void *tag_scratch_take(size_t bytes)
@@ -1457,12 +1470,13 @@ static void *tag_scratch_take(size_t bytes)
 	unsigned long memory;
 
 	bytes = (bytes + 15) & ~(size_t)15;
-	if (tag_scratch_used + bytes > PAGER_SWAP_SCRATCH)
+	if (tag_scratch_used + bytes > PAGER_TAG_SCRATCH)
 	{
 		tag_scratch_refused++;
+		tag_scratch_why = "full";
 		if (!(tag_scratch_refused & (tag_scratch_refused - 1)))
 		{
-			snprintf(text, sizeof(text), "halo3-xbox: pager: the tags' conversion asks for %lu KB more than the swap "
+			snprintf(text, sizeof(text), "halo3-xbox: pager: the tags' conversion asks for %lu KB more than its "
 				"scratch has left (%lu KB used; %lu refusals so far)\n", (unsigned long)(bytes + 1023) / 1024,
 				tag_scratch_used / 1024, tag_scratch_refused);
 			nx_print(text);
@@ -1471,17 +1485,23 @@ static void *tag_scratch_take(size_t bytes)
 	}
 	if (!tag_scratch_used)
 	{
-		if (__sync_lock_test_and_set(&swap_scratch_busy, 1))
+		if (tag_scratch_shared && __sync_lock_test_and_set(&swap_scratch_busy, 1))
+		{
+			tag_scratch_refused++;
+			tag_scratch_why = "in use by a resource page";
+			nx_print("halo3-xbox: pager: THE TAGS' CONVERSION WAS REFUSED THE SWAP SCRATCH: a resource page's conversion "
+				"has it\n");
 			return NULL;
+		}
 		swap_open();
 		install_fault_entry();
 	}
-	memory = swap_scratch_address + tag_scratch_used;
+	memory = tag_scratch_address + tag_scratch_used;
 	tag_scratch_used += bytes;
 	if (tag_scratch_used > tag_scratch_most)
 	{
 		tag_scratch_most = tag_scratch_used;
-		snprintf(text, sizeof(text), "halo3-xbox: pager: the tags' conversion takes %lu KB of the swap scratch (%lu KB in "
+		snprintf(text, sizeof(text), "halo3-xbox: pager: the tags' conversion takes %lu KB of its paged scratch (%lu KB in "
 			"all; its own scratch and the heap had no room)\n", (unsigned long)(bytes + 1023) / 1024,
 			(tag_scratch_used + 1023) / 1024);
 		nx_print(text);
@@ -1494,15 +1514,31 @@ static void tag_scratch_release(void)
 {
 	if (!tag_scratch_used)
 		return;
-	pager_discard(swap_scratch_address, (tag_scratch_used + 4095) & ~4095UL);
+	pager_discard(tag_scratch_address, (tag_scratch_used + 4095) & ~4095UL);
+	tag_scratch_last = (tag_scratch_used + 1023) / 1024;
 	tag_scratch_used = 0;
-	__sync_lock_release(&swap_scratch_busy);
+	if (tag_scratch_shared)
+		__sync_lock_release(&swap_scratch_busy);
+}
+
+/* BUILD 90: why a map's tags could not be converted, in ONE line the exit screen keeps (the screen shows the last
+dozen rows, and the old two lines scrolled the check's line off): the failing check's line in port/data/cache_swap.cpp,
+the tags' size, and the scratch the conversion had */
+void xbox_pager_tags_conversion_failed(unsigned long line, unsigned long size, unsigned long header, unsigned long base)
+{
+	char text[320];
+
+	snprintf(text, sizeof(text), "halo3-xbox: tags: CONVERSION FAILED, cache_swap.cpp line %lu; tags %lu KB, header %08lx, "
+		"base %08lx; own scratch %lu KB; paged scratch %s at %08lx, %lu KB last used, %lu refused (%s)\n", line,
+		size / 1024, header, base, own_scratch_last / 1024, !tag_scratch_address ? "NONE" : tag_scratch_shared ? "shared" :
+		"own", tag_scratch_address, tag_scratch_last, tag_scratch_refused, tag_scratch_why);
+	nx_print(text);
 }
 
 static void swap_scratch_register(void)
 {
 	const char *setting = port_xbox_getenv("HALO3_XBOX_SWAP_SCRATCH");
-	char text[200];
+	char text[300];
 
 	if (!pool_extra || large_paging || !block_base || (setting && setting[0] == '0') ||
 		block_used + PAGER_SWAP_SCRATCH > PAGER_BLOCKS)
@@ -1513,10 +1549,24 @@ static void swap_scratch_register(void)
 	}
 	swap_scratch_address = block_base + block_used;
 	block_used += PAGER_SWAP_SCRATCH;
+	/* BUILD 90: the tags' conversion's own addresses after it, if the area has room (else the swap scratch, shared) */
+	if (block_used + PAGER_TAG_SCRATCH <= PAGER_BLOCKS)
+	{
+		tag_scratch_address = block_base + block_used;
+		block_used += PAGER_TAG_SCRATCH;
+		tag_scratch_shared = 0;
+	}
+	else
+	{
+		tag_scratch_address = swap_scratch_address;
+		tag_scratch_shared = 1;
+	}
 	port_resource_swap_set_scratch(swap_scratch_take, swap_scratch_give, swap_scratch_failed);
 	port_cache_swap_set_paged_scratch(tag_scratch_take, tag_scratch_release);
-	snprintf(text, sizeof(text), "halo3-xbox: pager: the resource swap's scratch (a large page's visited bits; the tags' byte "
-		"swap's too when its own has no room), %lu KB of the block area at %08lx\n", PAGER_SWAP_SCRATCH / 1024, swap_scratch_address);
+	snprintf(text, sizeof(text), "halo3-xbox: pager: the resource swap's scratch (a large page's visited bits), %lu KB of the "
+		"block area at %08lx; the tags' byte swap's when its own has no room, %lu KB at %08lx (%s)\n", PAGER_SWAP_SCRATCH / 1024,
+		swap_scratch_address, (tag_scratch_shared ? PAGER_SWAP_SCRATCH : PAGER_TAG_SCRATCH) / 1024, tag_scratch_address,
+		tag_scratch_shared ? "shared: the block area has no room for its own" : "its own");
 	nx_print(text);
 }
 
@@ -1751,10 +1801,10 @@ unsigned long xbox_pager_scratch(void *begin, unsigned long size)
 	const unsigned long bottom_end = pool_window + pool_bytes - frames_bytes, from = (unsigned long)begin;
 
 	if (!pool_extra)
-		return size;
+		return own_scratch_last = size;
 	if (from >= bottom_end)
-		return 0;
-	return size < bottom_end - from ? size : bottom_end - from;
+		return own_scratch_last = 0;
+	return own_scratch_last = size < bottom_end - from ? size : bottom_end - from;
 }
 
 /* FIT64 MAP MEMORY (fit64_map_memory.py): the map's own entry in HALO3_XBOX_TAG_MEMORY_MAPS ("deadlock=4224

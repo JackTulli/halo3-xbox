@@ -370,6 +370,8 @@ void xr_state_alpha_test(long reference);
 void xr_state_combine(int combine, int textured);
 /* the stage constants XR_COMBINE_CHANGE_COLOR_2 and _4 multiply by: two or four colours */
 void xr_state_combine_change_colors(int count, const float colors[4][3]);
+/* (build 93) XR_COMBINE_CHUD_SIMPLE's colours: primary, secondary, highlight (red, green, blue, 0 to 1) */
+void xr_state_combine_chud_colors(const float colors[3][3]);
 /* binds the texture to the stage (NULL: none) with its filter and addressing */
 void xr_state_texture(unsigned long stage, const struct xr_texture *texture, int filter, int address_u, int address_v);
 /* the vertex attribute arrays off, for vertices sent in the push buffer */

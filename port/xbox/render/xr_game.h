@@ -82,6 +82,10 @@ void xr_game_draw_screen(long primitive, const void *vertices, long vertex_count
 	long blend_mode, long filter_mode, long address_mode, long shader);
 /* (not one of the game's explicit shaders: the vertices' colour alone, its alpha times the texture's alpha) */
 #define XR_GAME_SHADER_TEXTURE_ALPHA 1000
+/* (build 93) (the HUD's chud_simple: primary * green + secondary * (1 - green) + highlight * blue, the colours
+xr_game_set_chud_colors's; the alpha the texture's times the vertices') */
+#define XR_GAME_SHADER_CHUD_SIMPLE 1001
+void xr_game_set_chud_colors(const float colors[3][3]);
 
 /* ---------- meshes (render_mesh_part)
 
