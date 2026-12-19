@@ -333,6 +333,14 @@ void xr_game_set_window(long x0, long y0, long x1, long y1, long screen_width, l
 	xr_set_scissor(viewport->left, viewport->top, viewport->right, viewport->bottom);
 }
 
+/* (build 93) the colours of the next XR_GAME_SHADER_CHUD_SIMPLE draw: primary, secondary, highlight */
+static float chud_colors[3][3];
+
+void xr_game_set_chud_colors(const float colors[3][3])
+{
+	memcpy(chud_colors, colors, sizeof(chud_colors));
+}
+
 void xr_game_draw_screen(long primitive, const void *vertices, long vertex_count, const void *texture_header,
 	long blend_mode, long filter_mode, long address_mode, long shader)
 {
@@ -384,7 +392,24 @@ void xr_game_draw_screen(long primitive, const void *vertices, long vertex_count
 	default:
 		break;
 	}
-	state.combine = shader == XR_GAME_SHADER_TEXTURE_ALPHA ? XR_COMBINE_ALPHA_TEXTURE : XR_COMBINE_MODULATE;
+	/* (build 93) XR_GAME_SHADER_CHUD_SIMPLE: the HUD's chud_simple, its three colours the stages' constants. An
+	alpha-only texture whose colour the header makes 0 (black on the Xbox 360, white as the NV2A's A8) has green and
+	blue 0 there: the secondary colour alone */
+	state.combine = shader == XR_GAME_SHADER_TEXTURE_ALPHA ? XR_COMBINE_ALPHA_TEXTURE :
+		shader == XR_GAME_SHADER_CHUD_SIMPLE ? XR_COMBINE_CHUD_SIMPLE : XR_COMBINE_MODULATE;
+	if (state.combine == XR_COMBINE_CHUD_SIMPLE)
+	{
+		float colors[3][3];
+		int channel;
+
+		for (channel = 0; channel < 3; channel++)
+		{
+			colors[0][channel] = state.texture->black ? chud_colors[1][channel] : chud_colors[0][channel];
+			colors[1][channel] = chud_colors[1][channel];
+			colors[2][channel] = state.texture->black ? 0.0f : chud_colors[2][channel];
+		}
+		xr_state_combine_chud_colors(colors);
+	}
 	/* a texture whose colour is 0 (the menus' dimming panels): black, however the vertices are tinted */
 	if (state.combine == XR_COMBINE_MODULATE && state.texture->black)
 		state.combine = XR_COMBINE_BLACK;

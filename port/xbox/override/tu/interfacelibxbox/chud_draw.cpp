@@ -918,6 +918,9 @@ static void port_xbox_hud_cache_find(int held, const s_widget_geometry *geometry
     *store = &port_xbox_hud_cache.points[entry->first];
 }
 
+// (build 93) chud_simple's three colours for the renderer's shader 1001 (XR_GAME_SHADER_CHUD_SIMPLE, xr_game.c)
+extern "C" void xr_game_set_chud_colors(const float colors[3][3]);
+
 static void port_xbox_chud_draw(s_widget_geometry *geometry, const real_matrix4x3 *matrix, bool mirror_x, bool mirror_y,
     long address_mode)
 {
@@ -983,6 +986,26 @@ static void port_xbox_chud_draw(s_widget_geometry *geometry, const real_matrix4x
         float value = tinted ? tint->n[channel] : 1.0f;
         value = value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value;
         color |= (unsigned long)(value * 255.0f + 0.5f) << (16 - 8 * channel);
+    }
+    // (build 93) chud_simple (shader 0) as Bungie's chud_simple.hlsl: background = A * g + B * (1 - g), toward the
+    // flash colour D by scalar A; + C * b; the alpha the texture's times scalar F (the vertices' alpha). The single
+    // tint above (A, or white where A is black) missed B, C and D: the motion tracker's disc (blue full: + C) came
+    // out solid blue, and widgets the flash colour draws came out white.
+    const bool simple = shader == 0;
+    if (simple)
+    {
+        float flash = render->chud_scalar_output_abcd.i;
+        flash = !(flash > 0.0f) ? 0.0f : flash > 1.0f ? 1.0f : flash;
+        float colors[3][3];
+        for (long channel = 0; channel < 3; channel++)
+        {
+            const float flashed = render->chud_color_outputs[3].n[channel] * flash;
+            colors[0][channel] = render->chud_color_outputs[0].n[channel] * (1.0f - flash) + flashed;
+            colors[1][channel] = render->chud_color_outputs[1].n[channel] * (1.0f - flash) + flashed;
+            colors[2][channel] = render->chud_color_outputs[2].n[channel];
+        }
+        xr_game_set_chud_colors(colors);
+        color = (color & 0xFF000000UL) | 0x00FFFFFFUL;
     }
     // The damage overlay's last pass (shader 23, directional_damage_apply): the Xbox 360 bent the HUD's damage target
     // (shader 6's glows toward each hit, which nothing draws here) through the curvature map. Drawn as its own texture
@@ -1136,7 +1159,9 @@ static void port_xbox_chud_draw(s_widget_geometry *geometry, const real_matrix4x
             if (count)
                 xr_game_draw_screen(13 /* a quad list */, vertices, count, (const void *)texture.get_d3d_texture(),
                     3 /* alpha blended */, 2 /* bilinear */, address_mode,
-                    meter || shader == 23 ? 1000 /* the colour alone, shaped by the texture's alpha */ : 2 /* the default screen shader */);
+                    meter || shader == 23 ? 1000 /* the colour alone, shaped by the texture's alpha */ :
+                    simple ? 1001 /* (build 93) chud_simple's colours (XR_GAME_SHADER_CHUD_SIMPLE) */ :
+                    2 /* the default screen shader */);
         }
     }
     if (projection_held)

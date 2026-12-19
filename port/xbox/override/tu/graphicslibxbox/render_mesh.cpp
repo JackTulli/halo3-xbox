@@ -1297,9 +1297,90 @@ static long port_xbox_name_ids[k_port_xbox_name_count] =
 #define PORT_XBOX_ENGINE_STRINGS 1882
 #define PORT_XBOX_NAME_CHUNK 0x4000
 
+// (build 92) The motion tracker's art (ui\chud\bitmaps\motion_tracker): its tag's index, found by name in the map's
+// tag name table as it loads (the table's strings are in tag order; the name's entry in the index table is checked);
+// NONE where it is not there. Build 92 drew that bitmap's widgets by the texture's green alone; since build 93 every
+// chud_simple widget is drawn as Bungie's shader draws it (chud_draw.cpp, xr_core.c XR_COMBINE_CHUD_SIMPLE) and nothing
+// reads this any more: it stays only so that the source builds the programs that were tested (its log line too).
+extern "C" { long port_xbox_chud_tracker_tag = NONE; }
+
+static void port_xbox_tag_names_load(const s_cache_file_header *header, char *chunk, long chunk_size)
+{
+    static const char tracker[] = "ui\\chud\\bitmaps\\motion_tracker";
+    port_xbox_chud_tracker_tag = NONE;
+    if (!header || header->tag_name_count <= 0 || header->tag_name_buffer_size <= 0)
+    {
+        xr_log("HUD: the map has no tag name table");
+        return;
+    }
+    const long size = header->tag_name_buffer_size;
+    const long table = (long)header->tag_name_buffer_offset;
+    char current[64];
+    long length = 0, index = 0, start = 0, found = NONE, found_offset = 0;
+    bool too_long = false;
+    for (long at = 0; at < size && found == NONE; at += chunk_size)
+    {
+        const long wanted = size - at < chunk_size ? size - at : chunk_size;
+        // (whole 4 KB pieces, in the debug section, as the string table's reads)
+        const long rounded = (wanted + 4095) & ~4095L;
+        if (!cache_file_blocking_read(0, table + at, rounded, chunk))
+        {
+            xr_log("HUD: the tag name table could not be read at %ld", at);
+            return;
+        }
+        for (long offset = 0; offset < wanted; offset++)
+        {
+            const char c = chunk[offset];
+            if (c)
+            {
+                if (length < (long)sizeof(current) - 1)
+                    current[length++] = c;
+                else
+                    too_long = true;
+                continue;
+            }
+            current[length] = 0;
+            if (!too_long && strcmp(current, tracker) == 0)
+            {
+                found = index;
+                found_offset = start;
+                break;
+            }
+            index++;
+            start = at + offset + 1;
+            length = 0;
+            too_long = false;
+        }
+    }
+    if (found == NONE || found >= header->tag_name_count)
+    {
+        xr_log("HUD: no motion tracker art among the map's %ld tag names", (long)header->tag_name_count);
+        return;
+    }
+    const long entry = (long)header->tag_name_indices_offset + found * 4;
+    const long piece = entry & ~4095L;
+    if (!cache_file_blocking_read(0, piece, 4096, chunk))
+    {
+        xr_log("HUD: the tag name index could not be read at %ld", entry);
+        return;
+    }
+    const unsigned long value = *(const unsigned long *)(chunk + (entry - piece));
+    const unsigned long swapped = (value >> 24) | ((value >> 8) & 0xFF00UL) | ((value << 8) & 0xFF0000UL) | (value << 24);
+    if (value != (unsigned long)found_offset && swapped != (unsigned long)found_offset)
+    {
+        xr_log("HUD: the motion tracker art's name is not tag %ld's (%lx, the name at %lx)", found, value,
+            (unsigned long)found_offset);
+        return;
+    }
+    port_xbox_chud_tracker_tag = found;
+    xr_log("HUD: the motion tracker art is tag %ld (drawn by its green)", found);
+}
+
 extern "C" void port_xbox_render_names_load(const s_cache_file_header *header)
 {
     static char chunk[PORT_XBOX_NAME_CHUNK];
+    // (build 92) the motion tracker art's tag
+    port_xbox_tag_names_load(header, chunk, PORT_XBOX_NAME_CHUNK);
     for (long name = 0; name < k_port_xbox_name_count; name++)
         port_xbox_name_ids[name] = NONE;
     // (the map's name, for its sky dome: xr_game.c)

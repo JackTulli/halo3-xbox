@@ -672,6 +672,44 @@ void xr_state_combine_change_colors(int count, const float colors[4][3])
 	}
 	xr_push_end(p);
 }
+/* (build 93) XR_COMBINE_CHUD_SIMPLE's stage constants: stage 0 the dot products' (0, 1, 0) and (0, 0, 1), stage 1
+the primary and secondary colours, stage 2 the highlight */
+void xr_state_combine_chud_colors(const float colors[3][3])
+{
+	unsigned long factors[2][8], packed[3], *p;
+	int stage, index, channel;
+
+	for (index = 0; index < 3; index++)
+	{
+		packed[index] = 0xFFUL << 24;
+		for (channel = 0; channel < 3; channel++)
+		{
+			float value = colors[index][channel];
+
+			value = !(value > 0.0f) ? 0.0f : value > 1.0f ? 1.0f : value;
+			packed[index] |= (unsigned long)(value * 255.0f + 0.5f) << (16 - 8 * channel);
+		}
+	}
+	memset(factors, 0, sizeof(factors));
+	factors[0][0] = 0xFF00FF00UL;
+	factors[1][0] = 0xFF0000FFUL;
+	factors[0][1] = packed[0];
+	factors[1][1] = packed[1];
+	factors[0][2] = packed[2];
+	if (state.factors_known && !memcmp(factors, state.factors, sizeof(factors)))
+		return;
+	memcpy(state.factors, factors, sizeof(factors));
+	state.factors_known = 1;
+	p = xr_push_begin(18);
+	for (index = 0; index < 2; index++)
+	{
+		p[0] = XR_METHOD(8, index ? NV097_SET_COMBINER_FACTOR1 : NV097_SET_COMBINER_FACTOR0);
+		for (stage = 0; stage < 8; stage++)
+			p[1 + stage] = factors[index][stage];
+		p += 9;
+	}
+	xr_push_end(p);
+}
 /* XR_COMBINE_LIGHTMAP's second stage: 2 * R0 * colour; the alpha is R0's (times one) */
 static const unsigned long lightmap_second[4] = { 0x0C040000UL, 0x1C300000UL, 0x000100C0UL, 0x000000C0UL };
 
@@ -706,6 +744,31 @@ void xr_state_combine(int combine, int textured)
 			p = xr_push1(p, NV097_SET_COMBINER_COLOR_OCW + 4 * stage, stages[stage][2]);
 			p = xr_push1(p, NV097_SET_COMBINER_ALPHA_OCW + 4 * stage, stages[stage][3]);
 		}
+		p = push_final(p, 0x00001C80UL);
+		xr_push_end(p);
+		return;
+	}
+	/* (build 93) the HUD's chud_simple, as Bungie's chud_simple.hlsl: primary * g + secondary * (1 - g) + highlight *
+	b (the flash folded into primary and secondary by the caller), the alpha T0.a * V0.a. Stage 0: R0 = T0.(0, 1, 0),
+	R1 = T0.(0, 0, 1) (the dot products, 0x2000 and 0x1000, put green and blue in all three), R0.a = T0.a * V0.a;
+	stage 1: R0 = R0 * primary + (1 - R0) * secondary; stage 2: R0 = R1 * highlight + R0 * one. The colours are the
+	stages' own constants (0x1000, 0x10000), sent by xr_state_combine_chud_colors */
+	if (combine == XR_COMBINE_CHUD_SIMPLE)
+	{
+		p = xr_push_begin(29);
+		p = xr_push1(p, NV097_SET_COMBINER_CONTROL, 3UL | 0x1000UL | 0x10000UL);
+		p = xr_push1(p, NV097_SET_COMBINER_COLOR_ICW, 0x08010802UL);
+		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_ICW, 0x18140000UL);
+		p = xr_push1(p, NV097_SET_COMBINER_COLOR_OCW, 0x000030CDUL);
+		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_OCW, 0x000000C0UL);
+		p = xr_push1(p, NV097_SET_COMBINER_COLOR_ICW + 4, 0x0C012C02UL);
+		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_ICW + 4, 0);
+		p = xr_push1(p, NV097_SET_COMBINER_COLOR_OCW + 4, 0x00000C00UL);
+		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_OCW + 4, 0);
+		p = xr_push1(p, NV097_SET_COMBINER_COLOR_ICW + 8, 0x0D010C20UL);
+		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_ICW + 8, 0);
+		p = xr_push1(p, NV097_SET_COMBINER_COLOR_OCW + 8, 0x00000C00UL);
+		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_OCW + 8, 0);
 		p = push_final(p, 0x00001C80UL);
 		xr_push_end(p);
 		return;
