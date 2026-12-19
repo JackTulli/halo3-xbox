@@ -1,4 +1,4 @@
-# deadlock: build 89's texture raises on 128 MB (choose89.py), 33 textures for about 3448 KB of the 3448 KB codec 9 freed (less the reserve and the look's own cost).
+# deadlock: build 91's texture raises (chosen as build 89's) on 128 MB (choose89.py), 44 textures for about 4612 KB of the 4612 KB codec 9 freed (less the reserve and the look's own cost).
 # FIRST among the options: --side (and on 64 MB --weapon-side for weapons) win as the first match.
 # the guns players start with, the arms, the Spartan
 --side=objects\weapons\rifle\assault_rifle\bitmaps\assault_rifle=512
@@ -6,6 +6,7 @@
 --side=objects\weapons\pistol\magnum\bitmaps\magnum=512
 --side=objects\weapons\rifle\smg\bitmaps\smg=512
 --side=objects\characters\masterchief\fp\bitmaps\efp_arms_x=512
+--side=objects\characters\masterchief\bitmaps\masterchief=512
 # the level's surfaces
 --side=levels\multi\deadlock\bitmaps\deadlock_cliff_rock_dif=512
 --side=levels\multi\deadlock\bitmaps\deadlock_concrete_floor_a_dif=512
@@ -19,10 +20,20 @@
 --side=levels\multi\deadlock\bitmaps\deadlock_concrete_wall_a_trim_dif=512
 --side=levels\multi\deadlock\bitmaps\deadlock_tree_barkc=512
 --side=levels\multi\deadlock\bitmaps\deadlock_big_pipe_dif=512
+--side=levels\multi\deadlock\bitmaps\deadlock_canopyb=512
+--side=levels\multi\deadlock\bitmaps\deadlock_garage_door=512
+--side=levels\multi\deadlock\bitmaps\hb_lightfix_02=512
+--side=levels\multi\deadlock\bitmaps\hb_lightfix_02_self_illum=256
+--side=levels\multi\deadlock\bitmaps\deadlock_big_pipe_bracket_dif=512
+--side=levels\solo\040_voi\bitmaps\metals\metal_doodad_a_illum=256
+--side=objects\levels\multi\deadlock\bitmaps\deadlock_sam=256
+--side=levels\solo\020_base\bitmaps\hb_lightfix_01_self_illum=256
+--side=objects\levels\multi\deadlock\bitmaps\deadlock_switch=256
 --side=levels\solo\020_base\bitmaps\hb_lightfix_03_self_illum=256
+--side=levels\solo\020_base\bitmaps\hb_lightfix_05_self_illum=256
 # other weapons, vehicles, the map's objects
---side=objects\weapons\multiplayer\flag\bitmaps\flag_beta=128
 --side=objects\weapons\multiplayer\flag\bitmaps\flag_test_cc=64
+--side=objects\weapons\rifle\beam_rifle\bitmaps\beam_rifle=128
 --side=objects\weapons\grenade\plasma_grenade\bitmaps\plasma_grenade_illum=64
 --side=objects\weapons\grenade\plasma_grenade\bitmaps\plasma_grenade_decal=64
 --side=objects\weapons\grenade\claymore_grenade\bitmaps\claymore_grenade_illum=64

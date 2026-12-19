@@ -1,4 +1,4 @@
-# guardian: build 89's texture raises on 64 MB (choose89.py), 34 textures for about 1436 KB of the 1437 KB codec 9 freed (less the reserve and the look's own cost).
+# guardian: build 91's texture raises (chosen as build 89's) on 64 MB (choose89.py), 31 textures for about 1320 KB of the 1321 KB codec 9 freed (less the reserve and the look's own cost).
 # FIRST among the options: --side (and on 64 MB --weapon-side for weapons) win as the first match.
 # the guns players start with, the arms, the Spartan
 --weapon-side=objects\weapons\rifle\assault_rifle\bitmaps\assault_rifle=256
@@ -7,7 +7,7 @@
 --weapon-side=objects\weapons\rifle\smg\bitmaps\smg=256
 --side=objects\characters\masterchief\fp\bitmaps\efp_mp_arms_x=256
 --side=objects\characters\masterchief\fp\bitmaps\efp_arms_x=256
---side=objects\characters\masterchief\bitmaps\mp_masterchief=256
+--side=objects\characters\masterchief\bitmaps\mp_masterchief=128
 --side=objects\characters\masterchief\bitmaps\masterchief=256
 # the level's surfaces
 --side=levels\multi\guardian\bitmaps\guardian_centerplaform_floor_dif=128
@@ -15,9 +15,6 @@
 --side=levels\multi\guardian\bitmaps\guardian_floor_liftroom_a_dif=512
 --side=levels\multi\guardian\bitmaps\guardian_wall_a_dif=512
 --side=levels\multi\guardian\bitmaps\guardian_metal_generic_dif=256
---side=levels\multi\guardian\bitmaps\guardian_glass_liftroom_dif=128
---side=levels\multi\guardian\bitmaps\guardian_outside_finger_a_dif=256
---side=levels\solo\040_voi\bitmaps\lights\light_volume_a=128
 # other weapons, vehicles, the map's objects
 --weapon-side=objects\weapons\grenade\plasma_grenade\bitmaps\plasma_grenade_illum=64
 --weapon-side=objects\weapons\rifle\sniper_rifle\bitmaps\sniper_rifle_scope_screen_luminous=64

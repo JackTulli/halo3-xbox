@@ -1,15 +1,19 @@
-# zanzibar: build 89's texture raises on 128 MB (choose89.py), 16 textures for about 1296 KB of the 1296 KB codec 9 freed (less the reserve and the look's own cost).
+# zanzibar: build 91's texture raises (chosen as build 89's) on 128 MB (choose89.py), 20 textures for about 2308 KB of the 2308 KB codec 9 freed (less the reserve and the look's own cost).
 # FIRST among the options: --side (and on 64 MB --weapon-side for weapons) win as the first match.
 # the guns players start with, the arms, the Spartan
 --side=objects\weapons\rifle\assault_rifle\bitmaps\assault_rifle=512
 --side=objects\weapons\rifle\battle_rifle\bitmaps\battle_rifle=512
+--side=objects\weapons\pistol\magnum\bitmaps\magnum=512
 # the level's surfaces
 --side=levels\multi\zanzibar\bitmaps\beach_rock_rough=512
 --side=levels\multi\zanzibar\bitmaps\metal_floorplate_a_01=512
 --side=levels\multi\zanzibar\bitmaps\metal_floorplate_b_01=512
---side=levels\multi\zanzibar\bitmaps\hb_lightfix_03_self_illum=256
+--side=levels\multi\zanzibar\bitmaps\seawallpavingstones_diff=512
+--side=levels\multi\zanzibar\bitmaps\zan_metal_red_streak_topcrud_a_dif=512
+--side=levels\multi\zanzibar\bitmaps\metal_doodad_a=512
 # other weapons, vehicles, the map's objects
 --side=objects\weapons\multiplayer\flag\bitmaps\flag_test_cc=64
+--side=objects\weapons\rifle\beam_rifle\bitmaps\beam_rifle=128
 --side=objects\weapons\grenade\plasma_grenade\bitmaps\plasma_grenade_illum=64
 --side=objects\weapons\grenade\plasma_grenade\bitmaps\plasma_grenade_decal=64
 --side=objects\weapons\grenade\claymore_grenade\bitmaps\claymore_grenade_illum=64

@@ -7,6 +7,15 @@
 # the HUD and the menus: 128, halved twice more over 32 (a 64 MB console's menu is the cut-down one)
 --ui-side=128
 --ui-halve=2
+# build 91: the crosshairs sharper (the user: the freed room goes to them before anything else): the reticle
+# sheets, the vehicles' reticles and the scopes' reticle elements at the 128 MB game's sizes (twice the 64 MB game's
+# before; 128, two halvings, left them a blur), about 120 KB of video memory a map, the first match. The retail sizes
+# (512) would take about 640 KB a map, which only the tag memory could give: High Ground already thrashes 64 KB under
+# build 89's 3840 KB (rig), and Last Resort has no room at all.
+--side=ui\chud\bitmaps\hud_reticles=256
+--side=ui\chud\bitmaps\hud_vehicle_reticles=256
+--side=ui\chud\bitmaps\scopes\*_elements=64
+--side=ui\chud\bitmaps\scopes\spartan_laser_reticule=128
 --side=ui\halox\common\common_bitmaps\emblems=none
 --side=ui\halox\start_menu\panes\common\start_menu_emblems_ui=none
 --side=ui\halox\director\*=none
@@ -32,9 +41,9 @@
 --drop-flocks
 --drop-unplaced-fp
 --keep-weapons=assault_rifle,battle_rifle,magnum,smg,flag,ball,assault_bomb
-# the Spartan with one permutation of each armour region; no dual wielding; the Spartan's vehicle and sword modes
+# the Spartan with one permutation of each armour region; the Spartan's vehicle and sword modes (build 91: dual
+# wielding back, its animations too: they page from the hard disk like the rest)
 --one-permutation=objects\characters\masterchief\mp_masterchief\mp_masterchief
---no-dual-wield
 --drop-animations=objects\characters\masterchief\masterchief=mongoose_*,turret_*,*:turret,*:sword
 # (--tags-trim, 256 KB of tag section, only where it works: Epitaph's salvation64.args. On Valhalla, Construct and
 # Narrows h3x_tagpack.py stops at a word outside the tables that points below the moved part.)

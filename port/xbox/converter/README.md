@@ -83,13 +83,16 @@ For each map the converter runs the repository's own tools with the options the 
   [port/xbox/tools64](../tools64), the copy of the tools they were made and tested with, which also cuts objects
   out and trims the tag section (1.0.0 ran the 64 MB recipes with `tools/` and stopped at Valhalla). Since 1.5.0
   the 64 MB maps have the 128 MB game's look (lightmap exposure, Guardian's and High Ground's own), and the sheen
-  masks only where they fit (Guardian, Epitaph).
+  masks only where they fit (Guardian, Epitaph). Since 1.6.0 they have dual wielding again (its animations page
+  from the hard disk like the rest) and the crosshairs at the 128 MB game's sizes; Last Resort's decorators, which
+  the 64 MB disc never draws, keep their tags but no data.
 - Each multiplayer map then raises some textures into the memory its smaller animations leave: the guns players
   start with, the arms and the Spartan first, then the level's own (`look/raises`, chosen for each map and console
-  by what was left; on 64 MB The Pit, Snowbound and Last Resort had no room).
-- [h3x_animpack.py](../tools/h3x_animpack.py) packs the map's animations smaller: multiplayer maps within 0.1 degree
-  and 0.5 mm of the original at every frame (codec 10), the campaign and the main menu without loss (codec 9). Its
-  arithmetic is plain Python, float32 step by step, so every computer writes the same bytes.
+  by what was left; on 64 MB only Construct, Guardian and Epitaph have room since the crosshairs and dual wielding).
+- [h3x_animpack.py](../tools/h3x_animpack.py) packs the map's animations smaller: multiplayer maps within 2 degrees
+  and 10 mm of the original at every frame, first-person animations within a quarter of that (0.5 degree, 2.5 mm)
+  (codec 10), the campaign and the main menu without loss (codec 9). Its arithmetic is plain Python, float32 step by
+  step, so every computer writes the same bytes.
 - [h3x_sound.py](../tools/h3x_sound.py) transcodes the map's sounds into a bank the console streams.
 - The checksum salt the converted maps need is read from your disc's `default.xex`
   ([xex_salt.py](xex_salt.py)).
@@ -101,15 +104,16 @@ certificate, as [xbe_flags.py](../tools/xbe_flags.py) writes it at link time), a
 
 The pages are compressed with zlib 1.3 ([port/xbox/tools/zlib](../tools/zlib), zlib licence) on every system,
 so every copy of the converter writes the same files. The converted maps and banks are byte for byte those of
-the build 89 discs (128 MB: build 89's multiplayer maps, build 88's campaign and main menu; 64 MB: build 89's
-multiplayer maps, build 88's main menu), except the 128 MB main menu, where a newer tool keeps one first-person
+the build 91 and 93 discs (128 MB: build 91's multiplayer maps, build 88's campaign and main menu; 64 MB: build
+91's multiplayer maps, build 88's main menu), except the 128 MB main menu, where a newer tool keeps one first-person
 plasma rifle texture a little larger (20 KB).
 
 ## Building the packages
 
 The converter runs from this folder as it is: `python3 converter_main.py`. The packages add the console
-programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.5.0
-build 89's, which read the packed animations; older programs cannot) and the two
+programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.6.0
+build 93's, which draw the HUD as Bungie's shaders do; since 1.5.0 the programs read the packed animations, older
+ones cannot) and the two
 libraries (`port/xbox/lib`: `h3x_sound_dsp` from [h3x_sound_dsp.c](../tools/h3x_sound_dsp.c) with
 `port/sdk/audio/xma_decoder.c`, and `h3x_deflate` from [h3x_deflate.c](../tools/h3x_deflate.c) with the zlib
 sources). The Windows package is a PyInstaller folder (`--windowed --collect-all tkinterdnd2 --collect-data

@@ -24,3 +24,8 @@
 --cut-forge-only=objects\equipment\regenerator*
 --keep=objects\gear\human\military\sandbag_*
 --keep=objects\gear\human\military\crate_packing_giant\*
+# BUILD 91: the decorators' resources (grass, vines, barnacles: 122 KB of the memory part, all of them required)
+# without data: the 64 MB disc never draws decorators (HALO3_XBOX_DECORATORS=0, so their distance is 0), and the
+# crosshairs at the 128 MB game's sizes (+118 KB) would otherwise leave Last Resort under the margin (it keeps
+# build 89's 2816 KB of tag memory: at 2688 KB it paged four times as much on the rig). The tags stay.
+--drop=levels\shared\decorators\*

@@ -1,4 +1,4 @@
-# cyberdyne: build 89's texture raises on 128 MB (choose89.py), 23 textures for about 3740 KB of the 3740 KB codec 9 freed (less the reserve and the look's own cost).
+# cyberdyne: build 91's texture raises (chosen as build 89's) on 128 MB (choose89.py), 26 textures for about 4780 KB of the 4780 KB codec 9 freed (less the reserve and the look's own cost).
 # FIRST among the options: --side (and on 64 MB --weapon-side for weapons) win as the first match.
 # the guns players start with, the arms, the Spartan
 --side=objects\weapons\rifle\assault_rifle\bitmaps\assault_rifle=512
@@ -6,13 +6,16 @@
 --side=objects\weapons\pistol\magnum\bitmaps\magnum=512
 --side=objects\weapons\rifle\smg\bitmaps\smg=512
 --side=objects\characters\masterchief\fp\bitmaps\efp_arms_x=512
+--side=objects\characters\masterchief\bitmaps\masterchief=512
 # the level's surfaces
 --side=levels\multi\cyberdyne\bitmaps\cyberdyne_concrete_wall_c_dif=1024
 --side=levels\multi\cyberdyne\bitmaps\cyberdyne_wall_concrete_sections_universal_dif=1024
 --side=levels\multi\cyberdyne\bitmaps\cyberdyne_modular_piece_brace_dif=1024
 --side=levels\multi\cyberdyne\bitmaps\cyberdyne_modular_piece_trim_dif=1024
+--side=levels\multi\deadlock\bitmaps\deadlock_concrete_wall_a_dif=1024
 --side=levels\solo\010_jungle\bitmaps\foliage\tree_bark=512
---side=levels\solo\020_base\bitmaps\hb_metal_trim_01_diff=512
+--side=levels\solo\020_base\bitmaps\hb_metal_painted_red_pillar_unwrap_a=512
+--side=levels\solo\040_voi\bitmaps\metals\metal_doodad_a_illum=256
 # other weapons, vehicles, the map's objects
 --side=objects\weapons\multiplayer\flag\bitmaps\flag_test_cc=64
 --side=objects\weapons\support_low\sentinel_gun\bitmaps\sentinel_beam_illum=64

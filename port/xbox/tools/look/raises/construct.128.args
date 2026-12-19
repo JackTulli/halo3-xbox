@@ -1,16 +1,19 @@
-# construct: build 89's texture raises on 128 MB (choose89.py), 21 textures for about 3076 KB of the 3076 KB codec 9 freed (less the reserve and the look's own cost).
+# construct: build 91's texture raises (chosen as build 89's) on 128 MB (choose89.py), 24 textures for about 4096 KB of the 4096 KB codec 9 freed (less the reserve and the look's own cost).
 # FIRST among the options: --side (and on 64 MB --weapon-side for weapons) win as the first match.
 # the guns players start with, the arms, the Spartan
 --side=objects\weapons\rifle\assault_rifle\bitmaps\assault_rifle=512
 --side=objects\weapons\rifle\battle_rifle\bitmaps\battle_rifle=512
 --side=objects\weapons\pistol\magnum\bitmaps\magnum=512
 --side=objects\weapons\rifle\smg\bitmaps\smg=512
+--side=objects\characters\masterchief\fp\bitmaps\efp_arms_x=512
+--side=objects\characters\masterchief\bitmaps\masterchief=512
 # the level's surfaces
 --side=levels\multi\construct\bitmaps\con_panel_wall_diffuse=1024
 --side=levels\multi\construct\bitmaps\deck_floor2_dif=1024
+--side=levels\multi\construct\bitmaps\panel_080_wall_back02_diffuse=1024
+--side=levels\solo\070_waste\bitmaps\waste_panel_trim=1024
 # other weapons, vehicles, the map's objects
 --side=objects\weapons\multiplayer\flag\bitmaps\flag_test_cc=64
---side=objects\weapons\rifle\beam_rifle\bitmaps\beam_rifle=128
 --side=objects\weapons\grenade\plasma_grenade\bitmaps\plasma_grenade_illum=64
 --side=objects\weapons\grenade\plasma_grenade\bitmaps\plasma_grenade_decal=64
 --side=objects\weapons\grenade\claymore_grenade\bitmaps\claymore_grenade_illum=64

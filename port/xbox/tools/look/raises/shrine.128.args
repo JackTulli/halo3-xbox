@@ -1,4 +1,4 @@
-# shrine: build 89's texture raises on 128 MB (choose89.py), 34 textures for about 4280 KB of the 4280 KB codec 9 freed (less the reserve and the look's own cost).
+# shrine: build 91's texture raises (chosen as build 89's) on 128 MB (choose89.py), 38 textures for about 5376 KB of the 5376 KB codec 9 freed (less the reserve and the look's own cost).
 # FIRST among the options: --side (and on 64 MB --weapon-side for weapons) win as the first match.
 # the guns players start with, the arms, the Spartan
 --side=objects\weapons\rifle\assault_rifle\bitmaps\assault_rifle=512
@@ -11,11 +11,15 @@
 --side=levels\multi\shrine\bitmaps\forerunner\panel_wallsection_dif=1024
 --side=levels\multi\shrine\bitmaps\forerunner\obelisk_dif=1024
 --side=levels\multi\shrine\bitmaps\human\hev1_dif=1024
+--side=levels\multi\shrine\bitmaps\decor_strip_dif=1024
+--side=objects\vehicles\phantom\bitmaps\phantom_diffuse=512
 --side=shaders\default_bitmaps\bitmaps\clouds_a=256
 --side=shaders\default_bitmaps\bitmaps\clouds_b=256
 # other weapons, vehicles, the map's objects
---side=objects\weapons\multiplayer\flag\bitmaps\flag_test_cc=128
---side=objects\weapons\rifle\beam_rifle\bitmaps\beam_rifle=512
+--side=objects\weapons\support_high\flak_cannon\bitmaps\flak_cannon=512
+--side=objects\weapons\support_high\rocket_launcher\bitmaps\rocket_launcher=512
+--side=objects\weapons\multiplayer\flag\bitmaps\flag_beta=512
+--side=objects\weapons\multiplayer\flag\bitmaps\flag_test_cc=64
 --side=objects\weapons\support_low\sentinel_gun\bitmaps\sentinel_beam_illum=64
 --side=objects\weapons\turret\missile_pod\bitmaps\missile_pod_illum=64
 --side=objects\weapons\grenade\firebomb_grenade\bitmaps\firebomb_grenade_illum=64
@@ -27,8 +31,8 @@
 --side=objects\weapons\grenade\frag_grenade\bitmaps\frag_grenade_illum=64
 --side=objects\levels\solo\020_base\bitmaps\computer_screen=256
 --side=objects\characters\masterchief\bitmaps\masterchief_illum=64
+--side=objects\characters\monitor\bitmaps\monitor_diffuse=128
 --side=objects\vehicles\banshee\bitmaps\banshee_illum=64
---side=objects\vehicles\ghost\bitmaps\ghost_illum=64
 --side=objects\levels\multi\shrine\behemoth\bitmaps\bohemeth_console_illum=64
 --side=objects\levels\solo\020_base\bitmaps\computer_briefcase_illum=64
 --side=objects\levels\solo\020_base\bitmaps\computer_screen_illum=64

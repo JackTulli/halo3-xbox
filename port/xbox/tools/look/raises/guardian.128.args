@@ -1,4 +1,4 @@
-# guardian: build 89's texture raises on 128 MB (choose89.py), 24 textures for about 3788 KB of the 3788 KB codec 9 freed (less the reserve and the look's own cost).
+# guardian: build 91's texture raises (chosen as build 89's) on 128 MB (choose89.py), 28 textures for about 4840 KB of the 4840 KB codec 9 freed (less the reserve and the look's own cost).
 # FIRST among the options: --side (and on 64 MB --weapon-side for weapons) win as the first match.
 # the guns players start with, the arms, the Spartan
 --side=objects\weapons\rifle\assault_rifle\bitmaps\assault_rifle=512
@@ -6,11 +6,12 @@
 --side=objects\weapons\pistol\magnum\bitmaps\magnum=512
 --side=objects\weapons\rifle\smg\bitmaps\smg=512
 --side=objects\characters\masterchief\fp\bitmaps\efp_arms_x=512
+--side=objects\characters\masterchief\bitmaps\masterchief=512
 # the level's surfaces
 --side=levels\multi\guardian\bitmaps\guardian_centerplaform_floor_dif=1024
 --side=levels\multi\guardian\bitmaps\guardian_floor_a_dif=1024
+--side=levels\multi\guardian\bitmaps\guardian_floor_liftroom_a_dif=1024
 --side=levels\multi\guardian\bitmaps\guardian_outside_finger_a_dif=1024
---side=levels\solo\070_waste\bitmaps\waste_panel_trim=1024
 # other weapons, vehicles, the map's objects
 --side=objects\weapons\multiplayer\flag\bitmaps\flag_beta=512
 --side=objects\weapons\multiplayer\flag\bitmaps\flag_test_cc=64
@@ -24,6 +25,9 @@
 --side=objects\weapons\pistol\needler\bitmaps\needle_plasma_offset=64
 --side=objects\weapons\grenade\frag_grenade\bitmaps\frag_grenade_illum=64
 --side=objects\characters\masterchief\bitmaps\masterchief_illum=64
+--side=objects\characters\monitor\bitmaps\monitor_diffuse=128
 --side=objects\vehicles\shade\bitmaps\shade_illum=64
+--side=objects\characters\jackal\bitmaps\jackal_shield_mask=128
 --side=objects\vehicles\ghost\bitmaps\blown_open_illum=64
 --side=objects\vehicles\wraith\bitmaps\wraith_blown_open_illum=64
+--side=objects\characters\jackal\bitmaps\shield_noise=64

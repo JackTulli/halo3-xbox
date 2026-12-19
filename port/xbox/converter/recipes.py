@@ -82,12 +82,13 @@ _LOOK128_EXTRA = {
 _MB64_OWN = {"chill", "construct", "cyberdyne", "deadlock", "guardian", "isolation", "riverworld", "salvation",
              "shrine", "snowbound", "zanzibar"}
 
-# (build 89) textures raised into the graphics memory the smaller animations leave: the guns players start with, the
-# arms, the Spartan, then the level's own (look/raises/<map>.<console>.args). They go FIRST among a map's options, so
-# that their --side and --weapon-side win as the first match. The 64 MB Pit, Snowbound and Last Resort had no room.
+# (builds 89 and 91) textures raised into the graphics memory the smaller animations leave: the guns players start
+# with, the arms, the Spartan, then the level's own (look/raises/<map>.<console>.args). They go FIRST among a map's
+# options, so that their --side and --weapon-side win as the first match. Build 91 chose them again: on 64 MB the
+# sharper crosshairs and dual wielding took the room first, so only Construct, Guardian and Epitaph have any left.
 _RAISES = {
     128: {m for m, _ in MULTIPLAYER},
-    64: {"chill", "construct", "deadlock", "guardian", "isolation", "riverworld", "salvation", "shrine"},
+    64: {"construct", "guardian", "salvation"},
 }
 
 # (build 89) the sheen masks (base maps' alpha) a 64 MB map keeps: only where they fit, Guardian and Epitaph; the
@@ -160,9 +161,10 @@ def map_environment(console, name):
 
 
 def animation_options(console, name):
-    """h3x_animpack.py's options: multiplayer maps' animations within 0.1 degree and 0.5 mm of the original (codec 10,
-    build 89), the campaign's and the main menu's packed without loss (codec 9, build 88)."""
-    return ["--lossy", "0.1"] if name in dict(MULTIPLAYER) else []
+    """h3x_animpack.py's options: multiplayer maps' animations within 2 degrees and 10 mm of the original, first-person
+    ones within a quarter of that, 0.5 degree and 2.5 mm (codec 10, build 91), the campaign's and the main menu's packed
+    without loss (codec 9, build 88)."""
+    return ["--lossy", "2.0"] if name in dict(MULTIPLAYER) else []
 
 
 def map_tool(console):

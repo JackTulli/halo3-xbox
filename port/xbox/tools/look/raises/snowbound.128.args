@@ -1,4 +1,4 @@
-# snowbound: build 89's texture raises on 128 MB (choose89.py), 31 textures for about 3260 KB of the 3260 KB codec 9 freed (less the reserve and the look's own cost).
+# snowbound: build 91's texture raises (chosen as build 89's) on 128 MB (choose89.py), 42 textures for about 4416 KB of the 4416 KB codec 9 freed (less the reserve and the look's own cost).
 # FIRST among the options: --side (and on 64 MB --weapon-side for weapons) win as the first match.
 # the guns players start with, the arms, the Spartan
 --side=objects\weapons\rifle\assault_rifle\bitmaps\assault_rifle=512
@@ -6,6 +6,7 @@
 --side=objects\weapons\pistol\magnum\bitmaps\magnum=512
 --side=objects\weapons\rifle\smg\bitmaps\smg=512
 --side=objects\characters\masterchief\fp\bitmaps\efp_arms_x=512
+--side=objects\characters\masterchief\bitmaps\masterchief=512
 # the level's surfaces
 --side=levels\multi\snowbound\bitmaps\cov_glass_floor_dif=512
 --side=levels\multi\snowbound\bitmaps\metal\fs_panel_f_purple_dif=512
@@ -19,8 +20,18 @@
 --side=levels\multi\snowbound\bitmaps\metal\fs_cov_purple=512
 --side=levels\multi\snowbound\bitmaps\metal\fs_strip_a_purple=512
 --side=levels\multi\snowbound\bitmaps\metal\fs_strip_b_purple=512
+--side=levels\multi\snowbound\bitmaps\tech\fs_cov_machine_b=512
 --side=levels\multi\snowbound\bitmaps\tech\fs_cov_machine_b_illum=256
+--side=levels\multi\snowbound\bitmaps\tech\fs_stainedglass_dif=512
+--side=levels\multi\snowbound\bitmaps\tech\fs_stainedglass_illum=256
+--side=levels\multi\snowbound\bitmaps\cov_base_glass_ext_dif=512
+--side=levels\multi\snowbound\bitmaps\cable_wrap=512
+--side=levels\multi\snowbound\bitmaps\cov_battery_illum=256
+--side=levels\multi\snowbound\bitmaps\cov_scallop_illum=256
+--side=levels\multi\snowbound\bitmaps\lights\fs_cov_light_strips_narrow_a_illum=256
 --side=levels\multi\snowbound\bitmaps\plasma_spire_noisemap_a=64
+--side=levels\multi\snowbound\bitmaps\tech_pattern_a=64
+--side=levels\shared\bitmaps\forerunner\industrial\tech\panel_wide_illum=256
 --side=shaders\default_bitmaps\bitmaps\clouds_a=64
 --side=shaders\default_bitmaps\bitmaps\clouds_b=64
 # other weapons, vehicles, the map's objects
