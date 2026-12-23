@@ -104,15 +104,15 @@ certificate, as [xbe_flags.py](../tools/xbe_flags.py) writes it at link time), a
 
 The pages are compressed with zlib 1.3 ([port/xbox/tools/zlib](../tools/zlib), zlib licence) on every system,
 so every copy of the converter writes the same files. The converted maps and banks are byte for byte those of
-the build 91 and 93 discs (128 MB: build 91's multiplayer maps, build 88's campaign and main menu; 64 MB: build
+the build 91, 93 and 94 discs (128 MB: build 91's multiplayer maps, build 88's campaign and main menu; 64 MB: build
 91's multiplayer maps, build 88's main menu), except the 128 MB main menu, where a newer tool keeps one first-person
 plasma rifle texture a little larger (20 KB).
 
 ## Building the packages
 
 The converter runs from this folder as it is: `python3 converter_main.py`. The packages add the console
-programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.6.0
-build 93's, which draw the HUD as Bungie's shaders do; since 1.5.0 the programs read the packed animations, older
+programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.7.0
+build 94's, the same game as build 93 with faster code; since 1.5.0 the programs read the packed animations, older
 ones cannot) and the two
 libraries (`port/xbox/lib`: `h3x_sound_dsp` from [h3x_sound_dsp.c](../tools/h3x_sound_dsp.c) with
 `port/sdk/audio/xma_decoder.c`, and `h3x_deflate` from [h3x_deflate.c](../tools/h3x_deflate.c) with the zlib
