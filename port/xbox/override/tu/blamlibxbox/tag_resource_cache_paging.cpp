@@ -1846,7 +1846,8 @@ __forceinline s_lruv_block *xbox_lruv_block(s_lruv_cache *cache, long block_inde
 bool xbox_lruv_find_hole_in(s_lruv_cache *cache, long minimum_page_count, long first_page, long end_page,
     s_lruv_cache_hole *out_hole, long *out_block_index)
 {
-    s_lruv_cache_hole holes[256];
+    // (build 94) not cleared: a hole's four fields are set as it is written, and only the written ones are read
+    [[clang::uninitialized]] s_lruv_cache_hole holes[256];
     s_lruv_cache_hole best_hole;
     bool found = false;
     long best_block_index = -1;
@@ -3130,7 +3131,7 @@ static __forceinline int tag_resource_cache_paging_decode_literal(const int *loo
 extern "C" void tag_resource_cache_paging_decoder_decode_huffman_output(tag_resource_cache_paging_decoder_state *state)
 {
     // This block's fiber keeps the expanded root across input refills and yields.
-    int literal_lookup[1024];
+    [[clang::uninitialized]] int literal_lookup[1024]; // (build 94) all of it is set by the loop
     for (int prefix = 0; prefix < 1024; ++prefix)
     {
         int node = state->literal_lookup[prefix & 0xff];
@@ -3493,7 +3494,7 @@ extern "C" void tag_resource_cache_paging_decoder_initialize_distance_table(tag_
 {
     int counts[17];
     int next_code[17];
-    int codes[32];
+    [[clang::uninitialized]] int codes[32]; // (build 94) all of it is set before it is read
     signed char *lengths = (signed char *)a;
     int *root_table = b;
     int *sub_table = c;
@@ -3622,7 +3623,7 @@ extern "C" void tag_resource_cache_paging_decoder_initialize_literal_table(tag_r
 {
     int counts[17];
     int next_code[17];
-    int codes[288];
+    [[clang::uninitialized]] int codes[288]; // (build 94) all of it is set before it is read
     signed char *lengths = (signed char *)a;
     int *root_table = b;
     int *sub_table = c;

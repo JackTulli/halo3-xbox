@@ -699,7 +699,9 @@ int port_d3d_texture_get_source(const void *texture_header, s_port_d3d_texture_s
     const D3DBaseTexture *texture = (const D3DBaseTexture *)texture_header;
     if (!texture || !out || (texture->Common & D3DCOMMON_TYPE_MASK) != D3DCOMMON_TYPE_TEXTURE)
         return 0;
-    memset(out, 0, sizeof(*out));
+    // (fast78 lookup) the same 64 zero bytes written by the compiler's inline stores instead of a call to the console
+    // layer's memset (this unit is built without builtins): the renderer asks for every texture of every draw.
+    __builtin_memset(out, 0, sizeof(*out));
     const GPUTEXTURE_FETCH_CONSTANT &f = texture->Format;
     s_xenos_texture_desc &d = out->desc;
     d.d3d_format = (uint32_t)header_format(texture);

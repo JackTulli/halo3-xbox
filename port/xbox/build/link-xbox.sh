@@ -177,10 +177,17 @@ nxdk_libs=("$nxdk/lib/libpdclib.lib" "$nxdk/lib/libwinapi.lib" "$nxdk/lib/libxbo
 # not the 360's 64 KB, until the x86 code's use is measured.
 # /include:_automount_d_drive is nxdk's own (lib/nxdk/Makefile): the initializer that mounts D:,
 # the disc or the folder the XBE runs from, is linked only when asked for by name.
+# (build 94) /opt:ref leaves out the functions nothing refers to (each game function is a section of its own); noicf:
+# two functions with the same code keep their own addresses, which the game may compare. The order file lists the
+# functions a frame runs, the busiest first (from profiles of the console program): together they stay in fewer pages
+# and cache lines. A name in it that is gone is only a warning.
+order=()
+[ -s "$repo/port/xbox/build/function-order.txt" ] && order=(/order:@"$repo/port/xbox/build/function-order.txt" /ignore:4037)
 link() {
   local output=$1; shift
   lld-link /nologo /machine:x86 /subsystem:windows /fixed /base:0x00010000 /stack:0x80000 \
     /include:_automount_d_drive /merge:.edata=.edataxb /safeseh:no /nodefaultlib /demangle:no /force:multiple \
+    /opt:ref /opt:noicf "${order[@]}" \
     /out:"$output" @"$objects" "$@" "${nxdk_libs[@]}"
 }
 link "$out/trial.exe" /force:unresolved /errorlimit:0 > "$out/trial.log" 2>&1 || true

@@ -283,18 +283,26 @@ static __forceinline int get_range_offset(s_ranges *object, int index, int *coun
     *count = range->count;
     return range->offset;
 }
+// (build 94) What the demand passes (main.cpp's main_update_resource_demands, the only user of the three sets below and
+// of the two functions that fill them, all on the main thread) have set since they were last cleared: the bit indices
+// of each set or-ed together, which is never less than the highest of them.
+unsigned long g_demand_resource_bits, g_demand_range_bits, g_demand_active_bits;
+
 // @address 0x140d00 tag_resource_cache_set_bits_from_range
 void tag_resource_cache_set_bits_from_range(s_ranges *object, int index, s_bit_vector storage) {
     int count;
     int offset = get_range_offset(object, index, &count);
     if (count > 0) {
         unsigned long *bits = storage.bits;
+        unsigned long seen = 0;
         do {
             --count;
             int *&indices = object->indices;
             int bit = (unsigned short)indices[offset++];
+            seen |= bit;
             bits[bit >> 5] |= 1 << (bit & 31);
         } while ((unsigned)count != 0);
+        g_demand_resource_bits |= seen;
     }
 }
 
@@ -412,6 +420,7 @@ void c_tag_resource_cache_controller_demand_collector::predict_resource(long res
         m_unique_prediction_count++;
     }
     tag_resource_external_access_set_bit(m_demanded_resources, (unsigned short)key);
+    g_demand_resource_bits |= (unsigned short)key;
 }
 
 void c_tag_resource_cache_controller_demand_collector::demand_resource(const s_tag_resource *tag_resource) {
@@ -1305,6 +1314,7 @@ void c_tag_resource_cache_controller_demand_collector::update_active_slot()
         unsigned long *active_bits = m_active_bits;
         long bit_index = (unsigned short)m_active_index;
         active_bits[bit_index >> 5] |= 1 << (bit_index & 31);
+        g_demand_active_bits |= bit_index;
         m_active_index = -1;
     }
 }
@@ -1767,6 +1777,7 @@ unsigned char c_tag_resource_cache_controller_demand_collector::test_active_bit(
 #endif
         if (result != 0) {
             tag_resource_external_access_set_bit(m_active_bits, bit);
+            g_demand_active_bits |= bit;
         }
     }
     return result;
@@ -1798,6 +1809,7 @@ extern "C" unsigned char tag_resource_cache_set_bits_from_set(s_ranges *ranges, 
                 if (!tag_resource_external_access_test_bit_short(first_bits.vector.bits, (unsigned short)range_index)) {
                     tag_resource_cache_set_bits_from_range(ranges, range_index, second_bits.vector);
                     tag_resource_external_access_set_bit(first_bits.vector.bits, bit);
+                    g_demand_range_bits |= bit;
                 }
             }
             long index_count = set->index_count;
@@ -1805,6 +1817,7 @@ extern "C" unsigned char tag_resource_cache_set_bits_from_set(s_ranges *ranges, 
             for (long i = 0; i < index_count; i++) {
                 long bit = (unsigned short)tag_resource_external_access_index_buffer(ranges).elements[first_index + i];
                 tag_resource_external_access_set_bit(second_bits.vector.bits, bit);
+                g_demand_resource_bits |= bit;
             }
             result = true;
         }

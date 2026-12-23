@@ -3355,8 +3355,17 @@ static __forceinline void chud_rotate_about_unit_axis(const real_vector3d *axis,
 // default curve. Points outside the rectangle (the HUD's drawing keeps inside it) are projected the game's way, as is
 // any point while another thread is in the grid. HALO3_XBOX_HUD_CHECK=1 (a test) also projects every point the game's
 // way and logs the largest difference, in thousandths of a pixel of a 1280-pixel HUD.
+// (BUILD 77) A grid for each curve. The HUD is drawn with two curves every frame (chud_initialize_draw_state: three
+// corner points at the HUD's curvature for the curved HUD, then its widgets with none, and the flat HUD's widgets at
+// the curvature), and the one grid was made again at every change of curve: in Sierra 117, 32 changes every 3 s (two a
+// frame) and 26,000 directions made again (three interpolations each: arccosines, sines, square roots), about a sixth
+// of the render thread, and every widget's points kept from the frame before were let go with it (their key holds the
+// grid's number, chud_projection_stamp). Now CHUD_GRID_SLOTS grids are kept, each with the constants it is made from
+// and a number of its own; a curve takes the grid of its constants, or the one used longest ago, made again. The
+// projected points of every grid are kept in one table, by the grid's number and the point's two fractions.
 #define CHUD_GRID 64 // cells a side
 #define CHUD_GRID_ROW_WORDS ((CHUD_GRID + 1 + 31) / 32)
+#define CHUD_GRID_SLOTS 3 // grids (curves) kept
 #define CHUD_GRID_POINTS 2048 // a power of two (40 KB)
 #define CHUD_GRID_POINT_SHIFT 21 // 32 less log2(CHUD_GRID_POINTS)
 extern "C" char *port_xbox_getenv(const char *name);   // port/xbox/src/xbox_runtime.c
@@ -3372,21 +3381,31 @@ struct s_chud_projection_grid
 {
     unsigned long constants[15];        // the curve's constants the directions are of, as bits: edges, distance, scales
     bool valid;
+    unsigned long stamp;                // the grid's number while its constants stay (never 0; no two grids alike)
+    unsigned long last_used;            // (the grid used longest ago is the one made again)
     s_chud_curve_values values;
     unsigned long made[CHUD_GRID + 1][CHUD_GRID_ROW_WORDS];   // which directions are made, a bit each
     real_vector3d directions[CHUD_GRID + 1][CHUD_GRID + 1];
-    // the points projected since the constants last changed: a corner that has not moved (most of the HUD, frame
-    // after frame) is found here by its two fractions' bits, with no arithmetic at all
-    unsigned long stamp;                // the constants' number: a point is of these constants when it holds it
+};
+struct s_chud_projection
+{
+    s_chud_projection_grid grids[CHUD_GRID_SLOTS];
+    s_chud_projection_grid *current;    // the grid of the curve asked for last (the holder's)
+    unsigned long stamps, uses;         // the last grid number given, the last use
+    // the points projected, of every grid: a corner that has not moved (most of the HUD, frame after frame) is found
+    // here by its grid's number and its two fractions' bits, with no arithmetic at all
     struct
     {
         unsigned long stamp, first_bits, second_bits;
         real_point2d point;
     } points[CHUD_GRID_POINTS];
-    unsigned long calls, point_hits, directions_made, outside, changes;   // (for the log)
+    unsigned long calls, point_hits, directions_made, outside, changes, switches;   // (for the log)
 };
-static s_chud_projection_grid g_chud_projection_grid;
+static s_chud_projection g_chud_projection;
 static volatile long g_chud_projection_grid_taken;
+// (chud_projection_begin hands chud_compute_projection_point this address as the point: the grids are held already,
+// and the curve's grid is only to be made the current one)
+static real_point2d g_chud_projection_begin_marker;
 
 static __forceinline unsigned long chud_float_bits(float value)
 {
@@ -3397,6 +3416,16 @@ static __forceinline unsigned long chud_float_bits(float value)
     } value_bits;
     value_bits.number = value;
     return value_bits.bits;
+}
+
+static __forceinline bool chud_grid_matches(const s_chud_projection_grid *grid, const unsigned long *constants)
+{
+    for (long word = 0; word < 15; word++)
+    {
+        if (grid->constants[word] != constants[word])
+            return false;
+    }
+    return true;
 }
 
 // match: 0x49b610: precise blocks the 1.0f/denominator reciprocal and keeps per-component mul-then-div order
@@ -3439,8 +3468,9 @@ static void chud_project_uncached(const s_chud_curve_values *data, float first, 
     chud_project_direction(data, &direction, point);
 }
 
-// a grid point's direction (column, row), made the game's way the first time it is needed for these constants
-static __forceinline const real_vector3d *chud_grid_direction(s_chud_projection_grid *grid, long column, long row)
+// a grid point's direction (column, row), made the game's way the first time it is needed for the grid's constants
+static __forceinline const real_vector3d *chud_grid_direction(s_chud_projection *projection,
+    s_chud_projection_grid *grid, long column, long row)
 {
     unsigned long *word = &grid->made[row][column >> 5];
     const unsigned long bit = 1UL << (column & 31);
@@ -3449,13 +3479,14 @@ static __forceinline const real_vector3d *chud_grid_direction(s_chud_projection_
         chud_direction_uncached(&grid->values, (float)column * (1.0f / CHUD_GRID), (float)row * (1.0f / CHUD_GRID),
             &grid->directions[row][column]);
         *word |= bit;
-        grid->directions_made++;
+        projection->directions_made++;
     }
     return &grid->directions[row][column];
 }
 
-// the grid made the curve's (the caller holds it): its directions and points forgotten when the constants change
-static void chud_grid_constants(s_chud_projection_grid *grid, const s_chud_curve_values *data)
+// (BUILD 77) the grid of a curve's constants made the current one (the caller holds the grids): the grid made from
+// them, or the one used longest ago, its directions and points forgotten and its number new
+static void chud_grid_constants(s_chud_projection *projection, const s_chud_curve_values *data)
 {
     unsigned long constants[15];
     for (long edge = 0; edge < 4; edge++)
@@ -3467,43 +3498,59 @@ static void chud_grid_constants(s_chud_projection_grid *grid, const s_chud_curve
     constants[12] = chud_float_bits(data->distance);
     constants[13] = chud_float_bits(data->x_scale);
     constants[14] = chud_float_bits(data->y_scale);
-    long word = 0;
-    if (grid->valid)
+    s_chud_projection_grid *grid = projection->current;
+    if (grid && chud_grid_matches(grid, constants))
     {
-        while (word < 15 && grid->constants[word] == constants[word])
-            word++;
+        grid->last_used = ++projection->uses;
+        return;
     }
-    if (word < 15)
+    s_chud_projection_grid *oldest = NULL;
+    for (long index = 0; index < CHUD_GRID_SLOTS; index++)
     {
-        for (word = 0; word < 15; word++)
-            grid->constants[word] = constants[word];
-        grid->values = *data;
-        for (long row = 0; row <= CHUD_GRID; row++)
+        s_chud_projection_grid *other = &projection->grids[index];
+        if (other != grid && other->valid && chud_grid_matches(other, constants))
         {
-            for (long index = 0; index < CHUD_GRID_ROW_WORDS; index++)
-                grid->made[row][index] = 0;
+            other->last_used = ++projection->uses;
+            projection->current = other;
+            projection->switches++;
+            return;
         }
-        grid->valid = true;
-        // (0 is never a stamp: the points not projected yet hold it)
-        if (++grid->stamp == 0)
-            grid->stamp = 1;
-        grid->changes++;
+        if (!oldest || (oldest->valid && (!other->valid || other->last_used < oldest->last_used)))
+            oldest = other;
     }
+    for (long word = 0; word < 15; word++)
+        oldest->constants[word] = constants[word];
+    oldest->values = *data;
+    for (long row = 0; row <= CHUD_GRID; row++)
+    {
+        for (long index = 0; index < CHUD_GRID_ROW_WORDS; index++)
+            oldest->made[row][index] = 0;
+    }
+    oldest->valid = true;
+    // (0 is never a number: the points not projected yet hold it)
+    if (++projection->stamps == 0)
+        projection->stamps = 1;
+    oldest->stamp = projection->stamps;
+    oldest->last_used = ++projection->uses;
+    projection->current = oldest;
+    projection->changes++;
 }
 
-// a point through the grid (the caller holds it, made the curve's); `first` and `second` are within 0 to 1
-static void chud_grid_lookup(s_chud_projection_grid *grid, float first, float second, real_point2d *point)
+// a point through the current grid (the caller holds the grids); `first` and `second` are within 0 to 1
+static void chud_grid_lookup(s_chud_projection *projection, float first, float second, real_point2d *point)
 {
-    grid->calls++;
+    s_chud_projection_grid *grid = projection->current;
+    projection->calls++;
     const unsigned long first_bits = chud_float_bits(first);
     const unsigned long second_bits = chud_float_bits(second);
-    const unsigned long slot = ((first_bits * 2654435761UL) ^ (second_bits * 2246822519UL) ^ (second_bits >> 7)) >>
-        CHUD_GRID_POINT_SHIFT;
-    if (grid->points[slot].stamp == grid->stamp && grid->points[slot].first_bits == first_bits &&
-        grid->points[slot].second_bits == second_bits)
+    const unsigned long stamp = grid->stamp;
+    const unsigned long slot = ((first_bits * 2654435761UL) ^ (second_bits * 2246822519UL) ^ (second_bits >> 7) ^
+        (stamp * 3266489917UL)) >> CHUD_GRID_POINT_SHIFT;
+    if (projection->points[slot].stamp == stamp && projection->points[slot].first_bits == first_bits &&
+        projection->points[slot].second_bits == second_bits)
     {
-        grid->point_hits++;
-        *point = grid->points[slot].point;
+        projection->point_hits++;
+        *point = projection->points[slot].point;
         return;
     }
     const float across = first * (float)CHUD_GRID;
@@ -3516,10 +3563,10 @@ static void chud_grid_lookup(s_chud_projection_grid *grid, float first, float se
         row = CHUD_GRID - 1;
     const float u = across - (float)column;
     const float v = up - (float)row;
-    const real_vector3d *a = chud_grid_direction(grid, column, row);
-    const real_vector3d *b = chud_grid_direction(grid, column + 1, row);
-    const real_vector3d *c = chud_grid_direction(grid, column, row + 1);
-    const real_vector3d *d = chud_grid_direction(grid, column + 1, row + 1);
+    const real_vector3d *a = chud_grid_direction(projection, grid, column, row);
+    const real_vector3d *b = chud_grid_direction(projection, grid, column + 1, row);
+    const real_vector3d *c = chud_grid_direction(projection, grid, column, row + 1);
+    const real_vector3d *d = chud_grid_direction(projection, grid, column + 1, row + 1);
     real_vector3d near_direction, far_direction, direction;
     near_direction.i = a->i + (b->i - a->i) * u;
     near_direction.j = a->j + (b->j - a->j) * u;
@@ -3540,33 +3587,35 @@ static void chud_grid_lookup(s_chud_projection_grid *grid, float first, float se
         direction.k *= inverse;
     }
     chud_project_direction(&grid->values, &direction, point);
-    grid->points[slot].stamp = grid->stamp;
-    grid->points[slot].first_bits = first_bits;
-    grid->points[slot].second_bits = second_bits;
-    grid->points[slot].point = *point;
+    projection->points[slot].stamp = stamp;
+    projection->points[slot].first_bits = first_bits;
+    projection->points[slot].second_bits = second_bits;
+    projection->points[slot].point = *point;
 }
 
-// the projection through the grid (which the caller holds); `first` and `second` are within 0 to 1
-static void chud_project_from_grid(s_chud_projection_grid *grid, const s_chud_curve_values *data, float first,
+// the projection through the curve's grid (the caller holds the grids); `first` and `second` are within 0 to 1
+static void chud_project_from_grid(s_chud_projection *projection, const s_chud_curve_values *data, float first,
     float second, real_point2d *point)
 {
-    chud_grid_constants(grid, data);
-    chud_grid_lookup(grid, first, second, point);
+    chud_grid_constants(projection, data);
+    chud_grid_lookup(projection, first, second, point);
 }
 
 // (the log's line every 65536 points)
-static void chud_grid_log(s_chud_projection_grid *grid)
+static void chud_grid_log(s_chud_projection *projection)
 {
-    if (grid->calls < 65536)
+    if (projection->calls < 65536)
         return;
-    xr_log("game: HUD projection: %lu points from the grid (%lu of them as projected before), %lu grid directions "
-        "made, %lu outside it (the game's way), %lu constant changes", grid->calls, grid->point_hits,
-        grid->directions_made, grid->outside, grid->changes);
-    grid->calls = 0;
-    grid->point_hits = 0;
-    grid->directions_made = 0;
-    grid->outside = 0;
-    grid->changes = 0;
+    xr_log("game: HUD projection: %lu points from the grids (%lu of them as projected before), %lu grid directions "
+        "made, %lu outside them (the game's way), %lu grids made again, %lu changes to a kept grid", projection->calls,
+        projection->point_hits, projection->directions_made, projection->outside, projection->changes,
+        projection->switches);
+    projection->calls = 0;
+    projection->point_hits = 0;
+    projection->directions_made = 0;
+    projection->outside = 0;
+    projection->changes = 0;
+    projection->switches = 0;
 }
 
 // @address 0x49b610 chud_compute_projection_point
@@ -3579,21 +3628,27 @@ extern "C" void chud_compute_projection_point(c_curved_hud_test *curve, float fi
     values.x_scale = curve->m_projection_scale.i;
     values.y_scale = curve->m_projection_scale.j;
     const s_chud_curve_values *data = &values;
+    // (chud_projection_begin, which holds the grids already: the curve's grid made the current one, nothing projected)
+    if (point == &g_chud_projection_begin_marker)
+    {
+        chud_grid_constants(&g_chud_projection, data);
+        return;
+    }
     // (outside the rectangle, or not a number: the game's way)
     if (!(first >= 0.0f && first <= 1.0f && second >= 0.0f && second <= 1.0f))
     {
-        g_chud_projection_grid.outside++;
+        g_chud_projection.outside++;
         chud_project_uncached(data, first, second, point);
         return;
     }
     if (__sync_lock_test_and_set(&g_chud_projection_grid_taken, 1))
     {
-        // (another thread is in the grid)
+        // (another thread is in the grids)
         chud_project_uncached(data, first, second, point);
         return;
     }
-    chud_project_from_grid(&g_chud_projection_grid, data, first, second, point);
-    chud_grid_log(&g_chud_projection_grid);
+    chud_project_from_grid(&g_chud_projection, data, first, second, point);
+    chud_grid_log(&g_chud_projection);
     __sync_lock_release(&g_chud_projection_grid_taken);
     {
         // HALO3_XBOX_HUD_CHECK=1 (a test): the point also as the game computed it, and the largest difference
@@ -3626,48 +3681,41 @@ extern "C" void chud_compute_projection_point(c_curved_hud_test *curve, float fi
     }
 }
 
-// A widget's corners in one go (port/xbox/override chud_draw.cpp, port_xbox_chud_draw): chud_projection_begin makes
-// the grid the curve's once, through chud_compute_projection_point, and holds it; chud_projection_held projects a
-// corner with what the grid holds, without the curve's constants again (their copy and fifteen compares were most of
-// a point's cost once the points were kept); chud_projection_end lets the grid go. Every caller's curve has the same
-// constants (the HUD's curvature settings, c_curved_hud_test's constructor), so nothing changes them between the two.
-// When another thread holds the grid, begin answers 0 and the corners go through chud_compute_projection_point.
+// A widget's corners in one go (port/xbox/override chud_draw.cpp, port_xbox_chud_draw): chud_projection_begin takes
+// the grids and makes the curve's grid the current one (through chud_compute_projection_point, given the marker: only
+// it reads the curve); chud_projection_held projects a corner with the current grid, without the curve's constants
+// again; chud_projection_end lets the grids go. When another thread holds them, begin answers 0 and the corners go
+// through chud_compute_projection_point.
 extern "C" int chud_projection_begin(c_curved_hud_test *curve)
 {
-    real_point2d point;
-    chud_compute_projection_point(curve, 0.5f, 0.5f, &point);
     if (__sync_lock_test_and_set(&g_chud_projection_grid_taken, 1))
         return 0;
-    if (!g_chud_projection_grid.valid)
-    {
-        __sync_lock_release(&g_chud_projection_grid_taken);
-        return 0;
-    }
+    chud_compute_projection_point(curve, 0.5f, 0.5f, &g_chud_projection_begin_marker);
     return 1;
 }
 
 extern "C" void chud_projection_held(float first, float second, real_point2d *point)
 {
-    s_chud_projection_grid *grid = &g_chud_projection_grid;
+    s_chud_projection *projection = &g_chud_projection;
     if (!(first >= 0.0f && first <= 1.0f && second >= 0.0f && second <= 1.0f))
     {
-        grid->outside++;
-        chud_project_uncached(&grid->values, first, second, point);
+        projection->outside++;
+        chud_project_uncached(&projection->current->values, first, second, point);
         return;
     }
-    chud_grid_lookup(grid, first, second, point);
+    chud_grid_lookup(projection, first, second, point);
 }
 
 extern "C" void chud_projection_end(void)
 {
-    chud_grid_log(&g_chud_projection_grid);
+    chud_grid_log(&g_chud_projection);
     __sync_lock_release(&g_chud_projection_grid_taken);
 }
-// (h3_opt3.py) the number of the curve's constants (it changes with them): chud_draw.cpp keeps a widget's points
-// while it is the same
+// (h3_opt3.py) the number of the current grid (it changes with its constants, and from curve to curve):
+// chud_draw.cpp keeps a widget's points while it is the same
 extern "C" unsigned long chud_projection_stamp(void)
 {
-    return g_chud_projection_grid.stamp;
+    return g_chud_projection.current ? g_chud_projection.current->stamp : 0;
 }
 // match: 0x49b610: pops the precise block so later code uses default float contraction
 #pragma float_control(pop)

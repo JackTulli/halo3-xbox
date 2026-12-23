@@ -428,26 +428,54 @@ typedef struct port_sha1_state {
 
 _Static_assert(sizeof(port_sha1_state) == 88, "XHASH_STATE / XECRYPT_SHA_STATE is 88 bytes");
 
-static u32 rotl32(u32 v, int n) { return (v << n) | (v >> (32 - n)); }
+// (BUILD 77) SHA-1's 80 rounds written out five at a time over a 16-word schedule, as the usual fast versions are: the
+// same digest (a test against the loop it replaces and hashlib: the build's scratchpad, sha1_test.c), a few times less
+// of the processor. The loop branched every round over an 80-word schedule; the game's checkpoints hashed 8 MB with it.
+#define PORT_SHA1_ROTL(v, n) (((v) << (n)) | ((v) >> (32 - (n))))
+#define PORT_SHA1_W(i) (w[(i) & 15] = PORT_SHA1_ROTL(w[((i) + 13) & 15] ^ w[((i) + 8) & 15] ^ w[((i) + 2) & 15] ^ \
+    w[(i) & 15], 1))
+#define PORT_SHA1_R0(a, b, c, d, e, i) e += PORT_SHA1_ROTL(a, 5) + (d ^ (b & (c ^ d))) + 0x5a827999u + w[i]; \
+    b = PORT_SHA1_ROTL(b, 30);
+#define PORT_SHA1_R1(a, b, c, d, e, i) e += PORT_SHA1_ROTL(a, 5) + (d ^ (b & (c ^ d))) + 0x5a827999u + PORT_SHA1_W(i); \
+    b = PORT_SHA1_ROTL(b, 30);
+#define PORT_SHA1_R2(a, b, c, d, e, i) e += PORT_SHA1_ROTL(a, 5) + (b ^ c ^ d) + 0x6ed9eba1u + PORT_SHA1_W(i); \
+    b = PORT_SHA1_ROTL(b, 30);
+#define PORT_SHA1_R3(a, b, c, d, e, i) e += PORT_SHA1_ROTL(a, 5) + ((b & c) | (d & (b | c))) + 0x8f1bbcdcu + \
+    PORT_SHA1_W(i); b = PORT_SHA1_ROTL(b, 30);
+#define PORT_SHA1_R4(a, b, c, d, e, i) e += PORT_SHA1_ROTL(a, 5) + (b ^ c ^ d) + 0xca62c1d6u + PORT_SHA1_W(i); \
+    b = PORT_SHA1_ROTL(b, 30);
+#define PORT_SHA1_FIVE(R, i) R(a, b, c, d, e, (i)) R(e, a, b, c, d, (i) + 1) R(d, e, a, b, c, (i) + 2) \
+    R(c, d, e, a, b, (i) + 3) R(b, c, d, e, a, (i) + 4)
 
 static void sha1_block(u32 state[5], const u8 block[64])
 {
-    u32 w[80];
-    for (int i = 0; i < 16; i++)
-        w[i] = rd_be32(block + i * 4);
-    for (int i = 16; i < 80; i++)
-        w[i] = rotl32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
-
-    u32 a = state[0], b = state[1], c = state[2], d = state[3], e = state[4];
-    for (int i = 0; i < 80; i++) {
-        u32 f, k;
-        if (i < 20)      { f = (b & c) | ((~b) & d); k = 0x5a827999u; }
-        else if (i < 40) { f = b ^ c ^ d;            k = 0x6ed9eba1u; }
-        else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8f1bbcdcu; }
-        else             { f = b ^ c ^ d;            k = 0xca62c1d6u; }
-        u32 t = rotl32(a, 5) + f + e + k + w[i];
-        e = d; d = c; c = rotl32(b, 30); b = a; a = t;
+    u32 w[16];
+    for (int i = 0; i < 16; i++) {
+        u32 word;
+        __builtin_memcpy(&word, block + i * 4, 4);
+        w[i] = __builtin_bswap32(word);
     }
+    u32 a = state[0], b = state[1], c = state[2], d = state[3], e = state[4];
+    PORT_SHA1_FIVE(PORT_SHA1_R0, 0)
+    PORT_SHA1_FIVE(PORT_SHA1_R0, 5)
+    PORT_SHA1_FIVE(PORT_SHA1_R0, 10)
+    PORT_SHA1_R0(a, b, c, d, e, 15)
+    PORT_SHA1_R1(e, a, b, c, d, 16)
+    PORT_SHA1_R1(d, e, a, b, c, 17)
+    PORT_SHA1_R1(c, d, e, a, b, 18)
+    PORT_SHA1_R1(b, c, d, e, a, 19)
+    PORT_SHA1_FIVE(PORT_SHA1_R2, 20)
+    PORT_SHA1_FIVE(PORT_SHA1_R2, 25)
+    PORT_SHA1_FIVE(PORT_SHA1_R2, 30)
+    PORT_SHA1_FIVE(PORT_SHA1_R2, 35)
+    PORT_SHA1_FIVE(PORT_SHA1_R3, 40)
+    PORT_SHA1_FIVE(PORT_SHA1_R3, 45)
+    PORT_SHA1_FIVE(PORT_SHA1_R3, 50)
+    PORT_SHA1_FIVE(PORT_SHA1_R3, 55)
+    PORT_SHA1_FIVE(PORT_SHA1_R4, 60)
+    PORT_SHA1_FIVE(PORT_SHA1_R4, 65)
+    PORT_SHA1_FIVE(PORT_SHA1_R4, 70)
+    PORT_SHA1_FIVE(PORT_SHA1_R4, 75)
     state[0] += a; state[1] += b; state[2] += c; state[3] += d; state[4] += e;
 }
 

@@ -13,6 +13,9 @@ nxdk's headers.
 /* the video mode, the pool, the drives (U:, T:, Z:), the log and the
 settings; once. nx_startup_screen is its first part alone (the video mode,
 the screen console and the log's ring) */
+/* (nx_string.c, build 94) whole pages, past the caches */
+void nx_copy_pages(void *destination, const void *source, unsigned long size);
+int nx_copy_pages_way(unsigned long costs[3]);
 void nx_startup(void);
 void nx_startup_screen(void);
 

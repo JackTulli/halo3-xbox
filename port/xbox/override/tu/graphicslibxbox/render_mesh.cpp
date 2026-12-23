@@ -1009,7 +1009,7 @@ static bool port_xbox_object_light_compute(float light[3], float sh[3][9], float
     {
         float value = terms[channel] * scale / scale0;
         value = value > 0.0f ? (value < 1.0f ? value : 1.0f) : 0.0f;
-        light[channel] = powf(value, 1.0f / 2.2f) * scale1;
+        light[channel] = port_xbox_gamma(value) * scale1;
     }
     for (long i = 0; i < 9; i++)
     {
@@ -1909,7 +1909,7 @@ static void port_xbox_render_mesh_part(const s_mesh *mesh, const s_part *part, i
         {
             float value = port_xbox_instance_light.color[channel] / port_xbox_instance_light.scale0;
             value = value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value;
-            draw.light_color[channel] = powf(value, 1.0f / 2.2f);
+            draw.light_color[channel] = port_xbox_gamma(value);
         }
     }
     // (mpvis: h3_objlight.py) a part of an object: the level's light where the object stands

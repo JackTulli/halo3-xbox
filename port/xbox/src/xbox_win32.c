@@ -628,6 +628,57 @@ void _xlibc_check_stack(DWORD requested_size, DWORD stack_ptr)
 	}
 }
 
+/* (build 94) __chkstk in place of nxdk's chkstk.obj, which called the check above every time, through two pushes of
+every register: some 45 instructions, a percent of a thread's time at the game's rate of large locals. EAX is the size
+asked for; ESP comes back lowered by it, every register as it was (EAX too, as nxdk's leaves it). Where the stack
+pointer is in the running thread's stack and stays above its limit, which is what the check looks for, it is done
+in registers; anything else (a fiber's stack, an overflow, a size under 16, whose saved registers would lie below the
+new stack pointer) takes nxdk's own way through the check. KTHREAD's StackBase and StackLimit are at 0x1c and 0x20. */
+_Static_assert(offsetof(KTHREAD, StackBase) == 0x1c && offsetof(KTHREAD, StackLimit) == 0x20, "KTHREAD's stack bounds moved");
+__attribute__((naked)) void _chkstk(void)
+{
+	__asm__ __volatile__(
+		"pushl %edx\n\t"
+		"pushl %ecx\n\t"
+		"leal 12(%esp), %ecx\n\t" /* the caller's stack pointer */
+		"movl %fs:0x28, %edx\n\t" /* the running thread */
+		"cmpl $16, %eax\n\t"
+		"jb 1f\n\t"
+		"cmpl 0x1c(%edx), %ecx\n\t"
+		"ja 1f\n\t"
+		"subl %eax, %ecx\n\t"
+		"jb 1f\n\t"
+		"cmpl 0x20(%edx), %ecx\n\t"
+		"jb 1f\n\t"
+		"movl %ecx, %esp\n\t"
+		"movl -8(%esp,%eax), %edx\n\t"
+		"movl -12(%esp,%eax), %ecx\n\t"
+		"pushl -4(%esp,%eax)\n\t"
+		"ret\n"
+		"1:\n\t"
+		"popl %ecx\n\t"
+		"popl %edx\n\t"
+		"pushl %ecx\n\t"
+		"leal 8(%esp), %ecx\n\t"
+		"pushl %ecx\n\t"
+		"pushl %eax\n\t"
+		"pushl %edx\n\t"
+		"pushl %ecx\n\t"
+		"pushl %eax\n\t"
+		"call __xlibc_check_stack\n\t"
+		"addl $8, %esp\n\t"
+		"popl %edx\n\t"
+		"popl %eax\n\t"
+		"popl %ecx\n\t"
+		"subl %eax, %ecx\n\t"
+		"leal 4(%esp), %eax\n\t"
+		"movl %ecx, %esp\n\t"
+		"movl -4(%eax), %ecx\n\t"
+		"pushl (%eax)\n\t"
+		"subl %esp, %eax\n\t"
+		"ret\n\t");
+}
+
 /* saves the kept registers and the stack pointer to *save, loads target's */
 __attribute__((naked)) static void fiber_switch(void **save, void *target)
 {

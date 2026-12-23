@@ -877,24 +877,47 @@ extern "C" bool cache_files_windows_is_external_map_path(const char *path)
 }
 
 // @address 0x1f5ca8 cache_files_windows_get_canonical_map_path
+// (fast78 lookup) The text written directly, not through strip_extension_lowercase + c_static_string::print: the loading
+// screen asks for six to ten canonical paths a frame (cache_file_map_progress_helper), and each print went through
+// _vsnprintf's 256-byte scratch malloc/free, the format translation (prepare_arguments) and PDCLib's printf; that and
+// the 256-byte strncpy padding were about 1,250 of the loading minute's samples. Byte for byte the same buffer:
+//   - the name: strip_extension_lowercase keeps the first min(strcspn(name, "."), 255) characters and csstrnlwr turns
+//     'A'..'Z' (compared as signed chars) to lower case, nothing else;
+//   - the text, prefix + name + ".map" (L characters), as print leaves it: _vsnprintf(m_string, 255, ...) writes the
+//     first min(L, 255) characters and the terminator only when L < 255 (crt_vsnprintf copies min(L + 1, 255) bytes of
+//     its scratch), then print sets m_string[255] = 0; nothing else of the buffer is written;
+//   - is_external_map_path is still called (it also stores g_maps_directory, as before).
+// Not reproduced: _vsnprintf's malloc(256) and free (the heap ends as it was) and what happened when that malloc failed
+// (the buffer was then left unwritten but for m_string[255]).
+static __forceinline unsigned long canonical_map_path_put(char *out, unsigned long at, const char *text, unsigned long count)
+{
+    for (unsigned long index = 0; index < count && text[index] && at < 255; index++)
+        out[at++] = text[index];
+    return at;
+}
+
 extern "C" void cache_files_windows_get_canonical_map_path(const char *path, c_static_string<256> *buffer)
 {
-    char clean_path[256];
-    char clean_name[256];
     const char *name;
     const char *last;
+    unsigned long at = 0;
+    char *out = buffer->m_string;
 
     if (cache_files_windows_is_external_map_path(path)) {
-        clean_path[0] = 0;
-        cache_files_windows_strip_extension_lowercase(path, clean_path);
-        buffer->print("%s.map", clean_path);
+        name = path;
     } else {
         last = strrchr(path, '\\');
         name = last ? last + 1 : path;
-        clean_name[0] = 0;
-        cache_files_windows_strip_extension_lowercase(name, clean_name);
-        buffer->print("d:\\maps\\%s.map", clean_name);
+        at = canonical_map_path_put(out, at, "d:\\maps\\", 8);
     }
+    for (unsigned long index = 0; index < 255 && name[index] && name[index] != '.' && at < 255; index++) {
+        const char character = name[index];
+        out[at++] = character >= 'A' && character <= 'Z' ? (char)(character - 'A' + 'a') : character;
+    }
+    at = canonical_map_path_put(out, at, ".map", 4);
+    if (at < 255)
+        out[at] = 0;
+    out[255] = 0;
 }
 
 // @address 0x1f5d50 cache_files_windows_test_map_paths_equal

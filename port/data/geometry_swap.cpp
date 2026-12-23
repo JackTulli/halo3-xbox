@@ -218,10 +218,70 @@ extern "C" uint32_t port_geometry_swap_vertices(uint32_t declaration, uint32_t s
         }
     }
 
+    // The swap of one vertex worked out once for the buffer (it was worked out again for every element of every
+    // vertex: port_geometry_swap_element -> port_geometry_decltype_size -> swap_units, two calls and two switches an
+    // element). Each element's units, as swap_units visits them, become runs of 32-bit words of one kind (a 16-bit
+    // unit left over at an element's end, which no D3DDECLTYPE here has, becomes a run of its own); consecutive words
+    // of one kind are one run. The same bytes are swapped the same way: each word's transform is exactly the
+    // unit swaps swap_units makes on its bytes (two 8in16 swaps of a word's halves are the masked shift below), the
+    // elements do not overlap (their offsets are the running sum of their sizes) and the runs keep their order.
+    enum { k_run_8in16_words, k_run_8in32_words, k_run_16in32_words, k_run_8in16_half };
+    struct s_swap_run { uint32_t offset, units, kind; };
+    s_swap_run runs[8 * 8]; // at most 8 elements of at most 16 bytes: 8 runs an element at worst
+    uint32_t run_count = 0;
+    for (uint32_t e = 0; e < count; e++) {
+        const uint32_t size = port_geometry_decltype_size(types[e], NULL), endian = (types[e] >> 6) & 3u;
+        if (!size || !endian)
+            continue;
+        for (uint32_t b = 0; b + (endian == 1 ? 2u : 4u) <= size;) {
+            uint32_t kind, step;
+            if (endian != 1) {
+                kind = endian == 2 ? k_run_8in32_words : k_run_16in32_words;
+                step = 4;
+            } else if (b + 4 <= size) {
+                kind = k_run_8in16_words;
+                step = 4;
+            } else {
+                kind = k_run_8in16_half;
+                step = 2;
+            }
+            const uint32_t offset = offsets[e] + b;
+            s_swap_run *last = run_count ? &runs[run_count - 1] : NULL;
+            if (last && kind != k_run_8in16_half && last->kind == kind && last->offset + last->units * 4 == offset)
+                last->units++;
+            else
+                runs[run_count++] = { offset, 1, kind };
+            b += step;
+        }
+    }
+
     uint8_t *vertex = (uint8_t *)data;
-    for (uint32_t v = 0; v < vertex_count; v++, vertex += stride)
-        for (uint32_t e = 0; e < count; e++)
-            port_geometry_swap_element(types[e], vertex + offsets[e]);
+    for (uint32_t v = 0; v < vertex_count; v++, vertex += stride) {
+        for (uint32_t r = 0; r < run_count; r++) {
+            uint8_t *p = vertex + runs[r].offset;
+            uint32_t n = runs[r].units;
+            switch (runs[r].kind) {
+            case k_run_8in32_words:
+                for (; n; n--, p += 4) store_u32(p, bswap32(load_u32(p)));
+                break;
+            case k_run_8in16_words:
+                for (; n; n--, p += 4) {
+                    const uint32_t w = load_u32(p);
+                    store_u32(p, ((w >> 8) & 0x00ff00ffu) | ((w << 8) & 0xff00ff00u));
+                }
+                break;
+            case k_run_16in32_words:
+                for (; n; n--, p += 4) {
+                    const uint32_t w = load_u32(p);
+                    store_u32(p, (w >> 16) | (w << 16));
+                }
+                break;
+            default: // k_run_8in16_half
+                store_u16(p, bswap16(load_u16(p)));
+                break;
+            }
+        }
+    }
     return k_port_geometry_ok;
 }
 

@@ -2564,8 +2564,24 @@ void xbox_mirror_copy(void *mirror, const void *primary, unsigned long size, uns
 				begin = from;
 			if (end > from + size)
 				end = from + size;
-			memcpy((void *)(begin + shift), (const void *)begin, end - begin);
+			nx_copy_pages((void *)(begin + shift), (const void *)begin, end - begin);
 			mirror_pages_copied += page - first;
+		}
+		{
+			static int said_way;
+			unsigned long costs[3];
+			int way;
+
+			if (!said_way && (way = nx_copy_pages_way(costs)) >= 0)
+			{
+				static const char *const names[3] = { "past the caches", "through the registers", "by string" };
+				char text[200];
+
+				said_way = 1;
+				snprintf(text, sizeof(text), "halo3-xbox: page copies: %lu cycles a KB past the caches, %lu through the registers, "
+					"%lu by string; from now on %s\n", costs[0], costs[1], costs[2], names[way]);
+				nx_log_quiet(text);
+			}
 		}
 		if (mirror_check)
 		{
