@@ -181,13 +181,18 @@ nxdk_libs=("$nxdk/lib/libpdclib.lib" "$nxdk/lib/libwinapi.lib" "$nxdk/lib/libxbo
 # two functions with the same code keep their own addresses, which the game may compare. The order file lists the
 # functions a frame runs, the busiest first (from profiles of the console program): together they stay in fewer pages
 # and cache lines. A name in it that is gone is only a warning.
+# /opt:ref does not see a function that is reached only through its import pointer (__imp__name: the game's headers
+# declare the C library as imported, and here it is part of the program). lld leaves such a function out and the
+# pointer leads to the program's header, so each of them is asked for by name: kept, from the first link's
+# "locally defined symbol imported" warnings. xbe_import_check.py makes sure below.
+kept=()
 order=()
 [ -s "$repo/port/xbox/build/function-order.txt" ] && order=(/order:@"$repo/port/xbox/build/function-order.txt" /ignore:4037)
 link() {
   local output=$1; shift
   lld-link /nologo /machine:x86 /subsystem:windows /fixed /base:0x00010000 /stack:0x80000 \
     /include:_automount_d_drive /merge:.edata=.edataxb /safeseh:no /nodefaultlib /demangle:no /force:multiple \
-    /opt:ref /opt:noicf "${order[@]}" \
+    /opt:ref /opt:noicf "${order[@]}" "${kept[@]}" \
     /out:"$output" @"$objects" "$@" "${nxdk_libs[@]}"
 }
 link "$out/trial.exe" /force:unresolved /errorlimit:0 > "$out/trial.log" 2>&1 || true
@@ -204,6 +209,11 @@ awk -F'\t' '$1 == "data" { print $2 }' "$out/stubs.tsv" > "$out/data-stubs.txt"
   "$out/retail-data.tsv" > "$out/stubs.s" 2> "$out/stubgen.log"
 cat "$out/stubgen.log"
 clang --target=$target -c "$out/stubs.s" -o "$out/stubs.obj"
+grep -o 'locally defined symbol imported: [^ ]*' "$out/trial.log" | sed 's/.*: //' | sort -u > "$out/imported.txt" || true
+[ -s "$out/imported.txt" ] || { echo "link-xbox: the first link names no imported functions"; exit 1; }
+sed 's/^/\/include:/' "$out/imported.txt" > "$out/imported.rsp"
+kept=(@"$out/imported.rsp")
+echo "link-xbox: $(wc -l < "$out/imported.txt") functions kept for their import pointers"
 link "$here/halo3.exe" "$out/stubs.obj" /map:"$out/halo3.map" > "$out/link.log" 2>&1 || { tail -30 "$out/link.log"; exit 1; }
 # Aligned SSE accesses (movaps, mulps ...) to globals off a 16-byte boundary: a general protection fault on the console
 # wherever the data's layout happens to put such a global, so the build stops here with the variables' names
@@ -216,6 +226,11 @@ if ! python3 "$repo/port/xbox/tools/xbe_sse_alignment_check.py" --objdump llvm-o
   exit 1
 fi
 head -1 "$out/sse-alignment.log"
+if ! python3 "$repo/port/xbox/tools/xbe_import_check.py" "$here/halo3.exe" "$out/halo3.map"; then
+  rm -f "$here/default.xbe"
+  echo "link-xbox: FAILED: import pointers that lead nowhere (above)"
+  exit 1
+fi
 "$nxdk/tools/cxbe/cxbe" -OUT:"$here/default.xbe" -TITLE:"Halo 3" -MODE:retail "$here/halo3.exe" > "$out/cxbe.log" 2>&1 \
   || { cat "$out/cxbe.log"; exit 1; }
 # cxbe limits the title to 64 MB; a 128 MB console's upper memory is the game's pool (nx_kernel.c reserve_pool_high)
