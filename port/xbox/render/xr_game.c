@@ -2102,6 +2102,8 @@ static const unsigned short *decorator_identity(long first, long count)
 void xr_game_draw_decorators(const struct xr_game_decorators *group)
 {
 	static float gamma_table[257], exponent_table[256];
+	/* (build 94) a signed byte (at least -127) over 127, by its bits, and a byte over 255 */
+	static float turn_table[256], byte_table[256];
 	static int tables_made;
 	static unsigned long serial;
 	static int logged;
@@ -2125,6 +2127,13 @@ void xr_game_draw_decorators(const struct xr_game_decorators *group)
 			exponent_table[index] = exponent_table[index - 1] * 1.18920712f;
 		for (index = 126; index >= 0; index--)
 			exponent_table[index] = exponent_table[index + 1] / 1.18920712f;
+		for (index = 0; index < 256; index++)
+		{
+			const int turn = index < 128 ? index : index - 256;
+
+			turn_table[index] = (float)(turn < -127 ? -127 : turn) / 127.0f;
+			byte_table[index] = (float)index / 255.0f;
+		}
 		tables_made = 1;
 	}
 	variants = group->vertex_count / group->index_count;
@@ -2186,7 +2195,7 @@ void xr_game_draw_decorators(const struct xr_game_decorators *group)
 	{
 		const unsigned char *record = group->instances + instance * 16;
 		unsigned short numbers[4];
-		const signed char *q = (const signed char *)(record + 8);
+		const unsigned char *q = record + 8;
 		float x, y, z, w, position[3], offset[3], distance, fade, light;
 		long variant;
 
@@ -2199,17 +2208,17 @@ void xr_game_draw_decorators(const struct xr_game_decorators *group)
 			position[channel] = group->origin[channel] + (float)numbers[channel] * group->step[channel];
 			offset[channel] = position[channel] - group->eye[channel];
 		}
-		distance = sqrtf(offset[0] * offset[0] + offset[1] * offset[1] + offset[2] * offset[2]);
+		distance = xr_sqrtf(offset[0] * offset[0] + offset[1] * offset[1] + offset[2] * offset[2]);
 		fade = distance * group->fade_scale + group->fade_offset;
 		if (fade > 1.0f)
 			fade = 1.0f;
 		if (!(fade > 0.3f))
 			continue;
 		/* the turn and scale: q p q* for q = (x, y, z, w), twice over for the programs' doubled model constants */
-		x = (float)(q[0] < -127 ? -127 : q[0]) / 127.0f;
-		y = (float)(q[1] < -127 ? -127 : q[1]) / 127.0f;
-		z = (float)(q[2] < -127 ? -127 : q[2]) / 127.0f;
-		w = (float)(q[3] < -127 ? -127 : q[3]) / 127.0f;
+		x = turn_table[q[0]];
+		y = turn_table[q[1]];
+		z = turn_table[q[2]];
+		w = turn_table[q[3]];
 		node[0][0] = 2.0f * (w * w + x * x - y * y - z * z);
 		node[0][1] = 4.0f * (x * y - w * z);
 		node[0][2] = 4.0f * (x * z + w * y);
@@ -2230,7 +2239,7 @@ void xr_game_draw_decorators(const struct xr_game_decorators *group)
 
 			if (lit)
 			{
-				light = (float)record[14 - channel] / 255.0f * exponent_table[record[15]] / group->light_scale0;
+				light = byte_table[record[14 - channel]] * exponent_table[record[15]] / group->light_scale0;
 				light = light < 0.0f ? 0.0f : light > 1.0f ? 1.0f : light;
 				{
 					const float at = light * 256.0f;

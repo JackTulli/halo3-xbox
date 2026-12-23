@@ -53,7 +53,7 @@ static __attribute__((noinline)) double floor_lowered(long long rounded)
 	return (double)(rounded - 1);
 }
 
-double floor(double value)
+static inline __attribute__((always_inline)) double floor_body(double value)
 {
 	/* (FISTP writes all eight bytes before FILD reads them) */
 	long long rounded __attribute__((uninitialized));
@@ -69,6 +69,15 @@ double floor(double value)
 		integral = __builtin_fabs(value) < 16777216.0 ? integral - 1.0 : floor_lowered(rounded);
 	return integral;
 }
+
+double floor(double value) { return floor_body(value); }
+
+/* (build 94) ceil, ceilf and ceill the same way, in place of PDCLib's ceil.obj: rounding up is rounding the negated
+value down and negating the answer, signed zeros and NaNs included (FCHS changes the sign alone). Checked against
+PDCLib's sequence over floats and doubles at the three precisions and the four rounding modes. */
+double ceil(double value) { return -floor_body(-value); }
+float ceilf(float value) { return (float)ceil(value); }
+long double ceill(long double value) { return ceil((double)value); }
 
 /* (the float's floor is a float, so the conversions are exact; a NaN keeps its payload through them) */
 float floorf(float value) { return (float)floor(value); }

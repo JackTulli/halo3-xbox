@@ -1090,24 +1090,55 @@ void matrix4x3_identity(real_matrix4x3 *matrix)
 
 // ---------- the original Xbox's forms (matrix4x3_compute_product_plain_marker)
 
+// (build 94) The plain form this replaced: a = *matrix1, b = *matrix2 (copies: a caller may pass one of the factors as the
+// result), then result->scale = a.scale * b.scale, each vector v of b (forward, left, up) as
+// a.forward * v.i + a.left * v.j + a.up * v.k, and the position the same way, times a.scale, plus a.position. clang had
+// packed those twelve sums into lanes by their place in memory, not by vector: 34 shuffles and four 16-byte spills. Here
+// a's three vectors stay in registers and each vector of b is one sum of three products: the same multiplications and
+// additions in the same association, so the same bits (where two NaNs meet, which of the two payloads is kept was the
+// compiler's choice, element by element, and is now the first operand's; whether the result is a NaN is the same).
+// A vector is stored with a fourth float that the next store, always the vector after it, writes over.
+static inline __attribute__((always_inline)) void matrix4x3_compute_product_body(const real_matrix4x3 *a,
+    const real_matrix4x3 *b, real_matrix4x3 *result)
+{
+    const matrix_math_v4 forward = matrix_math_load4(&a->forward);     // lane 3: left.i, never kept
+    const matrix_math_v4 left = matrix_math_load4(&a->left);
+    const matrix_math_v4 up = matrix_math_load4(&a->up);
+#define MATRIX_MATH_TURN(x, y, z) matrix_math_add4(matrix_math_mul4(matrix_math_splat(z), up), \
+    matrix_math_add4(matrix_math_mul4(matrix_math_splat(x), forward), matrix_math_mul4(matrix_math_splat(y), left)))
+    matrix_math_store4(&result->forward, MATRIX_MATH_TURN(b->forward.i, b->forward.j, b->forward.k));
+    matrix_math_store4(&result->left, MATRIX_MATH_TURN(b->left.i, b->left.j, b->left.k));
+    const matrix_math_v4 out_up = MATRIX_MATH_TURN(b->up.i, b->up.j, b->up.k);
+    // (a's scale and position are read before the stores that reach them when a is the result)
+    const float scale = a->scale;
+    const matrix_math_v4 up_k_position = matrix_math_load4(&a->up.k);
+    const matrix_math_v4 position = matrix_math_add4(
+        matrix_math_mul4(MATRIX_MATH_TURN(b->position.x, b->position.y, b->position.z), matrix_math_splat(scale)),
+        __builtin_shufflevector(up_k_position, up_k_position, 1, 2, 3, 0));
+#undef MATRIX_MATH_TURN
+    matrix_math_store4(&result->up, out_up);
+    __asm__("movlps %1, %0" : "=m"(*(double *)&result->position.x) : "x"(position));
+    result->position.z = position[2];
+    result->scale = scale * b->scale;
+}
+
 extern "C" void matrix4x3_compute_product(const real_matrix4x3 *matrix1, const real_matrix4x3 *matrix2, real_matrix4x3 *result)
 {
-    // (a caller may pass one of the factors as the result)
-    const real_matrix4x3 a = *matrix1;
-    const real_matrix4x3 b = *matrix2;
-    result->scale = a.scale * b.scale;
-    result->forward.i = a.forward.i * b.forward.i + a.left.i * b.forward.j + a.up.i * b.forward.k;
-    result->forward.j = a.forward.j * b.forward.i + a.left.j * b.forward.j + a.up.j * b.forward.k;
-    result->forward.k = a.forward.k * b.forward.i + a.left.k * b.forward.j + a.up.k * b.forward.k;
-    result->left.i = a.forward.i * b.left.i + a.left.i * b.left.j + a.up.i * b.left.k;
-    result->left.j = a.forward.j * b.left.i + a.left.j * b.left.j + a.up.j * b.left.k;
-    result->left.k = a.forward.k * b.left.i + a.left.k * b.left.j + a.up.k * b.left.k;
-    result->up.i = a.forward.i * b.up.i + a.left.i * b.up.j + a.up.i * b.up.k;
-    result->up.j = a.forward.j * b.up.i + a.left.j * b.up.j + a.up.j * b.up.k;
-    result->up.k = a.forward.k * b.up.i + a.left.k * b.up.j + a.up.k * b.up.k;
-    result->position.x = (a.forward.i * b.position.x + a.left.i * b.position.y + a.up.i * b.position.z) * a.scale + a.position.x;
-    result->position.y = (a.forward.j * b.position.x + a.left.j * b.position.y + a.up.j * b.position.z) * a.scale + a.position.y;
-    result->position.z = (a.forward.k * b.position.x + a.left.k * b.position.y + a.up.k * b.position.z) * a.scale + a.position.z;
+    // The body reads the second factor after its first writes; the old form read everything first. A result that shares
+    // bytes with it, or with a part of the first, is made in a local and copied (the body writes all 13 floats of it).
+    // The very matrix1 as the result needs no local: its vectors are in registers before the first store.
+    real_matrix4x3 local __attribute__((uninitialized));
+    real_matrix4x3 *destination = result;
+    if (matrix_math_overlap(result, sizeof(*result), matrix2, sizeof(*matrix2)) ||
+        (result != matrix1 && matrix_math_overlap(result, sizeof(*result), matrix1, sizeof(*matrix1))))
+    {
+        destination = &local;
+    }
+    matrix4x3_compute_product_body(matrix1, matrix2, destination);
+    if (destination != result)
+    {
+        *result = local;
+    }
 }
 
 // The plain form this replaced (the reference the operand orders below come from):

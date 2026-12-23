@@ -245,15 +245,15 @@ static void waves_make(void)
 		along += share * kx * kx;
 		across += share * ky * ky;
 	}
-	scale = 0.13f / WAVE_SLOPE_RANGE * 127.0f / (float)sqrt((double)(along > across ? along : across));
+	scale = 0.13f / WAVE_SLOPE_RANGE * 127.0f / xr_sqrtf((along > across ? along : across));
 	for (index = 0; index < WAVE_COUNT; index++)
 	{
 		const long kx = wave_set[index].cycles_x, ky = wave_set[index].cycles_y;
-		const float length = (float)sqrt((double)(kx * kx + ky * ky));
+		const float length = xr_sqrtf((kx * kx + ky * ky));
 
 		waves.step_x[index] = kx * (256L * 256L / WAVE_SIDE);
 		waves.step_y[index] = ky * (256L * 256L / WAVE_SIDE);
-		waves.turns[index] = (float)sqrt((double)length);
+		waves.turns[index] = xr_sqrtf(length);
 		for (step = 0; step < 256; step++)
 		{
 			const float wave = (float)sin((double)step * (6.2831853 / 256.0)) * wave_set[index].weight * scale / length;
@@ -423,7 +423,7 @@ static void sky_sun(const float direction[3])
 		sky_read();
 	if (sky.sun_fixed)
 		return;
-	length = (float)sqrt((double)(direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]));
+	length = xr_sqrtf((direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]));
 	if (length < 0.001f)
 		return;
 	sun[0] = direction[0] / length;
@@ -463,7 +463,7 @@ static void sky_at(const float direction[3], float color[3], float *sun_share)
 	horizon) the horizon's colour */
 	if (up >= 0.0f)
 	{
-		share = (float)sqrt((double)up);
+		share = xr_sqrtf(up);
 		for (channel = 0; channel < 3; channel++)
 			color[channel] = horizon[channel] + (zenith[channel] - horizon[channel]) * share;
 	}
@@ -502,7 +502,7 @@ static void cube_direction(unsigned long face, float s, float t, float direction
 	case 4: x = s; y = -t; z = 1.0f; break;
 	default: x = -s; y = -t; z = -1.0f; break;
 	}
-	length = 1.0f / (float)sqrt((double)(x * x + y * y + z * z));
+	length = 1.0f / xr_sqrtf((x * x + y * y + z * z));
 	direction[0] = x * length;
 	direction[1] = y * length;
 	direction[2] = z * length;
@@ -1126,7 +1126,7 @@ void xr_game_draw_water(const struct xr_game_water *source)
 		drifts downwind at their speed; its x and y are slopes of up to WAVE_SLOPE_RANGE, turned back to the
 		world's x and y by the matrix's rows. */
 		const float lean = WAVE_SLOPE_RANGE * strength;
-		float drift = (float)sqrt((double)(source->scroll[0] * source->scroll[0] + source->scroll[1] * source->scroll[1]));
+		float drift = xr_sqrtf((source->scroll[0] * source->scroll[0] + source->scroll[1] * source->scroll[1]));
 		float wind_x = 1.0f, wind_y = 0.0f;
 
 		if (drift > 0.0001f)

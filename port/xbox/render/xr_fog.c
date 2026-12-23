@@ -67,6 +67,8 @@ static struct
 	float bias, thickness;
 	float beta_p, beta_m;            /* the extinctions (the colours' luminance), times the density setting */
 	float height_p, height_m, sea;
+	float eye_height;                /* the eye over the sea level, at least 0 */
+	double eye_p, eye_m;             /* (build 94) exp(-eye_height / each height): the same for every way of a view */
 	float g;
 	float rayleigh[3], mie[3];       /* E * sun * prefix / (beta_m + beta_p), the Mie one times 1 - g^2 */
 	unsigned long views, logged_view;
@@ -151,15 +153,14 @@ static float transmittance(const float *direction, float distance)
 	s = s < 0.0f ? 0.0f : s > fog.thickness ? fog.thickness : s;
 	if (s <= 0.0f)
 		return 1.0f;
-	eye_height = fog.eye[2] - fog.sea;
+	eye_height = fog.eye_height;
 	end_height = fog.eye[2] + direction[2] * distance - fog.sea;
-	eye_height = eye_height < 0.0f ? 0.0f : eye_height;
 	end_height = end_height < 0.0f ? 0.0f : end_height;
 	difference = end_height - eye_height;
 	if (difference * difference > 0.001f)
 	{
-		integral_p = (float)((exp(-eye_height / fog.height_p) - exp(-end_height / fog.height_p)) * fog.height_p / difference * s);
-		integral_m = (float)((exp(-eye_height / fog.height_m) - exp(-end_height / fog.height_m)) * fog.height_m / difference * s);
+		integral_p = (float)((fog.eye_p - exp(-end_height / fog.height_p)) * fog.height_p / difference * s);
+		integral_m = (float)((fog.eye_m - exp(-end_height / fog.height_m)) * fog.height_m / difference * s);
 	}
 	else
 	{
@@ -228,7 +229,7 @@ void xr_game_atmosphere(const float *values, int valid, const float *eye, const 
 	/* the values (render_objects.cpp): sun colour (3), the sun light's direction (3), distance bias, thickness,
 	beta_m (3), beta_p (3), the Rayleigh prefix (3), the Mie prefix (3), g, sea level, beta_p's height scale,
 	beta_m's height scale */
-	sun_length = (float)sqrt((double)(values[3] * values[3] + values[4] * values[4] + values[5] * values[5]));
+	sun_length = xr_sqrtf((values[3] * values[3] + values[4] * values[4] + values[5] * values[5]));
 	if (sun_length > 1e-6f)
 	{
 		fog.sun[0] = values[3] / sun_length;
@@ -256,6 +257,10 @@ void xr_game_atmosphere(const float *values, int valid, const float *eye, const 
 	if (fog.beta_m + fog.beta_p <= 1e-7f)
 		return;
 	memcpy(fog.eye, eye, sizeof(fog.eye));
+	fog.eye_height = fog.eye[2] - fog.sea;
+	fog.eye_height = fog.eye_height < 0.0f ? 0.0f : fog.eye_height;
+	fog.eye_p = exp(-fog.eye_height / fog.height_p);
+	fog.eye_m = exp(-fog.eye_height / fog.height_m);
 	light = (exposure > 0.0f ? exposure : 1.0f) * light_setting();
 	for (channel = 0; channel < 3; channel++)
 	{
@@ -285,8 +290,8 @@ void xr_game_atmosphere(const float *values, int valid, const float *eye, const 
 	b = b > 1e-9f ? b : 1e-9f;
 	for (channel = 0; channel < 3; channel++)
 	{
-		rayleigh_display[channel] = (float)sqrt((double)(a * fog.rayleigh[channel]));
-		mie_display[channel] = (float)sqrt((double)(b * fog.mie[channel]));
+		rayleigh_display[channel] = xr_sqrtf((a * fog.rayleigh[channel]));
+		mie_display[channel] = xr_sqrtf((b * fog.mie[channel]));
 	}
 	cosine = -(fog.sun[0] * forward[0] + fog.sun[1] * forward[1] + fog.sun[2] * forward[2]);
 	phases(cosine, &rayleigh, &mie);
@@ -295,7 +300,7 @@ void xr_game_atmosphere(const float *values, int valid, const float *eye, const 
 		const float linear = fog.rayleigh[channel] * rayleigh + fog.mie[channel] * mie;
 		const float exact = linear > 0.0f ? (float)pow((double)linear, GAMMA) : 0.0f;
 		const float near = (rayleigh_display[channel] * rayleigh + mie_display[channel] * mie) /
-			(float)sqrt((double)(a * rayleigh + b * mie));
+			xr_sqrtf((a * rayleigh + b * mie));
 		float ratio = near > 1e-6f ? exact / near : 1.0f;
 
 		ratio = ratio < 0.25f ? 0.25f : ratio > 4.0f ? 4.0f : ratio;
@@ -342,7 +347,7 @@ void xr_game_atmosphere(const float *values, int valid, const float *eye, const 
 	{
 		float color[3], horizon[3];
 		const float level[3] = { forward[0], forward[1], 0.0f };
-		const float flat = (float)sqrt((double)(level[0] * level[0] + level[1] * level[1]));
+		const float flat = xr_sqrtf((level[0] * level[0] + level[1] * level[1]));
 		float direction[3];
 
 		fog.logged = 1;
@@ -396,7 +401,7 @@ unsigned long xr_fog_at(const float *point)
 	direction[0] = point[0] - fog.eye[0];
 	direction[1] = point[1] - fog.eye[1];
 	direction[2] = point[2] - fog.eye[2];
-	distance = (float)sqrt((double)(direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]));
+	distance = xr_sqrtf((direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]));
 	if (distance < 1e-4f)
 		return 0xFF000000UL;
 	direction[0] /= distance;
@@ -415,7 +420,7 @@ unsigned long xr_fog_sky(const float *direction, unsigned long background)
 
 	if (!fog.active || !direction)
 		return background;
-	length = (float)sqrt((double)(direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]));
+	length = xr_sqrtf((direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]));
 	if (length < 1e-6f)
 		return background;
 	unit[0] = direction[0] / length;

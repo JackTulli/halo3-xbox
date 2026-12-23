@@ -1,3 +1,4 @@
+#include <stddef.h>
 // interfacelibxbox/chud_draw.obj: from the records 0x167510 0x16a978 0x185ac8 0x186c08 0x186e58 0x187098 0x1872a8 0x1874c8 0x189420 0x18b750 0x18b848 0x18b9c8 0x18bc20 0x18be78 0x18c068 0x18c630 0x18cb60 0x18cf40 0x18d280 0x18d498 0x18de28 0x191e70 0x451c20 0x4544f0 0x472128 0x488460 0x491af8 0x49b6d0 0x49b830 0x49b908 0x49ba60 0x49c320 0x49c6e8 0x49c9d8 0x49cc80 0x49cec8 0x49d168 0x49d440 0x49d4b0 0x49d718 0x49d7a8 0x49dad8 0x49dd28 0x49e000 0x49e138 0x49ec38 0x49ed78 0x49f130 0x49f1b8 0x49f2b0 0x49f880 0x49fbe0 0x49fd48 0x49fec8 0x4a0190 0x4a02d8 0x4a0668 0x4a07d0 0x4a0958
 // @address 0x8c4694 g_rasterizer_device
 // @address 0x11df680 game_globals
@@ -1784,7 +1785,8 @@ void c_chud_cortana_effect::update_noise(float blend)
 void chud_draw_cortana_effect_background(real_rectangle2d *rect, const real_point3d *position, const real_vector3d *up,
     const real_vector3d *left, real_rectangle2d *texture_rect, void (*callback)(), long shader_index)
 {
-    s_widget_geometry geometry;
+    [[clang::uninitialized]] s_widget_geometry geometry; // (build 94) not cleared: all but the characters, which are read below character_count
+    memset((void *)&geometry, 0, offsetof(s_widget_geometry, characters));
     geometry.texture_handle = -1;
     real_matrix4x3 basis;
     basis.position = *position;
@@ -2603,7 +2605,8 @@ extern "C" bool chud_build_widget_render_data(s_chud_draw_widget_data *draw, s_c
 // @address 0x49dd28 chud_text_widget_draw
 extern "C" void chud_text_widget_draw(int p0, s_chud_draw_widget_data *draw, bool p2)
 {
-    s_widget_geometry geometry;
+    [[clang::uninitialized]] s_widget_geometry geometry; // (build 94) not cleared: all but the characters, which are read below character_count
+    memset((void *)&geometry, 0, offsetof(s_widget_geometry, characters));
     s_chud_render_data render;
     real_matrix4x3 anchor;
 
@@ -3664,7 +3667,8 @@ extern "C" bool chud_draw_directional_damage_overlay(s_directional_damage *entri
 #endif
     if (chud_draw_has_active_timed_slots(entries, user_index) && g_render_enable_screen_flashes)
     {
-        s_widget_geometry geometry;
+        [[clang::uninitialized]] s_widget_geometry geometry; // (build 94) not cleared: all but the characters, which are read below character_count
+        memset((void *)&geometry, 0, offsetof(s_widget_geometry, characters));
         geometry.texture_handle = -1;
         g_rasterizer_device->SetRenderState(D3DRS_COLORWRITEENABLE, 15);
         s_chud_render_data render_data;
@@ -3782,7 +3786,8 @@ extern "C" void chud_draw_navpoints(c_chud_navpoint_manager *manager, long user_
                 float offscreen_amount = navpoint->tracker.get_offscreen_amount();
                 bool selected = index == manager->selected_index;
                 bool show_distance = (float)index == manager->distance_index;
-                s_widget_geometry geometry;
+                [[clang::uninitialized]] s_widget_geometry geometry; // (build 94) not cleared: all but the characters, which are read below character_count
+                memset((void *)&geometry, 0, offsetof(s_widget_geometry, characters));
                 geometry.texture_handle = NONE;
                 s_chud_render_data render_data;
                 chud_build_custom_render_data(&render_data, 10);
@@ -4128,7 +4133,8 @@ void c_chud_messaging_manager::draw(long user_index)
 {
     chud_table_row *definition = chud_draw_get_medal_skin(user_index);
 
-    s_widget_geometry message_geometry;
+    [[clang::uninitialized]] s_widget_geometry message_geometry; // (build 94) not cleared: all but the characters, which are read below character_count
+    memset((void *)&message_geometry, 0, offsetof(s_widget_geometry, characters));
     message_geometry.texture_handle = NONE;
     for (long message_index = 0; message_index < 5; message_index++)
     {
@@ -4155,7 +4161,8 @@ void c_chud_messaging_manager::draw(long user_index)
         }
     }
 
-    s_widget_geometry state_geometry;
+    [[clang::uninitialized]] s_widget_geometry state_geometry; // (build 94) not cleared: all but the characters, which are read below character_count
+    memset((void *)&state_geometry, 0, offsetof(s_widget_geometry, characters));
     state_geometry.texture_handle = NONE;
     for (long state_index = 0; state_index < 4; state_index++)
     {
@@ -4186,7 +4193,8 @@ void c_chud_messaging_manager::draw(long user_index)
         }
     }
 
-    s_widget_geometry medal_geometry;
+    [[clang::uninitialized]] s_widget_geometry medal_geometry; // (build 94) not cleared: all but the characters, which are read below character_count
+    memset((void *)&medal_geometry, 0, offsetof(s_widget_geometry, characters));
     medal_geometry.texture_handle = NONE;
     for (long medal_index = 0; medal_index < 4; medal_index++)
     {
@@ -4278,7 +4286,8 @@ extern "C" void chud_draw_damage_indicators_and_curvature(s_directional_damage *
         D3DDevice *device = c_rasterizer::get_device();
         if (definition->navpoint_arrow_bitmap.index != NONE)
         {
-            s_widget_geometry geometry;
+            [[clang::uninitialized]] s_widget_geometry geometry; // (build 94) not cleared: all but the characters, which are read below character_count
+            memset((void *)&geometry, 0, offsetof(s_widget_geometry, characters));
             geometry.texture_handle = NONE;
             D3DDevice_SetRenderState_ColorWriteEnable(device, 15);
             s_chud_render_data render_data;
@@ -4316,7 +4325,8 @@ extern "C" void chud_draw_damage_indicators_and_curvature(s_directional_damage *
                 }
             }
         }
-        s_widget_geometry geometry;
+        [[clang::uninitialized]] s_widget_geometry geometry; // (build 94) not cleared: all but the characters, which are read below character_count
+        memset((void *)&geometry, 0, offsetof(s_widget_geometry, characters));
         geometry.texture_handle = NONE;
         long bitmap_index = NONE;
         s_chud_render_data render_data;

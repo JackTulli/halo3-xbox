@@ -465,7 +465,7 @@ static int normals_build(struct normal_entry *entry)
 
 		if (length > 1.0e-20f)
 		{
-			const float scale = side * 127.5f / sqrtf(length);
+			const float scale = side * 127.5f / xr_sqrtf(length);
 
 			for (axis = 0; axis < 3; axis++)
 			{

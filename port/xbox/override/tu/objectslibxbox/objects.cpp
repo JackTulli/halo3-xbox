@@ -1062,10 +1062,17 @@ real_orientation g_object_node_orientation_scratch[255];
 real_orientation *object_get_node_orientations(s_objects_element_array *array, unsigned int count)
 {
     object_initialize_node_orientations(array, count, (char (*)[32])g_object_node_orientation_scratch);
-    unsigned int remaining = 255 - count;
-    if (remaining != 0) {
-        XMemSet(&g_object_node_orientation_scratch[count], 0, remaining * 32);
+    // (build 94) zero past the count, as before, but only as far as the last pose may have written: its users write below
+    // the count they were given or the model's node count, and all past those was zero already (8 KB for each object
+    // posed otherwise)
+    static unsigned int written = 255;
+    const unsigned int nodes = (unsigned int)((const render_model_definition *)array)->nodes.count;
+    if (count < written) {
+        XMemSet(&g_object_node_orientation_scratch[count], 0, (written - count) * 32);
     }
+    written = count > nodes ? count : nodes;
+    if (written > 255)
+        written = 255;
     return g_object_node_orientation_scratch;
 }
 
@@ -5214,7 +5221,7 @@ extern "C" bool collision_test_sphere(
             bool valid;
             do {
                 if (bsp3d_test_point((const bsp3d *)::global_bsp3d_get(index), 0, point) != -1) {
-                    collision_bsp_test_sphere_result sphere;
+                    [[clang::uninitialized]] collision_bsp_test_sphere_result sphere; // (build 94) not cleared: collision_bsp_test_sphere sets the four counts first, the lists are read below them
                     const collision_bsp *bsp = objects23_collision_global_bsp_get(index);
                     long material = objects23_collision_global_structure_bsp_get(index)->breakable_surfaces.count;
                     s_breakable_surface_set *breakable = ::breakable_surface_get_first_set(index, -1);
@@ -7428,7 +7435,7 @@ extern "C" bool object_update_soft_ceiling(long object_index, real_point3d *posi
         if (was_touching_value)
             minimum_distance = maximum_distance;
         minimum_distance = MIN(MAX(minimum_distance, distance), maximum_distance);
-        objects_soft_ceiling_results contacts;
+        [[clang::uninitialized]] objects_soft_ceiling_results contacts; // (build 94) not cleared: the query sets the counts first and writes each contact whole
         unsigned long hit_mask;
         scenario_soft_ceilings_query_triangles_in_sphere(
             &contacts, &hit_mask, type, vehicle_flag, definition->bounding_radius, &origin, &center, grounded, minimum_distance);

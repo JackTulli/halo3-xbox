@@ -2266,7 +2266,9 @@ extern "C" bool decals_build_collision_batch(c_decal *decal, s_decals_weld_buffe
 
     real_matrix4x3 projection;
     memcpy(&projection, &system->m_projection, sizeof(projection));
-    s_decal_mesh_builder builder;
+    // (build 94) not cleared: a surface's index and fold are set as it is added (the first one's below), its projection by
+    // initialize() before it is read
+    [[clang::uninitialized]] s_decal_mesh_builder builder;
     batch->transform = 0;
     batch->offset = false;
     builder.instance_index = -1;
@@ -2274,6 +2276,7 @@ extern "C" bool decals_build_collision_batch(c_decal *decal, s_decals_weld_buffe
     builder.count = 1;
     builder.surfaces[0].index = -1;
     s_fold *fold = &builder.surfaces[0].fold;
+    fold->instance_index = 0;
     fold->surface = collision->get_structure_bsp_index();
     fold->neighbor = collision->get_surface_index();
     fold->normal = *collision->get_normal();
@@ -2349,7 +2352,11 @@ extern "C" bool decals_build_decal_mesh(
         return false;
     }
     s_decals_weld_batch batches[16];
-    s_decals_weld_buffers buffers;
+    // (build 94) not cleared: items and indices are written whole at their counts and read below them; the order, the
+    // remap and the groups are written for each batch's items before they are read; the rest is set here
+    [[clang::uninitialized]] s_decals_weld_buffers buffers;
+    buffers.range_start = 0;
+    buffers.range_count = 0;
     buffers.item_count = 0;
     buffers.index_count = 0;
     buffers.vertex_count = 0;

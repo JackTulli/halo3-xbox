@@ -115,6 +115,7 @@ class c_tag_resource_collector;
 #include "game/players_globals.h"
 #include "cache/render_model_region_types.h"
 #include "tag_files/tag_resource_cache_controller_demand_collector.h"
+#include "cache/cache_file_globals.h"
 class c_simple_tag_resource_predictor : public c_visitor
 {
 public:
@@ -127,7 +128,11 @@ public:
         m_print_messages = print_messages;
         m_unique_atom_count = 0;
         m_collector = collector;
-        m_flags.clear();
+        // (build 94) the words of the map's tags; a handle past them clears the rest first (visited_word)
+        const s_cache_file_tags_header *tags = g_cache_file_globals.tags_header;
+        const unsigned long tag_words = tags ? ((unsigned long)tags->instance_count + 31) >> 5 : 2048;
+        m_cleared_words = tag_words < 2048 ? tag_words : 2048;
+        memset(m_flags.get_writeable_bits_direct(), 0, m_cleared_words * sizeof(unsigned long));
         // There are no group flags, so the
         // clear is zero-sized. It emits no code but still counts in c2's symbol numbering.
         memset(&m_flags, 0, k_group_flags_size);
@@ -142,7 +147,16 @@ public:
     __forceinline c_tag_resource_collector *structure_collector() { return (c_tag_resource_collector *)this; }
 
 private:
+    __forceinline void visited_word(unsigned long index)
+    {
+        if ((index >> 5) >= m_cleared_words)
+        {
+            memset(m_flags.get_writeable_bits_direct() + m_cleared_words, 0, (2048 - m_cleared_words) * sizeof(unsigned long));
+            m_cleared_words = 2048;
+        }
+    }
     c_static_flags_no_init<65536> m_flags;
+    unsigned long m_cleared_words;
     bool m_print_messages;
     bool m_active;
     long m_demand_type;
@@ -362,6 +376,7 @@ unsigned char c_simple_tag_resource_predictor::has_handle(long handle)
     if (handle != -1)
     {
         unsigned short i = (unsigned short)handle;
+        visited_word(i);
         result = m_flags.test(i);
         if (!result)
         {
@@ -668,6 +683,7 @@ void c_simple_tag_resource_predictor::enter(long handle)
     if (handle != -1) {
         m_collector->set_active_slot(handle);
         long i = datum_index_to_absolute_index(handle);
+        visited_word(i);
         unsigned long *flags = m_flags.get_writeable_bits_direct();
         flags[i >> 5] |= 1 << (i & 31);
         m_active = true;
@@ -1302,7 +1318,7 @@ void c_main_render_demand_callback::demand_callback(long demand_type, c_tag_reso
             if (demand_type == 1) {
                 if (!g_main_render_predict_first_person)
                     return;
-                c_simple_tag_resource_predictor predictor(m_print_messages, demand_type, collector);
+                [[clang::uninitialized]] c_simple_tag_resource_predictor predictor(m_print_messages, demand_type, collector);
                 long user_index = iterator.get_user_index();
                 if (user_index != -1) {
                     long unit_index = tls_player_mapping_globals()->unit_indices[user_index];
@@ -1312,7 +1328,7 @@ void c_main_render_demand_callback::demand_callback(long demand_type, c_tag_reso
                         for (long weapon_index = 0; weapon_index < 2; weapon_index++)
                             main_render_predict_geometry_resources(&predictor, render_info.weapon_models[weapon_index]);
                         main_render_predict_model_element(&predictor, m_first_person_hands_tag, render_info.hands_model);
-                        c_simple_tag_resource_predictor object_predictor(m_print_messages, demand_type, collector);
+                        [[clang::uninitialized]] c_simple_tag_resource_predictor object_predictor(m_print_messages, demand_type, collector);
                         for (object_datum *object = object_get(unit_index);
                             object && object->parent_object_index != -1;
                             object = object_get(object->parent_object_index))
@@ -1327,13 +1343,13 @@ void c_main_render_demand_callback::demand_callback(long demand_type, c_tag_reso
                 if (scenario_cluster_reference_valid(&cluster_reference)) {
                     switch (demand_type) {
                     case 2: {
-                        c_simple_tag_resource_predictor predictor(m_print_messages, demand_type, collector);
+                        [[clang::uninitialized]] c_simple_tag_resource_predictor predictor(m_print_messages, demand_type, collector);
                         main_render_predict_structure(&predictor, scenario_index, &cluster_reference);
                         break;
                     }
                     case 3:
                         if (g_main_render_predict_objects) {
-                            c_simple_tag_resource_predictor predictor(m_print_messages, demand_type, collector);
+                            [[clang::uninitialized]] c_simple_tag_resource_predictor predictor(m_print_messages, demand_type, collector);
                             s_main_render_cluster_result seams;
                             main_render_get_cluster_seams(&seams, scenario_index, &cluster_reference);
                             while (main_render_seam_iterator_next(&seams)) {
@@ -1348,7 +1364,7 @@ void c_main_render_demand_callback::demand_callback(long demand_type, c_tag_reso
                         break;
                     case 4:
                         if (g_main_render_predict_structure) {
-                            c_simple_tag_resource_predictor predictor(m_print_messages, demand_type, collector);
+                            [[clang::uninitialized]] c_simple_tag_resource_predictor predictor(m_print_messages, demand_type, collector);
                             s_main_render_cluster_result seams;
                             main_render_get_cluster_seams(&seams, scenario_index, &cluster_reference);
                             while (main_render_seam_iterator_next(&seams))
@@ -1358,7 +1374,7 @@ void c_main_render_demand_callback::demand_callback(long demand_type, c_tag_reso
                         break;
                     case 5:
                         if (g_main_render_predict_objects) {
-                            c_simple_tag_resource_predictor predictor(m_print_messages, demand_type, collector);
+                            [[clang::uninitialized]] c_simple_tag_resource_predictor predictor(m_print_messages, demand_type, collector);
                             const s_objects_hierarchy_list *objects = &m_objects;
                             long definition_count = objects->definition_indices.count;
                             for (long index = 0; index < definition_count; index++)
@@ -1367,7 +1383,7 @@ void c_main_render_demand_callback::demand_callback(long demand_type, c_tag_reso
                         break;
                     case 7:
                         if (g_main_render_predict_structure && g_main_render_predict_pvs) {
-                            c_simple_tag_resource_predictor predictor(m_print_messages, demand_type, collector);
+                            [[clang::uninitialized]] c_simple_tag_resource_predictor predictor(m_print_messages, demand_type, collector);
                             c_pvs_cluster_iterator pvs;
                             main_render_pvs_iterator_initialize(&pvs, scenario_index, m_zone_set_index, cluster_reference);
                             while (pvs.next()) {
@@ -1389,7 +1405,7 @@ void c_main_render_demand_callback::demand_callback(long demand_type, c_tag_reso
                         break;
                     case 8:
                         if (g_main_render_predict_pvs && g_main_render_predict_objects) {
-                            c_simple_tag_resource_predictor predictor(m_print_messages, demand_type, collector);
+                            [[clang::uninitialized]] c_simple_tag_resource_predictor predictor(m_print_messages, demand_type, collector);
                             c_pvs_cluster_iterator pvs;
                             main_render_pvs_iterator_initialize(&pvs, scenario_index, m_zone_set_index, cluster_reference);
                             while (pvs.next()) {

@@ -133,6 +133,67 @@ void phys_axis_sweep::phys_sweep_axis::remove(int sweep_min_index, int sweep_max
     }
 }
 
+// The original Xbox (build 94): the two loops below, over every node of the broadphase each time a body enters or leaves
+// it. A node is six 16-bit places in the sorted axes and a pointer; each place above the new body's lower or upper end
+// moves by one for each. The 360 does that in one vector register; here its vector helpers for 16-bit lanes are calls
+// that work a lane at a time (5% of the main thread in High Ground). The Pentium III has the same operations for four
+// 16-bit lanes in its MMX registers: two of those a node. pcmpgtw compares signed, so both sides have their top bit
+// turned over; the pointer's two lanes are compared with the greatest value, which nothing is above, and stay as they
+// are. emms gives the registers back to the x87 (its stack is empty here: no floating-point value is live in it).
+#if defined(HALO3_VMX_INLINE) && !defined(HALO3_64BIT)
+#define PORT_SWEEP_MMX 1
+template <bool inserted>
+static void port_sweep_fix_nodes(void *nodes, int count, const unsigned short *lower, const unsigned short *upper)
+{
+    if (count <= 0)
+        return;
+    __declspec(align(8)) unsigned short bounds[2][8];
+    for (int lane = 0; lane < 8; lane++)
+    {
+        bounds[0][lane] = lane < 6 ? (unsigned short)(lower[lane] ^ 0x8000) : (unsigned short)0x7fff;
+        bounds[1][lane] = lane < 6 ? (unsigned short)(upper[lane] ^ 0x8000) : (unsigned short)0x7fff;
+    }
+#define PORT_SWEEP_LOOP(MOVE) \
+    __asm__ __volatile__( \
+        "pcmpeqw %%mm7, %%mm7\n\t" \
+        "psllw $15, %%mm7\n\t" \
+        "movq (%2), %%mm4\n\t" \
+        "movq 8(%2), %%mm5\n\t" \
+        "movq 16(%2), %%mm6\n\t" \
+        "1:\n\t" \
+        "movq (%0), %%mm0\n\t" \
+        "movq 8(%0), %%mm1\n\t" \
+        "movq %%mm0, %%mm2\n\t" \
+        "pxor %%mm7, %%mm2\n\t" \
+        "movq %%mm2, %%mm3\n\t" \
+        "pcmpgtw %%mm4, %%mm2\n\t" \
+        "pcmpgtw %%mm6, %%mm3\n\t" \
+        MOVE " %%mm2, %%mm0\n\t" \
+        MOVE " %%mm3, %%mm0\n\t" \
+        "movq %%mm1, %%mm2\n\t" \
+        "pxor %%mm7, %%mm2\n\t" \
+        "movq %%mm2, %%mm3\n\t" \
+        "pcmpgtw %%mm5, %%mm2\n\t" \
+        "pcmpgtw 24(%2), %%mm3\n\t" \
+        MOVE " %%mm2, %%mm1\n\t" \
+        MOVE " %%mm3, %%mm1\n\t" \
+        "movq %%mm0, (%0)\n\t" \
+        "movq %%mm1, 8(%0)\n\t" \
+        "addl $16, %0\n\t" \
+        "decl %1\n\t" \
+        "jnz 1b\n\t" \
+        "emms\n\t" \
+        : "+r"(nodes), "+r"(count) : "r"(&bounds[0][0]) \
+        : "memory", "cc", "mm0", "mm1", "mm2", "mm3", "mm4", "mm5", "mm6", "mm7", \
+          "st", "st(1)", "st(2)", "st(3)", "st(4)", "st(5)", "st(6)", "st(7)")
+    if (inserted)
+        PORT_SWEEP_LOOP("psubw");
+    else
+        PORT_SWEEP_LOOP("paddw");
+#undef PORT_SWEEP_LOOP
+}
+#endif
+
 // @address 0x67bbe0 ?fix_nodes_after_insert@phys_axis_sweep@@IAAXPAVphys_sweep_node@1@HAAV21@@Z
 void phys_axis_sweep::fix_nodes_after_insert(phys_sweep_node *nodes, int sweep_node_count, phys_sweep_node &new_sweep_node)
 {
@@ -163,6 +224,8 @@ void phys_axis_sweep::fix_nodes_after_insert(phys_sweep_node *nodes, int sweep_n
         nodes->lower_z = (unsigned short)(nodes->lower_z + (nodes->lower_z > min_node.lower_z) + (nodes->lower_z > max_node.lower_z));
         nodes->max_z_val = (unsigned short)(nodes->max_z_val + (nodes->max_z_val > min_node.max_z_val) + (nodes->max_z_val > max_node.max_z_val));
     }
+#elif defined(PORT_SWEEP_MMX)
+    port_sweep_fix_nodes<true>(nodes, sweep_node_count, &min_node.min_y, &max_node.min_y);
 #else
     __declspec(align(16)) unsigned int keep_ptr_mask_words[4] = { 0xffffffff, 0xffffffff, 0xffffffff, 0x00000000 };
     __vector4 keep_ptr_mask = *(__vector4 *)keep_ptr_mask_words;
@@ -217,6 +280,8 @@ void phys_axis_sweep::fix_nodes_after_delete(phys_sweep_node *nodes, int sweep_n
         nodes->lower_z = (unsigned short)(nodes->lower_z - (nodes->lower_z > min_node.lower_z) - (nodes->lower_z > max_node.lower_z));
         nodes->max_z_val = (unsigned short)(nodes->max_z_val - (nodes->max_z_val > min_node.max_z_val) - (nodes->max_z_val > max_node.max_z_val));
     }
+#elif defined(PORT_SWEEP_MMX)
+    port_sweep_fix_nodes<false>(nodes, sweep_node_count, &min_node.min_y, &max_node.min_y);
 #else
     __declspec(align(16)) unsigned int keep_ptr_mask_words[4] = { 0xffffffff, 0xffffffff, 0xffffffff, 0x00000000 };
     __vector4 keep_ptr_mask = *(__vector4 *)keep_ptr_mask_words;

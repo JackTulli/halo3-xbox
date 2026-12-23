@@ -213,6 +213,44 @@ static inline __vector4 port_vmx_lvrx(const void *base, int offset)
 }
 #endif /* HALO3_64BIT */
 
+/* (build 94) The console's processor has the four-float instructions and no four-integer ones, and a generic vector
+ * compare or a shuffle of integers is, to the compiler, four integers: it took them apart into a scalar compare and a
+ * branch a lane, or into four word moves through memory, which the next four-float load then waits for. Below, the
+ * same results from the instructions the processor has: compares that give a mask of floats, shuffles of floats
+ * (moves: no bit changes, a NaN's neither). */
+#if defined(HALO3_VMX_INLINE) && !defined(HALO3_64BIT)
+#define HALO3_VMX_SSE1 1
+/* a compare, a mask of ones and zeros a lane; the predicates: equal 0, less 1, less or equal 2, unordered 3. (As the
+ * instruction itself: the compiler's own intrinsic for it is the generic compare again to the optimizer.) */
+static inline __attribute__((always_inline)) port_v4sf port_vmx_cmp(port_v4sf a, port_v4sf b, const int predicate)
+{
+    __asm__("cmpps %2, %1, %0" : "+x"(a) : "x"(b), "i"(predicate));
+    return a;
+}
+
+/* CR6 of a compare's mask: 0x80 where every lane is true, 0x20 where none is, else 0 */
+static inline unsigned int port_vmx_mask_cr6(port_v4sf mask)
+{
+    unsigned int m;
+    __asm__("movmskps %1, %0" : "=r"(m) : "x"(mask));
+    return m == 0xfu ? 0x80u : m == 0u ? 0x20u : 0u;
+}
+
+/* mask ? b : a, each bit */
+static inline port_v4sf port_vmx_blend(port_v4sf a, port_v4sf b, port_v4sf mask)
+{
+    port_v4su m = port_vmx_f32_to_u32(mask);
+    return port_vmx_u32_to_f32((port_vmx_f32_to_u32(a) & ~m) | (port_vmx_f32_to_u32(b) & m));
+}
+
+/* a + b with a the instruction's first operand: where either is a NaN the sum is a's, quieted, if a is one, else b's */
+static inline port_v4sf port_vmx_add_ordered(port_v4sf a, port_v4sf b)
+{
+    __asm__("addps %1, %0" : "+x"(a) : "x"(b));
+    return a;
+}
+#endif
+
 /* Floating-point arithmetic. */
 static inline __vector4 port_vmx_vaddfp(__vector4 VRA, __vector4 VRB)
 {
@@ -256,6 +294,18 @@ static inline __vector4 port_vmx_vmsum4fp(__vector4 VRA, __vector4 VRB)
     return port_vmx_from_v4sf(dot);
 }
 
+#ifdef HALO3_VMX_SSE1
+static inline __vector4 port_vmx_vmaxfp(__vector4 VRA, __vector4 VRB)
+{
+    port_v4sf a = port_vmx_to_v4sf(VRA);
+    port_v4sf b = port_vmx_to_v4sf(VRB);
+    port_v4su m1 = port_vmx_f32_to_u32(__builtin_ia32_maxps(a, b));
+    port_v4su m2 = port_vmx_f32_to_u32(__builtin_ia32_maxps(b, a));
+    port_v4sf nan = port_vmx_cmp(a, b, 3);
+    /* +0.0 beats -0.0 when a == b; a NaN (a's before b's) comes out quieted, as the sum has it */
+    return port_vmx_from_v4sf(port_vmx_blend(port_vmx_u32_to_f32(m1 & m2), port_vmx_add_ordered(a, b), nan));
+}
+#else
 static inline __vector4 port_vmx_vmaxfp(__vector4 VRA, __vector4 VRB)
 {
     port_v4sf a = port_vmx_to_v4sf(VRA);
@@ -272,7 +322,20 @@ static inline __vector4 port_vmx_vmaxfp(__vector4 VRA, __vector4 VRB)
     res = (res & ~nan_a) | (qa & nan_a);
     return port_vmx_from_v4sf(port_vmx_u32_to_f32(res));
 }
+#endif
 
+#ifdef HALO3_VMX_SSE1
+static inline __vector4 port_vmx_vminfp(__vector4 VRA, __vector4 VRB)
+{
+    port_v4sf a = port_vmx_to_v4sf(VRA);
+    port_v4sf b = port_vmx_to_v4sf(VRB);
+    port_v4su m1 = port_vmx_f32_to_u32(__builtin_ia32_minps(a, b));
+    port_v4su m2 = port_vmx_f32_to_u32(__builtin_ia32_minps(b, a));
+    port_v4sf nan = port_vmx_cmp(a, b, 3);
+    /* -0.0 beats +0.0 when a == b; a NaN (a's before b's) comes out quieted, as the sum has it */
+    return port_vmx_from_v4sf(port_vmx_blend(port_vmx_u32_to_f32(m1 | m2), port_vmx_add_ordered(a, b), nan));
+}
+#else
 static inline __vector4 port_vmx_vminfp(__vector4 VRA, __vector4 VRB)
 {
     port_v4sf a = port_vmx_to_v4sf(VRA);
@@ -289,6 +352,7 @@ static inline __vector4 port_vmx_vminfp(__vector4 VRA, __vector4 VRB)
     res = (res & ~nan_a) | (qa & nan_a);
     return port_vmx_from_v4sf(port_vmx_u32_to_f32(res));
 }
+#endif
 
 static inline __vector4 port_vmx_vrefp(__vector4 VRB)
 {
@@ -296,6 +360,17 @@ static inline __vector4 port_vmx_vrefp(__vector4 VRB)
     return port_vmx_from_v4sf(one / port_vmx_to_v4sf(VRB));
 }
 
+#ifdef HALO3_VMX_SSE1
+static inline __vector4 port_vmx_vrsqrtefp(__vector4 VRB)
+{
+    port_v4sf x = port_vmx_to_v4sf(VRB);
+    port_v4sf one = { 1.0f, 1.0f, 1.0f, 1.0f };
+    port_v4sf zero = { 0.0f, 0.0f, 0.0f, 0.0f };
+    port_v4su qnan = { 0x7fc00000u, 0x7fc00000u, 0x7fc00000u, 0x7fc00000u };
+    port_v4sf r = one / __builtin_elementwise_sqrt(x);
+    return port_vmx_from_v4sf(port_vmx_blend(r, port_vmx_u32_to_f32(qnan), port_vmx_cmp(x, zero, 1)));
+}
+#else
 static inline __vector4 port_vmx_vrsqrtefp(__vector4 VRB)
 {
     port_v4sf x = port_vmx_to_v4sf(VRB);
@@ -308,6 +383,7 @@ static inline __vector4 port_vmx_vrsqrtefp(__vector4 VRB)
     ru = (ru & ~neg) | (qnan & neg);
     return port_vmx_from_v4sf(port_vmx_u32_to_f32(ru));
 }
+#endif
 
 /* Bitwise & select. */
 static inline __vector4 port_vmx_vand(__vector4 VRA, __vector4 VRB)
@@ -370,6 +446,18 @@ static inline __vector4 port_vmx_vspltisw(int SIM)
     return port_vmx_from_v4su(out);
 }
 
+#ifdef HALO3_VMX_SSE1
+static inline __vector4 port_vmx_vspltw(__vector4 VRB, unsigned int UIM)
+{
+    port_v4sf b = port_vmx_to_v4sf(VRB);
+    switch (UIM & 3u) {
+    case 0: return port_vmx_from_v4sf(__builtin_shufflevector(b, b, 0, 0, 0, 0));
+    case 1: return port_vmx_from_v4sf(__builtin_shufflevector(b, b, 1, 1, 1, 1));
+    case 2: return port_vmx_from_v4sf(__builtin_shufflevector(b, b, 2, 2, 2, 2));
+    default: return port_vmx_from_v4sf(__builtin_shufflevector(b, b, 3, 3, 3, 3));
+    }
+}
+#else
 static inline __vector4 port_vmx_vspltw(__vector4 VRB, unsigned int UIM)
 {
     port_v4su b = port_vmx_to_v4su(VRB);
@@ -380,21 +468,53 @@ static inline __vector4 port_vmx_vspltw(__vector4 VRB, unsigned int UIM)
     default: return port_vmx_from_v4su(__builtin_shufflevector(b, b, 3, 3, 3, 3));
     }
 }
+#endif
 
+#ifdef HALO3_VMX_SSE1
+static inline __vector4 port_vmx_vmrghw(__vector4 VRA, __vector4 VRB)
+{
+    port_v4sf a = port_vmx_to_v4sf(VRA);
+    port_v4sf b = port_vmx_to_v4sf(VRB);
+    return port_vmx_from_v4sf(__builtin_shufflevector(a, b, 0, 4, 1, 5));
+}
+#else
 static inline __vector4 port_vmx_vmrghw(__vector4 VRA, __vector4 VRB)
 {
     port_v4su a = port_vmx_to_v4su(VRA);
     port_v4su b = port_vmx_to_v4su(VRB);
     return port_vmx_from_v4su(__builtin_shufflevector(a, b, 0, 4, 1, 5));
 }
+#endif
 
+#ifdef HALO3_VMX_SSE1
+static inline __vector4 port_vmx_vmrglw(__vector4 VRA, __vector4 VRB)
+{
+    port_v4sf a = port_vmx_to_v4sf(VRA);
+    port_v4sf b = port_vmx_to_v4sf(VRB);
+    return port_vmx_from_v4sf(__builtin_shufflevector(a, b, 2, 6, 3, 7));
+}
+#else
 static inline __vector4 port_vmx_vmrglw(__vector4 VRA, __vector4 VRB)
 {
     port_v4su a = port_vmx_to_v4su(VRA);
     port_v4su b = port_vmx_to_v4su(VRB);
     return port_vmx_from_v4su(__builtin_shufflevector(a, b, 2, 6, 3, 7));
 }
+#endif
 
+#ifdef HALO3_VMX_SSE1
+static inline __vector4 port_vmx_vpermwi(__vector4 VRB, unsigned int imm)
+{
+    port_v4sf b = port_vmx_to_v4sf(VRB);
+    port_v4sf out = {
+        b[(imm >> 6) & 3u],
+        b[(imm >> 4) & 3u],
+        b[(imm >> 2) & 3u],
+        b[imm & 3u]
+    };
+    return port_vmx_from_v4sf(out);
+}
+#else
 static inline __vector4 port_vmx_vpermwi(__vector4 VRB, unsigned int imm)
 {
     port_v4su b = port_vmx_to_v4su(VRB);
@@ -406,7 +526,23 @@ static inline __vector4 port_vmx_vpermwi(__vector4 VRB, unsigned int imm)
     };
     return port_vmx_from_v4su(out);
 }
+#endif
 
+#ifdef HALO3_VMX_SSE1
+static inline __vector4 port_vmx_vrlimi(__vector4 VRT, __vector4 VRB, unsigned int WMASK, unsigned int SHW)
+{
+    port_v4sf t = port_vmx_to_v4sf(VRT);
+    port_v4sf b = port_vmx_to_v4sf(VRB);
+    unsigned int sh = SHW & 3u;
+    port_v4sf out = {
+        (WMASK & 8u) ? b[sh] : t[0],
+        (WMASK & 4u) ? b[(1u + sh) & 3u] : t[1],
+        (WMASK & 2u) ? b[(2u + sh) & 3u] : t[2],
+        (WMASK & 1u) ? b[(3u + sh) & 3u] : t[3]
+    };
+    return port_vmx_from_v4sf(out);
+}
+#else
 static inline __vector4 port_vmx_vrlimi(__vector4 VRT, __vector4 VRB, unsigned int WMASK, unsigned int SHW)
 {
     port_v4su t = port_vmx_to_v4su(VRT);
@@ -426,28 +562,59 @@ static inline __vector4 port_vmx_vrlimi(__vector4 VRT, __vector4 VRB, unsigned i
     };
     return port_vmx_from_v4su((t & ~mask) | (rot & mask));
 }
+#endif
 
 /* Compares (non-R and R variants). */
+#ifdef HALO3_VMX_SSE1
+static inline __vector4 port_vmx_vcmpgtfp(__vector4 VRA, __vector4 VRB)
+{
+    return port_vmx_from_v4sf(port_vmx_cmp(port_vmx_to_v4sf(VRB), port_vmx_to_v4sf(VRA), 1));
+}
+#else
 static inline __vector4 port_vmx_vcmpgtfp(__vector4 VRA, __vector4 VRB)
 {
     return port_vmx_from_v4su(port_vmx_i32_to_u32(port_vmx_to_v4sf(VRA) > port_vmx_to_v4sf(VRB)));
 }
+#endif
 
+#ifdef HALO3_VMX_SSE1
+static inline __vector4 port_vmx_vcmpgefp(__vector4 VRA, __vector4 VRB)
+{
+    return port_vmx_from_v4sf(port_vmx_cmp(port_vmx_to_v4sf(VRB), port_vmx_to_v4sf(VRA), 2));
+}
+#else
 static inline __vector4 port_vmx_vcmpgefp(__vector4 VRA, __vector4 VRB)
 {
     return port_vmx_from_v4su(port_vmx_i32_to_u32(port_vmx_to_v4sf(VRA) >= port_vmx_to_v4sf(VRB)));
 }
+#endif
 
+#ifdef HALO3_VMX_SSE1
+static inline __vector4 port_vmx_vcmpeqfp(__vector4 VRA, __vector4 VRB)
+{
+    return port_vmx_from_v4sf(port_vmx_cmp(port_vmx_to_v4sf(VRA), port_vmx_to_v4sf(VRB), 0));
+}
+#else
 static inline __vector4 port_vmx_vcmpeqfp(__vector4 VRA, __vector4 VRB)
 {
     return port_vmx_from_v4su(port_vmx_i32_to_u32(port_vmx_to_v4sf(VRA) == port_vmx_to_v4sf(VRB)));
 }
+#endif
 
 static inline __vector4 port_vmx_vcmpequw(__vector4 VRA, __vector4 VRB)
 {
     return port_vmx_from_v4su(port_vmx_i32_to_u32(port_vmx_to_v4su(VRA) == port_vmx_to_v4su(VRB)));
 }
 
+#ifdef HALO3_VMX_SSE1
+static inline __vector4 port_vmx_vcmpgtfpR(__vector4 VRA, __vector4 VRB, unsigned int *CR)
+{
+    port_v4sf mask = port_vmx_cmp(port_vmx_to_v4sf(VRB), port_vmx_to_v4sf(VRA), 1);
+    if (CR)
+        *CR = port_vmx_mask_cr6(mask);
+    return port_vmx_from_v4sf(mask);
+}
+#else
 static inline __vector4 port_vmx_vcmpgtfpR(__vector4 VRA, __vector4 VRB, unsigned int *CR)
 {
     port_v4su mask = port_vmx_i32_to_u32(port_vmx_to_v4sf(VRA) > port_vmx_to_v4sf(VRB));
@@ -455,7 +622,17 @@ static inline __vector4 port_vmx_vcmpgtfpR(__vector4 VRA, __vector4 VRB, unsigne
         *CR = port_vmx_cr6(mask);
     return port_vmx_from_v4su(mask);
 }
+#endif
 
+#ifdef HALO3_VMX_SSE1
+static inline __vector4 port_vmx_vcmpgefpR(__vector4 VRA, __vector4 VRB, unsigned int *CR)
+{
+    port_v4sf mask = port_vmx_cmp(port_vmx_to_v4sf(VRB), port_vmx_to_v4sf(VRA), 2);
+    if (CR)
+        *CR = port_vmx_mask_cr6(mask);
+    return port_vmx_from_v4sf(mask);
+}
+#else
 static inline __vector4 port_vmx_vcmpgefpR(__vector4 VRA, __vector4 VRB, unsigned int *CR)
 {
     port_v4su mask = port_vmx_i32_to_u32(port_vmx_to_v4sf(VRA) >= port_vmx_to_v4sf(VRB));
@@ -463,7 +640,17 @@ static inline __vector4 port_vmx_vcmpgefpR(__vector4 VRA, __vector4 VRB, unsigne
         *CR = port_vmx_cr6(mask);
     return port_vmx_from_v4su(mask);
 }
+#endif
 
+#ifdef HALO3_VMX_SSE1
+static inline __vector4 port_vmx_vcmpeqfpR(__vector4 VRA, __vector4 VRB, unsigned int *CR)
+{
+    port_v4sf mask = port_vmx_cmp(port_vmx_to_v4sf(VRA), port_vmx_to_v4sf(VRB), 0);
+    if (CR)
+        *CR = port_vmx_mask_cr6(mask);
+    return port_vmx_from_v4sf(mask);
+}
+#else
 static inline __vector4 port_vmx_vcmpeqfpR(__vector4 VRA, __vector4 VRB, unsigned int *CR)
 {
     port_v4su mask = port_vmx_i32_to_u32(port_vmx_to_v4sf(VRA) == port_vmx_to_v4sf(VRB));
@@ -471,6 +658,7 @@ static inline __vector4 port_vmx_vcmpeqfpR(__vector4 VRA, __vector4 VRB, unsigne
         *CR = port_vmx_cr6(mask);
     return port_vmx_from_v4su(mask);
 }
+#endif
 
 static inline __vector4 port_vmx_vcmpequwR(__vector4 VRA, __vector4 VRB, unsigned int *CR)
 {
@@ -480,6 +668,36 @@ static inline __vector4 port_vmx_vcmpequwR(__vector4 VRA, __vector4 VRB, unsigne
     return port_vmx_from_v4su(mask);
 }
 
+#ifdef HALO3_VMX_SSE1
+static inline __vector4 port_vmx_vsldoi(__vector4 VRA, __vector4 VRB, unsigned int SHB)
+{
+    const unsigned int sh = SHB & 15u;
+    if ((sh & 3u) == 0u) {
+        port_v4sf a = port_vmx_to_v4sf(VRA);
+        port_v4sf b = port_vmx_to_v4sf(VRB);
+        switch (sh) {
+        case 0u:  return VRA;
+        case 4u:  return port_vmx_from_v4sf(__builtin_shufflevector(a, b, 1, 2, 3, 4));
+        case 8u:  return port_vmx_from_v4sf(__builtin_shufflevector(a, b, 2, 3, 4, 5));
+        default:  return port_vmx_from_v4sf(__builtin_shufflevector(a, b, 3, 4, 5, 6));
+        }
+    }
+    unsigned char bytes[32];
+    for (unsigned int w = 0u; w < 4u; w++) {
+        unsigned int x = __builtin_bswap32(VRA.u[w]);
+        unsigned int y = __builtin_bswap32(VRB.u[w]);
+        __builtin_memcpy(bytes + 4u * w, &x, 4);
+        __builtin_memcpy(bytes + 16u + 4u * w, &y, 4);
+    }
+    __vector4 out;
+    for (unsigned int w = 0u; w < 4u; w++) {
+        unsigned int word;
+        __builtin_memcpy(&word, bytes + sh + 4u * w, 4);
+        out.u[w] = __builtin_bswap32(word);
+    }
+    return out;
+}
+#else
 static inline __vector4 port_vmx_vsldoi(__vector4 VRA, __vector4 VRB, unsigned int SHB)
 {
     const unsigned int sh = SHB & 15u;
@@ -508,6 +726,7 @@ static inline __vector4 port_vmx_vsldoi(__vector4 VRA, __vector4 VRB, unsigned i
     }
     return out;
 }
+#endif
 
 static inline __vector4 port_vmx_vcfsx(__vector4 VRB, unsigned short scale)
 {
@@ -520,7 +739,8 @@ static inline __vector4 port_vmx_vcfsx(__vector4 VRB, unsigned short scale)
 
 #ifndef HALO3_64BIT
 /* a lane at a time: the scale is a power of two, so the product is exact in single precision, and the conversion
- * of one float to an integer is an SSE1 instruction (the four at once is SSE2's) */
+ * of one float to an integer is an SSE1 instruction (the four at once is SSE2's). (build 94) A float an integer
+ * cannot hold, and a NaN, convert to 0x80000000: only that answer is looked at again. */
 static inline __vector4 port_vmx_vctsxs(__vector4 VRB, unsigned int scale)
 {
     unsigned int fbits = (127u + (scale & 31u)) << 23;
@@ -529,15 +749,13 @@ static inline __vector4 port_vmx_vctsxs(__vector4 VRB, unsigned int scale)
     __vector4 out;
     for (int i = 0; i < 4; i++) {
         float scaled = VRB.v[i] * factor;
-        int res;
-        if (scaled != scaled)
-            res = 0;
-        else if (scaled >= 2147483648.0f)
-            res = 2147483647;
-        else if (scaled <= -2147483648.0f)
-            res = (int)0x80000000u;
-        else
-            res = (int)scaled;
+        int res = __builtin_ia32_cvttss2si((port_v4sf){ scaled, 0.0f, 0.0f, 0.0f });
+        if (__builtin_expect(res == (int)0x80000000u, 0)) {
+            if (scaled != scaled)
+                res = 0;
+            else if (scaled > 0.0f)
+                res = 2147483647;
+        }
         out.u[i] = (unsigned int)res;
     }
     return out;
@@ -629,6 +847,29 @@ static inline void port_vmx_set_reg(int reg, __vector4 value)
 #define __stvewx(v, base, offset) port_vmx_stvewx((v), (base), (offset))
 #define __lvlx(base, offset) port_vmx_lvlx((base), (offset))
 #define __lvrx(base, offset) port_vmx_lvrx((base), (offset))
+
+#ifdef HALO3_VMX_SSE1
+/* (build 94) four 16-bit numbers of the vector's last two words as 3.0 plus each times 2^-22, by their bits (an animated
+ * bone's rotation: two of these a bone a tick); the other kinds go to vmx128.cpp's switch as before */
+static inline __attribute__((always_inline)) __vector4 port_vmx_vupkd3d(__vector4 b, __VECTOR_PACK_TYPES type)
+{
+    if (__builtin_constant_p(type) && type == VPACK_NORMSHORT4)
+    {
+        short s[4] __attribute__((uninitialized));
+        unsigned int words[4] __attribute__((uninitialized));
+        __vector4 out __attribute__((uninitialized));
+        __builtin_memcpy(s, (const char *)&b + 8, sizeof(s));
+        words[0] = 0x40400000u + (unsigned int)(int)s[0];
+        words[1] = 0x40400000u + (unsigned int)(int)s[1];
+        words[2] = 0x40400000u + (unsigned int)(int)s[2];
+        words[3] = 0x40400000u + (unsigned int)(int)s[3];
+        __builtin_memcpy(&out, words, sizeof(out));
+        return out;
+    }
+    return (__vupkd3d)(b, type);
+}
+#define __vupkd3d(b, type) port_vmx_vupkd3d((b), (type))
+#endif
 
 #ifdef HALO3_VMX_INLINE
 #define __VMXGetReg(reg) port_vmx_get_reg((reg))

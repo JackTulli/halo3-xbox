@@ -17,6 +17,15 @@ own copies and fills: every memcpy and memset here was a library call, the 16-by
 small structures among them. Through the builtins one of a known small size is a few moves; any other is the call
 it was. */
 #include <string.h>
+
+/* (build 94) a float's square root by the processor's own instruction. The C library's (a call, the number to the x87
+and back) gives the same float for every float: the x87's answer rounded to 53 or 64 bits and then to 24 is the one
+rounded to 24 at once (tests: every float). */
+static inline float xr_sqrtf(float value)
+{
+	__asm__("sqrtss %1, %0" : "=x"(value) : "x"(value));
+	return value;
+}
 #define memcpy(destination, source, size) __builtin_memcpy((destination), (source), (size))
 #define memset(destination, value, size) __builtin_memset((destination), (value), (size))
 

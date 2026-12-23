@@ -701,7 +701,7 @@ static void draw_look(int look_index, int first, const short *next, const float 
 			float to_eye[3], length;
 
 			memcpy(axis_x, particle->velocity, sizeof(axis_x));
-			length = (float)sqrt((double)(axis_x[0] * axis_x[0] + axis_x[1] * axis_x[1] + axis_x[2] * axis_x[2]));
+			length = xr_sqrtf((axis_x[0] * axis_x[0] + axis_x[1] * axis_x[1] + axis_x[2] * axis_x[2]));
 			if (length < 0.0001f)
 			{
 				axis_x[0] = -left[0];
@@ -718,7 +718,7 @@ static void draw_look(int look_index, int first, const short *next, const float 
 			axis_y[0] = to_eye[1] * axis_x[2] - to_eye[2] * axis_x[1];
 			axis_y[1] = to_eye[2] * axis_x[0] - to_eye[0] * axis_x[2];
 			axis_y[2] = to_eye[0] * axis_x[1] - to_eye[1] * axis_x[0];
-			length = (float)sqrt((double)(axis_y[0] * axis_y[0] + axis_y[1] * axis_y[1] + axis_y[2] * axis_y[2]));
+			length = xr_sqrtf((axis_y[0] * axis_y[0] + axis_y[1] * axis_y[1] + axis_y[2] * axis_y[2]));
 			if (length < 0.0001f)
 			{
 				memcpy(axis_y, up, sizeof(axis_y));

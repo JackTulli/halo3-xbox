@@ -1,3 +1,4 @@
+#include <stddef.h>
 // blamlibxbox/collisions.obj: from the records 0x9d590 0x9d600 0x9e200 0x9e7e0 0x9eb08 0x9efa0 0x9f170 0x9f390 0xb0d20 0xba9b8 0xe3938 0xf3db0 0x1066c8 0x1067c0 0x112cc8 0x122d90 0x28a790 0x28a8f0 0x28ac38 0x28ad38 0x28aea8 0x28aed8 0x28b060 0x28b218 0x28b3e8 0x28ba40 0x28c3c0 0x28c500 0x28c640 0x28cd58 0x28cf50 0x28d490
 // @flags /TP /O2 /Oc
 #define REAL_MATH_PLANE_DISTANCE_LINKAGE static inline
@@ -482,7 +483,9 @@ bool instanced_geometry_test_vector_internal(const s_collision_bsp_test_context 
         matrix4x3_inverse_transform_vector(&instance->transform, vector, &local_vector);
         if ((bool)((flags >> 4) & 1) && definition->render_bsp.count != 0)
             bsp = (const collision_bsp *)definition->render_bsp.address;
-        collision_bsp_test_vector_result bsp_result;
+        [[clang::uninitialized]] collision_bsp_test_vector_result bsp_result; // (build 94) not cleared: all but the leaves, which are read below leaf_count
+        memset((void *)&bsp_result, 0, offsetof(collision_bsp_test_vector_result, leaf_indices));
+        bsp_result.breakable_surface = 0;
         if (collision_bsp_test_vector(bsp_flags, bsp, 0,
             (short)breakable_surface_get_surface_set_count(context->structure_bsp_index, instance_index),
             ::breakable_surface_get_first_set(context->structure_bsp_index, instance_index),
@@ -1050,7 +1053,7 @@ void instanced_geometry_get_features_in_sphere(const s_collision_bsp_test_contex
             + instance->world_bounding_sphere_radius)) {
             real_matrix4x3 inverse;
             real_point3d local_point;
-            collision_bsp_test_sphere_result sphere_result;
+            [[clang::uninitialized]] collision_bsp_test_sphere_result sphere_result; // (build 94) not cleared: collision_bsp_test_sphere sets the four counts first, the lists are read below them
             matrix4x3_inverse(&instance->transform, &inverse);
             matrix4x3_transform_point(&inverse, point, &local_point);
             const s_breakable_surface_set *sets =
@@ -1335,7 +1338,7 @@ extern "C" short collision_move_point_with_features(unsigned __int64 packed_flag
 #endif
 {
     real_point3d center;
-    collision_feature_list features;
+    [[clang::uninitialized]] collision_feature_list features;
     short result = 0;
 
     center.x = delta->i * 0.5f + point->x;
@@ -1668,8 +1671,8 @@ const real_vector3d *collision_structure_ground_plane_calculate(const real_point
     *normal = k_real_math_identity_matrix_storage.up;
     long plane_count = 0;
     long runtime_instance_index = 0;
-    real_plane3d planes[256];
-    collision_bsp_test_sphere_result sphere_result;
+    [[clang::uninitialized]] real_plane3d planes[256]; // (build 94) not cleared: written and read below plane_count
+    [[clang::uninitialized]] collision_bsp_test_sphere_result sphere_result;
     long bsp_index = collisions_lowest_bit_index(g_active_structure_bsp_mask);
     const unsigned long active_mask = g_active_structure_bsp_mask;
     if (bsp_index != -1) {
@@ -1733,7 +1736,7 @@ const real_vector3d *collision_structure_ground_plane_calculate(const real_point
                                                 continue;
                                             real_matrix4x3 inverse;
                                             real_point3d local_point;
-                                            collision_bsp_test_sphere_result instanced_sphere_result;
+                                            [[clang::uninitialized]] collision_bsp_test_sphere_result instanced_sphere_result; // (build 94) not cleared: collision_bsp_test_sphere sets the four counts first, the lists are read below them
                                             matrix4x3_inverse(&instance->transform, &inverse);
                                             transform_point_at_height(&inverse, point, point_z, &local_point);
                                             const s_breakable_surface_set *instance_sets =
@@ -1846,7 +1849,7 @@ bool collision_get_features_in_sphere(unsigned __int64 test_flags, const real_po
         unsigned long test_structure = collision_flag_test(flags.collision_flags, 0);
         if (test_structure || collision_flag_test(flags.collision_flags, 3) || (flags.object_flags & 1)) {
             s_collision_bsp_test_context context;
-            collision_bsp_test_sphere_result sphere_result;
+            [[clang::uninitialized]] collision_bsp_test_sphere_result sphere_result; // (build 94) not cleared: collision_bsp_test_sphere sets the four counts first, the lists are read below them
             collision_bsp_test_context_initialize(bsp_index, &context);
             const s_breakable_surface_set *sets = collisions_ground_plane_first_set(bsp_index);
             if (collision_bsp_test_sphere((const collision_bsp *)context.unknown, c_collision_bsp_test_sphere_flags(6),
@@ -2123,7 +2126,12 @@ bool object_test_vector_internal(long object_index, bool test_children, s_collis
 {
     bool found = false;
     collision_model_instance instance;
-    collision_model_test_vector_result model_result;
+    [[clang::uninitialized]] collision_model_test_vector_result model_result; // (build 94) not cleared: all but the leaves, which are read below leaf_count
+    model_result.region_index = 0;
+    model_result.node_index = 0;
+    model_result.bsp_reference = 0;
+    memset((void *)&model_result.bsp_result, 0, offsetof(collision_bsp_test_vector_result, leaf_indices));
+    model_result.bsp_result.breakable_surface = 0;
     do
     {
         const s_object_header *header = object_header_get(object_index);
@@ -2227,7 +2235,7 @@ bool collision_get_unobstructed_point(unsigned __int64 test_flags, const real_po
         long face_count = 0;
         float face_radius = radius;
         real_point3d face_center = *global_origin3d;
-        collision_feature_list features;
+        [[clang::uninitialized]] collision_feature_list features;
         collision_get_features_in_sphere(test_flags, center, radius, 0.0f, 0.0f, first_ignore_object_index, -1, &features);
         for (long prism_index = 0; prism_index < features.prism_count; prism_index++)
         {

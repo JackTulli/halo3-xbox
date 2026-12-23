@@ -49,6 +49,15 @@ target_compile_definitions(halo3_game PRIVATE ${halo3_xbox_renames} HALO3_VMX_IN
 # console's emulated processor more than the copy. The same results (sqrt is correctly rounded either way). The
 # library's sines, cosines, tangents, their inverses, exponentials, logarithms, powers and fmod stay calls, never
 # folded at compile time, so the game's arithmetic is the PC builds' (co-op and network games).
+# (build 94) The game's units, for the Pentium III:
+# -slow-unaligned-mem-16: a structure of 16 bytes and more is copied with movups. clang takes the Pentium III for a
+# processor where that is slow and copies with rep movs (tens of cycles before the first word: 163 of the game's 724
+# are one 52-byte matrix) or four integer moves for each 16 bytes. The game only runs on threads, whose SSE registers
+# the kernel keeps; the console layer (port/xbox/src), part of which runs in interrupts, does without this.
+# -ffunction-sections: a function a section, so that the link leaves out those nothing calls (/opt:ref) and puts the
+# ones a frame runs side by side (/order, port/xbox/build/function-order.txt).
+target_compile_options(halo3_game PRIVATE "SHELL:-Xclang -target-feature -Xclang -slow-unaligned-mem-16"
+  -ffunction-sections)
 target_compile_options(halo3_game PRIVATE -fbuiltin
     -fno-builtin-sin -fno-builtin-sinf -fno-builtin-sinl -fno-builtin-cos -fno-builtin-cosf -fno-builtin-cosl
     -fno-builtin-tan -fno-builtin-tanf -fno-builtin-tanl -fno-builtin-asin -fno-builtin-asinf -fno-builtin-asinl
@@ -150,7 +159,8 @@ separate_arguments(halo3_lwip_options UNIX_COMMAND "${halo3_lwip_options_text}")
 # -mno-implicit-float: no SSE register behind the code's back (structure copies, zeroed locals). Some of this runs
 # from interrupts and deferred calls (controllers, sound, the copy routines nxdk's drivers call), where the
 # kernel has not saved the interrupted thread's floating-point state.
-target_compile_options(halo3_xbox PRIVATE ${halo3_nxdk_flags} -fms-extensions -mno-implicit-float
+# (build 94) -ffunction-sections: as for the game's units above (/opt:ref and /order in link-xbox.sh)
+target_compile_options(halo3_xbox PRIVATE ${halo3_nxdk_flags} -fms-extensions -mno-implicit-float -ffunction-sections
                        ${halo3_lwip_options})
 # Control D of port/xbox/tests: the whole executable with nxdk's hello sample as its first act (nx_crash.c).
 option(HALO3_XBOX_CONTROL "Build the start-up control: the executable prints hello and runs nothing else" OFF)
