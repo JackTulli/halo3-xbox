@@ -210,6 +210,7 @@ void xr_game_draw_mesh(const struct xr_game_mesh *mesh);
 /* (build 87) the map now loaded (its header's name: deadlock, guardian, ...), for the sky dome's colours */
 void xr_game_set_map(const char *name);
 float xr_game_level_fog_light(int channel);
+int xr_game_level_fog_toward_sun(void);
 void xr_game_sky_colors(unsigned long *zenith, unsigned long *horizon);
 unsigned long xr_game_sky_changes(void);
 
