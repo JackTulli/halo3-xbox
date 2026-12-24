@@ -445,15 +445,23 @@ without an entry keep the old colours; the settings (HALO3_XBOX_SKY_ZENITH, _HOR
 multiplies the light gain (HALO3_XBOX_LIGHT_GAIN, light_gain below), which was fitted to levels whose linear colour
 maps the renderer draws as they are (too dark): High Ground's, taken to the display's terms, want 1.5, not 1.8, for the
 middle of the original's pictures (a luminance of 124 to 137). */
+/* (build 96) Sandtrap. toward_sun: the original's haze is brightest toward the sun: its scattering function takes the
+camera first and the surface second (render_lightmap_shadows.cpp calls it so), so its cosine is the sun's direction . the
+way from the eye, where the port has had the opposite since build 84. With it one fog_light gives the original's pictures
+both their haze over the dunes, (192 179 142) about 10 degrees up, and their far dunes, (175 162 129) at the horizon. The
+levels without the flag keep the port's cosine: their looks were fitted with it. light: sunlit sand (217 185 135) 42 units
+away through that haze, the map converted with --lightmap-k-scale 0.55 and its colour maps in the display's terms */
 static const struct sky_dome
 {
 	const char *map;
 	unsigned long zenith, horizon;
 	float fog_light[3];
 	float light;
+	int toward_sun;
 } sky_domes[] =
 {
 	{ "deadlock", 0x324D87UL, 0x5F78AAUL, { 3.5f, 3.9f, 4.25f }, 0.83f },
+	{ "shrine", 0xB9AF8DUL, 0xB9AF8DUL, { 4.5f, 4.35f, 4.1f }, 0.82f, 1 },
 };
 static const struct sky_dome *sky_dome_now;
 static unsigned long sky_map_changes;
@@ -506,6 +514,12 @@ float xr_game_level_fog_light(int channel)
 {
 	return sky_dome_now && channel >= 0 && channel < 3 && sky_dome_now->fog_light[channel] > 0.0f ?
 		sky_dome_now->fog_light[channel] : 1.0f;
+}
+
+/* (build 96) whether the level's haze is brightest toward its sun (xr_fog.c), as the original's */
+int xr_game_level_fog_toward_sun(void)
+{
+	return sky_dome_now && sky_dome_now->toward_sun;
 }
 
 int xr_game_sky_is_gradient(void)
