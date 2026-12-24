@@ -265,6 +265,23 @@ void xr_game_frame_end(void)
 		xr_log("game: %lu mesh parts under the lightmap; %lu with their detail map (%lu with two), %lu with their sheen",
 			game.mesh_lit, game.detail_draws, game.detail2_draws, game.sheen_draws);
 		game.mesh_lit = game.detail_draws = game.detail2_draws = game.sheen_draws = 0;
+		/* (build 98) */
+		{
+			unsigned long gloss, gloss_refused, lamp, lamp_indices;
+
+			xr_mesh_pass_statistics(&gloss, &gloss_refused, &lamp, &lamp_indices);
+			if (gloss || gloss_refused || lamp)
+				xr_log("game: %lu parts with their polish (%lu without normals); %lu parts under dynamic lights (%lu indices)",
+					gloss, gloss_refused, lamp, lamp_indices);
+		}
+		if (xr_shadows_on())
+		{
+			unsigned long drawn, triangles, builds, dropped;
+
+			xr_shadow_statistics(&drawn, &triangles, &builds, &dropped);
+			xr_log("game: shadows: %lu parts of objects cast theirs (%lu triangles, %lu tables made, %lu left out)", drawn,
+				triangles, builds, dropped);
+		}
 		if (game.decorator_groups)
 			xr_log("game: decorators: %lu groups, %lu copies drawn", game.decorator_groups, game.decorator_copies);
 		game.decorator_groups = game.decorator_copies = 0;
@@ -451,6 +468,9 @@ way from the eye, where the port has had the opposite since build 84. With it on
 both their haze over the dunes, (192 179 142) about 10 degrees up, and their far dunes, (175 162 129) at the horizon. The
 levels without the flag keep the port's cosine: their looks were fitted with it. light: sunlit sand (217 185 135) 42 units
 away through that haze, the map converted with --lightmap-k-scale 0.55 and its colour maps in the display's terms */
+/* (build 98) the other levels, each fitted to pictures of the original at the same places, with the haze's light on the
+sun's side as Sandtrap's; their maps converted with --linear-colours display and --lightmap-k-scale 0.56 (High Ground and
+Guardian keep theirs). gloss: Snowbound's Covenant metal is matte without its reflections. */
 static const struct sky_dome
 {
 	const char *map;
@@ -458,20 +478,263 @@ static const struct sky_dome
 	float fog_light[3];
 	float light;
 	int toward_sun;
+	float gloss;                  /* (build 98) the level's metal with its polish: how much (0 none: 1 as worked out) */
 } sky_domes[] =
 {
-	{ "deadlock", 0x324D87UL, 0x5F78AAUL, { 3.5f, 3.9f, 4.25f }, 0.83f },
+	{ "chill", 0xC8D2DCUL, 0xB4C0CEUL, { 0.39f, 0.48f, 0.58f }, 0.65f, 1 },
+	{ "construct", 0x7C8894UL, 0x8C98A4UL, { 1.0f, 1.02f, 1.05f }, 0.66f, 1 },
+	{ "cyberdyne", 0x6A727AUL, 0x626C76UL, { 0.72f, 0.72f, 0.74f }, 0.72f, 1 },
+	{ "deadlock", 0x324D87UL, 0x5F78AAUL, { 3.5f, 3.9f, 4.25f }, 0.83f, 1 },
+	{ "guardian", 0x2F5FA8UL, 0xB9D2ECUL, { 1.0f, 1.0f, 1.0f }, 1.0f, 1 },
+	{ "isolation", 0x3C3E64UL, 0x505C7DUL, { 1.0f, 1.0f, 1.0f }, 0.82f, 1 },
+	{ "riverworld", 0x5070C4UL, 0x7096E0UL, { 2.5f, 2.5f, 2.5f }, 0.55f, 1 },
+	{ "salvation", 0x6E6858UL, 0x6A6454UL, { 7.0f, 7.0f, 7.0f }, 0.82f, 1 },
 	{ "shrine", 0xB9AF8DUL, 0xB9AF8DUL, { 4.5f, 4.35f, 4.1f }, 0.82f, 1 },
+	{ "snowbound", 0x26305CUL, 0x3C487DUL, { 4.0f, 4.0f, 4.0f }, 0.45f, 1, 1.0f },
+	{ "zanzibar", 0x325791UL, 0xA4C7FDUL, { 4.0f, 4.0f, 4.0f }, 0.76f, 1 },
 };
 static const struct sky_dome *sky_dome_now;
 static unsigned long sky_map_changes;
+
+/* (build 98) how much of the light the level's lightmap holds, against --lightmap-k-scale 1: whoever tells sunlight from
+shade by a texel (render_mesh.cpp, port_xbox_object_light_direction) has to know it. These are the maps' conversion's
+(port/xbox/tools/recipes); a map that is not here is converted at 1 */
+static const struct
+{
+	const char *map;
+	float level;
+} lightmap_levels[] =
+{
+	{ "chill", 0.56f }, { "construct", 0.56f }, { "cyberdyne", 0.56f }, { "deadlock", 0.58f }, { "isolation", 0.56f }, { "riverworld", 0.56f },
+	{ "salvation", 0.56f }, { "shrine", 0.55f }, { "snowbound", 0.56f }, { "zanzibar", 0.56f },
+};
+static float lightmap_level_now = 1.0f;
+
+float xr_game_lightmap_level(void)
+{
+	return lightmap_level_now;
+}
+
+/* (build 98) HALO3_XBOX_LOOK=zenith,horizon,red,green,blue,light,toward_sun (the colours in hexadecimal): a look in
+place of the table's, for fitting one against the original's pictures without building the program again */
+static const struct sky_dome *look_setting(void)
+{
+	static struct sky_dome look;
+	const char *text = port_xbox_getenv("HALO3_XBOX_LOOK");
+	double values[5] = { 1.0, 1.0, 1.0, 1.0, 1.0 };
+	char *end;
+	int index;
+
+	if (!text || !*text)
+		return NULL;
+	look.map = "HALO3_XBOX_LOOK";
+	look.zenith = strtoul(text, &end, 16) & 0xFFFFFFUL;
+	look.horizon = *end == ',' ? strtoul(end + 1, &end, 16) & 0xFFFFFFUL : look.zenith;
+	for (index = 0; index < 5 && *end == ','; index++)
+		values[index] = strtod(end + 1, &end);
+	for (index = 0; index < 3; index++)
+		look.fog_light[index] = (float)values[index];
+	look.light = (float)values[3];
+	look.toward_sun = values[4] >= 0.5;
+	return &look;
+}
+
+/* ---------- (build 98) the level's polish and the dynamic lights (xr_mesh_passes.h) */
+
+/* the light on the polished metal itself, under its reflections: the snow's warm bounce leaves Snowbound's pink; its
+violet is the sky's, which the console's lightmap has no direction for. And how much of the mirror goes over it: the
+level's sky alone, at full strength, made the metal blue and hid its own purple. */
+static const float polished_tint[3] = { 1.05f, 1.13f, 1.15f };
+static const float polished_mirror[3] = { 0.50f, 0.45f, 0.40f };
+
+float xr_game_gloss(void)
+{
+	static float setting = -2.0f;
+
+	if (setting < -1.0f)
+	{
+		const char *text = port_xbox_getenv("HALO3_XBOX_GLOSS");
+
+		setting = text && *text ? (float)strtod(text, NULL) : -1.0f;
+	}
+	return setting >= 0.0f ? setting : sky_dome_now ? sky_dome_now->gloss : 0.0f;
+}
+
+/* The game's list has each light's colour as it is at the light itself, and its falling off: radius_scale /
+(intensity + distance^2) + radius_offset, 1 at the light and 0 at its radius. The Xbox 360 added that in linear light,
+under an exposure, to the lightmap's; here the display's terms add: the colour times the exposure to the 1 / 2.2, and
+the distance at which the falling off, so taken, is down to exp(-1): where it is 0.111. A cone (angle_scale not 0) is
+drawn as a smaller ball in front of its light. */
+void xr_game_lights(const float *lights, long count, float exposure)
+{
+	static int most = -1, debug;
+	static long logged;
+	float scores[XR_LAMP_MAXIMUM];
+	const float *eye = xr_view_eye();
+	long index;
+
+	if (most < 0)
+	{
+		const char *text = port_xbox_getenv("HALO3_XBOX_DYNAMIC_LIGHTS");
+
+		most = text && text[0] >= '0' && text[0] <= '9' ? (int)strtol(text, NULL, 10) : 3;
+		most = most > XR_LAMP_MAXIMUM ? XR_LAMP_MAXIMUM : most;
+		text = port_xbox_getenv("HALO3_XBOX_LIGHTS_DEBUG");
+		debug = text && text[0] >= '1' && text[0] <= '2' ? text[0] - '0' : 0;
+		xr_log("lights: at most %d dynamic lights at a time (HALO3_XBOX_DYNAMIC_LIGHTS)", most);
+	}
+	xr_lamp_count = 0;
+	/* (the view begins here for the optional shadows too: none in the menu's shell, which has no lights to give) */
+	xr_shadows_view(lights != NULL);
+	if (!lights || !(exposure > 0.0f) || most <= 0)
+		return;
+	for (index = 0; index < count && index < 16; index++, lights += 20)
+	{
+		const float squared = lights[16], half = lights[3] > 0.0001f ? lights[3] : 0.0001f;
+		struct xr_lamp lamp;
+		float brightest = 0.0f, reach, score, x, y, z;
+		int channel, place;
+
+		if (!(squared > 0.0001f) || !(squared < 1.0e6f))
+			continue;
+		for (channel = 0; channel < 3; channel++)
+		{
+			float value = lights[8 + channel] * exposure;
+
+			value = value > 0.0f ? (float)pow(value > 4.0f ? 4.0 : value, 1.0 / 2.2) : 0.0f;
+			lamp.color[channel] = value;
+			brightest = value > brightest ? value : brightest;
+		}
+		if (!(brightest > 0.04f))
+			continue;
+		/* (the hue kept where it is brighter than the frame can be; half: the pass doubles) */
+		for (channel = 0; channel < 3; channel++)
+			lamp.color[channel] *= brightest > 1.6f ? 0.8f / brightest : 0.5f;
+		reach = half * (half + squared) / squared / (0.111f + half / squared) - half;
+		reach = reach > 0.01f ? xr_sqrtf(reach) : 0.1f;
+		memcpy(lamp.position, lights, sizeof(lamp.position));
+		if (lights[13] != 0.0f)
+		{
+			for (channel = 0; channel < 3; channel++)
+				lamp.position[channel] -= lights[4 + channel] * reach * 0.6f;
+			reach *= 0.7f;
+		}
+		lamp.reach = reach;
+		x = lamp.position[0] - eye[0];
+		y = lamp.position[1] - eye[1];
+		z = lamp.position[2] - eye[2];
+		score = brightest * reach * reach / (1.0f + x * x + y * y + z * z);
+		if (debug && logged < 60)
+		{
+			logged++;
+			xr_log("lights: %ld of %ld at %ld %ld %ld/100, colour %ld %ld %ld/1000 half %ld radius^2 %ld cone %ld/1000: drawn "
+				"%ld %ld %ld/1000 reach %ld/1000", index + 1, count, (long)(lights[0] * 100.0f), (long)(lights[1] * 100.0f),
+				(long)(lights[2] * 100.0f), (long)(lights[8] * 1000.0f), (long)(lights[9] * 1000.0f),
+				(long)(lights[10] * 1000.0f), (long)(half * 1000.0f), (long)(squared * 1000.0f), (long)(lights[13] * 1000.0f),
+				(long)(lamp.color[0] * 1000.0f), (long)(lamp.color[1] * 1000.0f), (long)(lamp.color[2] * 1000.0f),
+				(long)(reach * 1000.0f));
+		}
+		if (score < 0.0004f)
+			continue;
+		for (place = xr_lamp_count < most ? xr_lamp_count : most; place > 0 && scores[place - 1] < score; place--)
+		{
+			if (place < most)
+			{
+				xr_lamps[place] = xr_lamps[place - 1];
+				scores[place] = scores[place - 1];
+			}
+		}
+		if (place >= most)
+			continue;
+		xr_lamps[place] = lamp;
+		scores[place] = score;
+		if (xr_lamp_count < most)
+			xr_lamp_count++;
+	}
+	/* (HALO3_XBOX_LIGHTS_DEBUG=2: an explosion's light stays for 90 frames, for a picture of it) */
+	if (debug == 2)
+	{
+		static struct xr_lamp held;
+		static int left;
+
+		if (xr_lamp_count > 0 && xr_lamps[0].reach > 0.9f)
+		{
+			held = xr_lamps[0];
+			left = 90;
+		}
+		else if (left > 0)
+		{
+			left--;
+			xr_lamps[0] = held;
+			xr_lamp_count = 1;
+		}
+	}
+}
+
+void xr_game_shadows(void)
+{
+	xr_shadows_draw();
+}
+
+/* which way an object's light comes from, one long: the first band of its spherical harmonics, green the most (as the
+eye has it), and never flatter than a shadow of two and a half times its height. 0: it comes from all around, and the
+object casts no shadow. */
+static int caster_direction(const float sh[3][9], float out[3])
+{
+	const float middle = 0.3f * sh[0][0] + 0.59f * sh[1][0] + 0.11f * sh[2][0];
+	float length;
+
+	out[0] = -(0.3f * sh[0][3] + 0.59f * sh[1][3] + 0.11f * sh[2][3]);
+	out[1] = -(0.3f * sh[0][1] + 0.59f * sh[1][1] + 0.11f * sh[2][1]);
+	out[2] = 0.3f * sh[0][2] + 0.59f * sh[1][2] + 0.11f * sh[2][2];
+	length = xr_sqrtf(out[0] * out[0] + out[1] * out[1] + out[2] * out[2]);
+	/* (a single light's first band is 1.73 times its middle) */
+	if (!(middle > 1.0e-6f) || !(length > 0.3f * middle))
+		return 0;
+	out[0] /= length;
+	out[1] /= length;
+	out[2] = out[2] / length > 0.4f ? out[2] / length : 0.4f;
+	length = 1.0f / xr_sqrtf(out[0] * out[0] + out[1] * out[1] + out[2] * out[2]);
+	out[0] *= length;
+	out[1] *= length;
+	out[2] *= length;
+	return 1;
+}
+
+/* what the dynamic lights add to the light of an object at a place */
+static void lamps_at(const float *place, float light[3])
+{
+	int index, channel;
+
+	for (index = 0; index < xr_lamp_count; index++)
+	{
+		const struct xr_lamp *lamp = &xr_lamps[index];
+		const float x = place[0] - lamp->position[0], y = place[1] - lamp->position[1], z = place[2] - lamp->position[2];
+		const float away = (x * x + y * y + z * z) / (lamp->reach * lamp->reach);
+
+		if (away >= 4.0f)
+			continue;
+		for (channel = 0; channel < 3; channel++)
+			light[channel] += 1.2f * lamp->color[channel] * (float)exp(-away);
+	}
+}
 
 void xr_game_set_map(const char *name)
 {
 	unsigned long index;
 
-	sky_dome_now = NULL;
+	lightmap_level_now = 1.0f;
+	for (index = 0; name && index < sizeof(lightmap_levels) / sizeof(lightmap_levels[0]); index++)
+		if (strncmp(name, lightmap_levels[index].map, 32) == 0)
+			lightmap_level_now = lightmap_levels[index].level;
+	sky_dome_now = look_setting();
 	sky_map_changes++;
+	if (sky_dome_now)
+	{
+		xr_log("game: %s has the setting's look: light gain x%d hundredths", name ? name : "?",
+			(int)(sky_dome_now->light * 100.0f + 0.5f));
+		return;
+	}
 	for (index = 0; name && index < sizeof(sky_domes) / sizeof(sky_domes[0]); index++)
 	{
 		if (strncmp(name, sky_domes[index].map, 32) == 0)
@@ -1502,6 +1765,28 @@ static void terrain_layers(const struct xr_game_mesh *source, struct xr_mesh *me
 	mesh->terrain_layer_count = setup->count;
 }
 
+/* (build 98) the player's own body in first person: not drawn, but it casts its shadow (xr_game_shadow_only) */
+static int shadow_only;
+static unsigned long body_parts, body_unlit, body_cut, body_blended, body_all_around, body_cast;
+/* which way the light comes on the player's own body, and so on the weapon and the arms: the game's light for those has
+no direction (render_mesh.cpp makes one up for the others alone). 0: from all around, as in the shade */
+static float own_light[3];
+static int own_light_known, body_light;
+
+int xr_game_shadow_only(int on)
+{
+	static unsigned long times;
+
+	/* (what became of it, for the log: at the first of them, and again when the level is settled) */
+	if (shadow_only && !on && (++times == 1 || times == 40))
+		xr_log("shadows: the player's own body: %lu parts so far, %lu of them cast a shadow (not: %lu without light of their own, "
+			"%lu cut out, %lu see-through, %lu in light from all around); the light on it %d thousandths, the lightmap's level "
+			"%d hundredths", body_parts, body_cast, body_unlit, body_cut, body_blended, body_all_around, body_light,
+			(int)(lightmap_level_now * 100.0f + 0.5f));
+	shadow_only = on && xr_shadow_marking;
+	return shadow_only;
+}
+
 void xr_game_draw_mesh(const struct xr_game_mesh *source)
 {
 	/* (fast78) not zeroed here: memset to zero below, before its first use */
@@ -1539,6 +1824,8 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 	memset(&mesh, 0, sizeof(mesh));
 	/* (build 84) the atmosphere's fog over all but the first-person meshes */
 	mesh.fog = !source->first_person;
+	/* (build 98: the optional shadows) and those have shadows of their own */
+	mesh.own = source->first_person != 0;
 
 	/* ---------- the vertices: the game's three mesh layouts
 	(g_rasterizer_vertex_buffer_declarations 1 to 3). A world vertex is a
@@ -1641,6 +1928,27 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 		mesh.nodes = source->nodes;
 		mesh.node_count = mesh.kind == XR_MESH_RIGID ? 1 : (unsigned long)source->node_count;
 		mesh.nodes_serial = source->nodes_serial;
+	}
+	if (shadow_only)
+	{
+		body_parts++;
+		/* (its depth writes are off here whatever its material: the pass before it left them so) */
+		if (mesh.kind == XR_MESH_WORLD || !source->object_light_set)
+			body_unlit++;
+		else if (source->alpha_test)
+			body_cut++;
+		else if (source->blend_mode > 0 && source->blend_mode < XR_BLEND_COUNT && source->blend_mode != XR_BLEND_OPAQUE)
+			body_blended++;
+		else if (body_light = (int)(source->object_light[1] * 1000.0f),
+			(own_light_known = caster_direction(source->object_sh, mesh.caster_light)) == 0)
+			body_all_around++;
+		else
+		{
+			memcpy(own_light, mesh.caster_light, sizeof(own_light));
+			body_cast++;
+			xr_shadows_note(&mesh);
+		}
+		return;
 	}
 
 	/* ---------- the material: its diffuse map, how it blends, whether its
@@ -1783,7 +2091,9 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 				const float value = mesh.color[channel] * (source->light_scale > 0.0f ? source->light_scale : 1.0f) *
 					light_gain();
 
-				mesh.color[channel] = value > 1.0f ? 1.0f : value;
+				const float tinted = source->gloss_set ? value * polished_tint[channel] : value;
+
+				mesh.color[channel] = tinted > 1.0f ? 1.0f : tinted;
 			}
 			game.mesh_lit++;
 			game.lit_frame++;
@@ -1801,7 +2111,7 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 			const float value = mesh.color[channel] * (source->light_scale > 0.0f ? source->light_scale : 1.0f) *
 				light_gain() * (source->light_kind == 3 ? source->light_color[channel] : 1.0f);
 
-			mesh.color[channel] = value > 1.0f ? 1.0f : value;
+			mesh.color[channel] = (value > 1.0f ? 1.0f : value) * (source->gloss_set ? polished_tint[channel] : 1.0f);
 		}
 		if (source->light_kind == 2 && source->light_vertices && source->light_stride >= 8)
 		{
@@ -1819,7 +2129,25 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 		light of its own, or HALO3_XBOX_OBJECT_LIGHT=0): the gain and a light of 0.8, a sunlit surface's, so that
 		it does not stand out dark against the level. */
 		const int own = source->object_light_set && object_light_enabled();
+		/* (build 98) and the dynamic lights near it: at its first node, or for the player's own weapon and arms the eye */
+		float lamp_light[3] = { 0.0f, 0.0f, 0.0f };
 		int channel;
+
+		if (xr_lamp_count && mesh.kind != XR_MESH_WORLD && mesh.nodes)
+		{
+			const float at[3] = { mesh.nodes[3], mesh.nodes[7], mesh.nodes[11] };
+
+			lamps_at(source->first_person ? xr_view_eye() : at, lamp_light);
+		}
+
+		/* (build 98) the optional shadows: a solid part of an object casts one */
+		if (xr_shadow_marking && own && mesh.kind != XR_MESH_WORLD)
+		{
+			mesh.caster = !source->alpha_test && source->depth_test && source->depth_write &&
+				(mesh.own ? own_light_known : caster_direction(source->object_sh, mesh.caster_light));
+			if (mesh.own)
+				memcpy(mesh.caster_light, own_light, sizeof(mesh.caster_light));
+		}
 
 		/* (h3_fpshade) and shaded by the way its surfaces face (above, "shading"): the colour may then go past one,
 		the program's product with the shading is what the display gets (and stops at one) */
@@ -1873,7 +2201,7 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 				if (thousandths > game.object_light_high)
 					game.object_light_high = thousandths;
 			}
-			value = mesh.color[channel] * light_gain() * light;
+			value = mesh.color[channel] * (light_gain() * light + lamp_light[channel]);
 			mesh.color[channel] = value > (mesh.shade ? 2.0f : 1.0f) ? (mesh.shade ? 2.0f : 1.0f) : value;
 		}
 		if (own)
@@ -1950,6 +2278,31 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 		mesh.sheen_mask = source->sheen_mask ? 1 : 0;
 		if (mesh.sheen[0] > 0.0f || mesh.sheen[1] > 0.0f || mesh.sheen[2] > 0.0f)
 			game.sheen_draws++;
+	}
+	/* (build 98) the level's own opaque parts: their metal's polish, and the dynamic lights (xr_mesh_passes.h) */
+	if (mesh.texture && mesh.blend == XR_BLEND_OPAQUE && !source->illum_kind && mesh.kind != XR_MESH_SKINNED &&
+		(mesh.combine == XR_COMBINE_LIGHTMAP || mesh.combine == XR_COMBINE_MODULATE_2X) &&
+		(source->light_kind == 1 || source->light_kind == 2 || source->light_kind == 3) && xr_game_sky_layer_now() < 0.0f)
+	{
+		mesh.lamps = 1;
+		if (source->gloss_set)
+		{
+			const float light = 0.5f * (source->light_scale > 0.0f ? source->light_scale : 1.0f) * light_gain();
+			int channel, side;
+
+			mesh.gloss_set = 1;
+			mesh.gloss_mask = source->gloss_mask != 0 && !mesh.tint_texture;
+			for (side = 0; side < 2; side++)
+			{
+				for (channel = 0; channel < 3; channel++)
+				{
+					const float value = source->gloss[side][channel] * polished_mirror[channel] * light * (source->light_kind == 3 &&
+						mesh.combine != XR_COMBINE_LIGHTMAP ? source->light_color[channel] : 1.0f);
+
+					mesh.gloss[side][channel] = value > 1.0f ? 1.0f : value;
+				}
+			}
+		}
 	}
 	/* the game's e_sampler_filter_mode: 0 trilinear, 1 point, 2 bilinear, 3
 	to 6 anisotropic (drawn trilinear) */
@@ -2253,7 +2606,9 @@ void xr_game_draw_decorators(const struct xr_game_decorators *group)
 
 			if (lit)
 			{
-				light = byte_table[record[14 - channel]] * exponent_table[record[15]] / group->light_scale0;
+				/* (build 98) a plant's light is the light that falls on it; the level's texels hold the lightmap's
+				constant term, 2.05 times that on the maps with plants (their 90th percentiles) */
+				light = 2.05f * byte_table[record[14 - channel]] * exponent_table[record[15]] / group->light_scale0;
 				light = light < 0.0f ? 0.0f : light > 1.0f ? 1.0f : light;
 				{
 					const float at = light * 256.0f;

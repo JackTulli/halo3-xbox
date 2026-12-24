@@ -373,6 +373,23 @@ this has moved */
 unsigned long xr_state_node_table_writes(void);
 void xr_state_blend(int blend);
 void xr_state_depth(int mode);
+/* (build 98) the stencil, for the optional shadows (xr_shadows.h): the opaque draws' marks, 0x80 a pixel of the
+player's own weapon and arms (first person: they have a projection of their own) and 0 every other; a volume's far
+sides counted up and near sides down in the low seven bits where they lie behind a pixel (no colour written), the
+world's volumes on the world's pixels and the first-person ones (_OWN) on theirs; and drawing only where the count is
+not nothing */
+enum xr_stencil
+{
+	XR_STENCIL_OFF,
+	XR_STENCIL_MARK_WORLD,
+	XR_STENCIL_MARK_OWN,
+	XR_STENCIL_COUNT_UP,
+	XR_STENCIL_COUNT_DOWN,
+	XR_STENCIL_COUNT_UP_OWN,
+	XR_STENCIL_COUNT_DOWN_OWN,
+	XR_STENCIL_WHERE_COUNTED
+};
+void xr_state_stencil(int mode);
 void xr_state_cull(int cull);
 /* pixels whose alpha is below reference (0 to 255) are not drawn; -1: off */
 void xr_state_alpha_test(long reference);
@@ -464,6 +481,9 @@ its first use and kept in the texture cache; NULL when it has no data yet,
 is of a kind the renderer does not draw, or the cache has no room. */
 struct xr_texture *xr_bitmap_texture(const void *header);
 struct xr_texture *xr_bitmap_texture_capped(const void *header, unsigned long side);
+/* (build 98) a texel of a converted map's texture as a shader reads it, and that texture's sides (0: not such a texture) */
+int xr_bitmap_console_texel(const void *header, float u, float v, unsigned long level, int clamp, float rgba[4]);
+int xr_bitmap_console_size(const void *header, unsigned long *width, unsigned long *height);
 /* why a header has no texture: 0 it has one, 1 the header describes none, 2 its data is not in memory, 3 a format or
 kind this renderer does not read, 4 anything else (the cache without room); *format is its Xbox 360 format */
 int xr_bitmap_texture_missing(const void *header, unsigned long *format);
@@ -603,7 +623,42 @@ struct xr_mesh
 	const struct xr_texture *detail2_texture;
 	float detail2_scale[2], detail2_shift[2];
 	int detail2_address[2];
+	/* (build 98) the passes after the first one (xr_mesh_passes.h), for the level's own opaque parts. gloss_set: the
+	polish of its metal: the mirror's colour seen from straight ahead and along the surface, with the light's gain
+	halved, times the lightmap and (gloss_mask) the first texture's alpha. lamps: the game's dynamic lights add to it.
+	normal_level, normal_base: a part of a level's buffer, its normals worked out for the vertices from normal_base on
+	(set there, not by the caller) */
+	int gloss_set, gloss_mask, lamps, normal_level;
+	/* (the optional shadows) caster: it casts one, away from caster_light (toward the light, one long). own: a
+	first-person part, whose shadows fall on the first-person parts alone */
+	int caster, own;
+	float caster_light[3];
+	float gloss[2][3];
+	unsigned long normal_base;
 };
+
+/* (build 98) the view's dynamic lights, the strongest first (xr_game_lights): where, the colour in the display's terms
+(half of what a surface at the light takes), and the distance at which exp(-1) of it is left */
+#define XR_LAMP_MAXIMUM 4
+struct xr_lamp
+{
+	float position[3], color[3], reach;
+};
+extern struct xr_lamp xr_lamps[XR_LAMP_MAXIMUM];
+extern int xr_lamp_count;
+/* since the last call: the polish's draws, those without normals, the lights' draws and their indices */
+void xr_mesh_pass_statistics(unsigned long *gloss, unsigned long *gloss_refused, unsigned long *lamp, unsigned long *lamp_indices);
+/* (xr_shadows.h) HALO3_XBOX_SHADOWS=stencil; a view begins (on: with shadows, if the setting is); its shadows, after its
+opaque meshes; whether its meshes are marking the stencil now; and since the last call: the parts drawn, their
+triangles, tables made, parts left out */
+int xr_shadows_on(void);
+void xr_shadows_view(int on);
+void xr_shadows_note(const struct xr_mesh *mesh);
+void xr_shadows_draw(void);
+extern int xr_shadow_marking;
+void xr_shadow_statistics(unsigned long *drawn, unsigned long *triangles, unsigned long *builds, unsigned long *dropped);
+/* the view's eye (xr_fog.c: xr_game_atmosphere's, with fog or without) */
+const float *xr_view_eye(void);
 
 /* (build 84) the view's atmosphere (xr_fog.c): whether the view has fog; the programs' constants (XR_MESH_FOG_CONSTANTS
 of four floats, at c[XR_MESH_CONSTANT_FOG]); the fog at a point of the world as 0xAARRGGBB (alpha the transmittance,

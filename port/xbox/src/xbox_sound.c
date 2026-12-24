@@ -34,7 +34,11 @@ announcer, the AI's combat dialogue, ambience, vehicle engines, looping
 objects: long, few at once) are never held whole: each voice that plays one
 reads it from the disc as it plays, through a ring of its own (12 rings of 32 KB in the game's sound cache block
 on a console of 128 MB, 8 in the heap without it, HALO3_XBOX_SOUND_STREAMS; the menu's music
-through 2 of 16 KB on a console of 64 MB, which streams nothing else). A
+through 2 of 16 KB on a console of 64 MB). (build 98) A block with more room
+than its map's bank needs gives it to more rings, to 24 (22 in a match); and a
+console of 64 MB streams a level's sounds too, through up to 6 rings of 16 KB:
+the announcer, engines, loops, and of the full set's resident sounds those its
+small set leaves out (explosions, impacts, ...). A
 streamed sound's token claims a ring when the game asks for it and the
 cache keeps the sound pending (the game waits for it, as it waits for a
 read from the disc) until the ring has its first blocks; a queued packet
@@ -57,8 +61,8 @@ HALO3_XBOX_SOUND_BLOCK_KB (the game's sound cache block on a console of
 128 MB, 1024 to 4096, 1792: the streamed sound's tables and rings go in it,
 in the game's pool, not the kernel's memory; 1024 puts them in the heap as
 before), HALO3_XBOX_SOUND_VOICES (the voices mixed
-in a frame at most, the loudest; 0 all; VOICE_BUDGET: each costs the
-processor, and a quieter one under them is not heard); for tests,
+in a frame at most, the loudest; 0 all; without it (build 98) as many as
+their cost allows, 8 to 32: xaudio_engine.cpp, xs_voices_allowed); for tests,
 HALO3_XBOX_SOUND_CAPTURE
 (ip:port: the mix as UDP datagrams too), HALO3_XBOX_SOUND_AUDIT (1: the
 log names the sound tags the game asked for, played or refused).
@@ -85,13 +89,15 @@ void xaudio_xs_statistics(unsigned long long *loop_cycles, unsigned long long *w
 	unsigned long *bands);
 
 #define BANK_MAGIC 0x42533348UL /* "H3SB" */
-#define VOICE_BUDGET 8 /* HALO3_XBOX_SOUND_VOICES: the voices mixed in a frame at most, the loudest of the last frame's */
+#define VOICE_BUDGET -1 /* HALO3_XBOX_SOUND_VOICES: the voices mixed in a frame at most, the loudest of the last frame's; -1: by their cost */
 #define STREAM_STREAMED 1
 #define STREAM_SMALL 2
 #define STREAM_FULL 4
 #define STREAM_PRIORITY_SHIFT 4 /* bits 4-5 of a streamed stream's flags: its claim on a ring, 1 (ambience) to 3 */
 #define STREAM_PROMPT 0x40      /* worth playing only on time (a weapon's switch, a vehicle's door): CLAIM_PROMPT_MS */
-#define MAX_SLOTS 12
+#define MAX_SLOTS 24
+#define SMALL_RINGS 6           /* (build 98) a level's on a console of 64 MB, and the kernel's free memory they leave */
+#define SMALL_RESERVE_KB 640
 #define CLAIMS 64
 #define IDLE_FRAMES 32          /* (engine frames of 256 at 48 kHz: 0.17 s) a ring its voice left this long is free */
 #define CLAIM_FRAMES 750        /* (4 s) a ring claimed for a sound that never started is free */
@@ -238,13 +244,13 @@ int xbox_sound_wanted(void)
 			sound.volume = 512;
 		setting("HALO3_XBOX_SOUND_SET", value, sizeof(value), "auto");
 		sound.small = !strcmp(value, "small") || (strcmp(value, "full") && !xbox_pool_leaves_low_memory());
-		sound.voices = (int)setting_number("HALO3_XBOX_SOUND_VOICES", VOICE_BUDGET, 0, 64);
+		sound.voices = (int)setting_number("HALO3_XBOX_SOUND_VOICES", VOICE_BUDGET, -1, 64);
 		known = 1;
 	}
 	return sound.wanted;
 }
 
-/* the voices mixed in a frame at most, the loudest (0: all): xaudio_engine.cpp xs_budget */
+/* the voices mixed in a frame at most, the loudest (0: all; -1: by their cost): xaudio_engine.cpp xs_budget */
 int xbox_sound_voice_budget(void)
 {
 	return sound.voices;
@@ -1093,11 +1099,22 @@ static int index_load(HANDLE file, const bank_header *header, int use_small, uns
 	*with_chatter = 0;
 	if (header->version < 2 || !header->streamed_count)
 		return 0;
-	if (use_small)
+	if (use_small && header->streamed_small_key_count)
 	{
 		key_count[0] = header->streamed_small_key_count;
 		keys_at[0] = header->streamed_small_keys_at;
 		table_count = header->streamed_core_count;
+	}
+	else if (use_small)
+	{
+		/* (build 98) a level's on a console of 64 MB: the core keys, and the full set's for the resident sounds the
+		small set leaves out (xbox_sound_map_loaded has them streamed) */
+		key_count[0] = header->core_key_count;
+		keys_at[0] = header->core_keys_at;
+		key_count[1] = header->full_key_count;
+		keys_at[1] = header->full_keys_at;
+		table_count = header->streamed_core_count;
+		lists = 2;
 	}
 	else
 	{
@@ -1126,7 +1143,7 @@ static int index_load(HANDLE file, const bank_header *header, int use_small, uns
 	keys_bytes[1] = lists == 2 ? key_count[1] * sizeof(bank_key) : 0;
 	bytes = table_bytes + keys_bytes[0] + keys_bytes[1];
 	in_region = bytes + 16 <= region_room; /* port (night camp 02): the block's room needs no reserve */
-	if (!use_small && !in_region && free_kb() * 1024UL < (reserve_kb * 1024UL) + bytes + rings_bytes)
+	if (reserve_kb && !in_region && free_kb() * 1024UL < (reserve_kb * 1024UL) + bytes + rings_bytes)
 		return 0;
 	sound.index = in_region ? sound.region + region_used : malloc(bytes + 4);
 	sound.index_in_region = in_region;
@@ -1161,7 +1178,7 @@ void xbox_sound_map_loaded(const char *name)
 	bank_header header;
 	unsigned long streams_bytes, keys_at, keys_bytes, key_count, resident_at, resident_bytes, i, streamed = 0;
 	unsigned long free_before, reserve_kb, rings_bytes;
-	int use_small, wanted_rings, with_chatter = 0, indexed = 0;
+	int use_small, small_streams, wanted_rings, with_chatter = 0, indexed = 0;
 
 	if (!sound.playing)
 	{
@@ -1205,13 +1222,31 @@ void xbox_sound_map_loaded(const char *name)
 	game's sound cache block (xbox_sound_cache_given: the 1 MB of a 128 MB console, which held only tokens); a full
 	set too large for it falls back to the small one, which goes in the heap */
 	use_small = sound.small;
-	/* port (night camp 02): the rings at the end of the sound cache block, decided once (their addresses stay) */
-	if (!sound.small && sound.region && !sound.region_rings && sound.ring_bytes)
+	/* port (night camp 02): the rings at the end of the sound cache block. (build 98) For each map (no ring is in use
+	here: bank_close): 12, or as many as the block has room for behind the map's full set and its streamed tables */
+	if (!sound.small && sound.region && sound.ring_bytes)
 	{
-		int rings = (int)setting_number("HALO3_XBOX_SOUND_STREAMS", 12, 2, MAX_SLOTS); /* (night camp 06) 8 were too few */
+		int rings = (int)setting_number("HALO3_XBOX_SOUND_STREAMS", 0, 0, MAX_SLOTS); /* (night camp 06) 8 were too few */
 
-		while (rings && sound.region_bytes < (unsigned long)rings * sound.ring_bytes + BANK_ROOM_MIN)
+		if (rings < 2)
+		{
+			unsigned long need = header.stream_count * sizeof(bank_stream) + header.full_key_count * sizeof(bank_key) +
+				header.full_bytes + 64;
+
+			if (header.version >= 2)
+				need += header.streamed_count * sizeof(bank_stream) +
+					(header.core_key_count + header.chatter_key_count) * sizeof(bank_key);
+			rings = need < sound.region_bytes ? (int)((sound.region_bytes - need) / sound.ring_bytes) : 0;
+			rings = rings > MAX_SLOTS ? MAX_SLOTS : rings < 12 ? 12 : rings;
+		}
+		while (rings && sound.region_bytes < (unsigned long)rings * sound.ring_bytes + (rings > 12 ? 0 : BANK_ROOM_MIN))
 			rings--;
+		/* (the rings of the map before are given up: rings_ready hands out this map's) */
+		EnterCriticalSection(&sound.lock);
+		for (i = 0; i < MAX_SLOTS; i++)
+			if (ring_in_region(sound.slots[i].ring))
+				sound.slots[i].ring = NULL;
+		LeaveCriticalSection(&sound.lock);
 		sound.region_rings = rings;
 		if (rings)
 		{
@@ -1259,19 +1294,35 @@ void xbox_sound_map_loaded(const char *name)
 	for (i = 0; i < header.stream_count; i++)
 		if (((bank_stream *)sound.memory)[i].flags & STREAM_STREAMED)
 			streamed++;
-	reserve_kb = use_small ? 0 : (unsigned long)setting_number("HALO3_XBOX_SOUND_RESERVE_KB", 2560, 0, 32768);
+	/* (build 98) a level's streamed sound on a console of 64 MB, unless HALO3_XBOX_SOUND_STREAMS is 0 */
+	small_streams = use_small && header.version >= 2 && !header.streamed_small_key_count && header.core_key_count ?
+		(int)setting_number("HALO3_XBOX_SOUND_STREAMS", SMALL_RINGS, 0, MAX_SLOTS) : 0;
+	reserve_kb = small_streams ? (unsigned long)setting_number("HALO3_XBOX_SOUND_RESERVE_KB", SMALL_RESERVE_KB, 1, 32768) :
+		use_small ? 0 : (unsigned long)setting_number("HALO3_XBOX_SOUND_RESERVE_KB", 2560, 0, 32768);
 	/* (night camp 06) by default as many as the block has (12), 8 when they would be in the heap */
-	wanted_rings = use_small ? 2 : (int)setting_number("HALO3_XBOX_SOUND_STREAMS",
-		sound.region_rings > 8 ? sound.region_rings : 8, 2, MAX_SLOTS);
+	wanted_rings = small_streams ? small_streams : use_small ? 2 : (int)setting_number("HALO3_XBOX_SOUND_STREAMS",
+		sound.region_rings > 8 ? sound.region_rings : 8, 0, MAX_SLOTS);
+	if (!use_small && wanted_rings < 2)
+		wanted_rings = sound.region_rings > 8 ? sound.region_rings : 8;
 	/* port (night camp 02): the heap's part (the block's rings cost the kernel nothing) */
 	rings_bytes = (unsigned long)(wanted_rings > sound.region_rings ? wanted_rings - sound.region_rings : 0) *
 		sound.ring_bytes;
 	sound.stream_count = header.stream_count;
-	if (header.version >= 2)
+	if (header.version >= 2 && (!use_small || small_streams || header.streamed_small_key_count))
 	{
-		indexed = index_load(file, &header, use_small, reserve_kb, rings_bytes, &with_chatter);
+		/* (a small console's tables need room for three of its rings; the others come if the memory has them) */
+		indexed = index_load(file, &header, use_small, reserve_kb, small_streams ? 3 * sound.ring_bytes : rings_bytes,
+			&with_chatter);
 		if (indexed)
 			streamed += sound.streamed_loaded;
+		if (indexed && small_streams)
+			for (i = 0; i < header.stream_count; i++)
+			{
+				bank_stream *s = &((bank_stream *)sound.memory)[i];
+
+				if (!(s->flags & (STREAM_STREAMED | STREAM_SMALL)))
+					s->flags |= STREAM_STREAMED | STREAM_PROMPT | (2 << STREAM_PRIORITY_SHIFT);
+			}
 	}
 	/* (the rings are empty and the reader idle: bank_close above) */
 	if (streamed && !rings_ready(wanted_rings, reserve_kb))

@@ -10,6 +10,7 @@
 // @flags /TP /O2 /Oc
 // @address 0x8c4694 g_rasterizer_device
 // @address 0x81dab8 g_rasterizer_alpha_blend_mode
+#include "game/game_tuning_types.h"
 #include "rasterizer/rasterizer_device_state.h"
 #include "game/player_control_globals.h"
 #include "rasterizer/rasterizer_surface_globals.h"
@@ -1734,6 +1735,37 @@ extern "C" void lightmap_shadows_view_render_object(c_lightmap_shadows_view *vie
 // match: preserve this caller's unsigned visibility mask.
 
 
+extern "C" int xr_game_shadow_only(int on);   // port/xbox/render/xr_game.h
+long render_visibility_add_object_to_items(long object_index, long view_index, bool lit, bool shadow);
+extern s_player_tuning g_player_render_tuning;                // visibility_render_objects.cpp: the detail's distances
+
+// (build 98) the optional stencil shadows (HALO3_XBOX_SHADOWS=stencil): the player's own body, which first person does
+// not draw, casts one too. Submitted as the original's lightmap shadows did it (player_view_render_lightmap_shadows),
+// the renderer only writes its meshes down.
+static void port_xbox_own_body_shadow(c_player_view *view)
+{
+    const long user = view->view_index;
+    const s_controllers *g = g_director_globals;
+    if (user == -1 || g->slots[user].perspective != 0 || !xr_game_shadow_only(1))
+        return;
+    const long unit = player_mapping_globals->unit_indices[user];
+    if (unit != -1)
+    {
+        // (in its model for the distance, where it has one: as if it stood a thousand times farther away)
+        const float distance_scale = g_player_render_tuning.lod_distance_scale;
+        g_player_render_tuning.lod_distance_scale = 0.001f;
+        render_player_view_object_push();
+        c_visible_items::push_marker();
+        render_visibility_add_object_to_items(unit, view->user_index, true, true);
+        c_object_renderer::submit_visibility(0);
+        g_player_render_tuning.lod_distance_scale = distance_scale;
+        c_object_renderer::render_albedo(1);
+        c_visible_items::pop_marker();
+        render_player_view_object_pop();
+    }
+    xr_game_shadow_only(0);
+}
+
 extern "C" void player_view_render_pass(unsigned int p0, unsigned int p1)
 {
     unsigned short count = (unsigned short)c_transparency_renderer::m_total_transparent_count;
@@ -2188,6 +2220,7 @@ bool c_player_view::render_albedo()
     c_object_renderer::render_albedo(1);
     c_structure_renderer::render_albedo();
     player_view_render_pass(0, user_index);
+    port_xbox_own_body_shadow(this);
     c_rasterizer::disown_vertex_shader_constants(16, 212);
     c_render_globals::set_skinning_constants_owned(false);
     player_view_render_transparent_objects(true, true);

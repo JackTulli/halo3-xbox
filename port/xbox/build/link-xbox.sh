@@ -215,6 +215,8 @@ sed 's/^/\/include:/' "$out/imported.txt" > "$out/imported.rsp"
 kept=(@"$out/imported.rsp")
 echo "link-xbox: $(wc -l < "$out/imported.txt") functions kept for their import pointers"
 link "$here/halo3.exe" "$out/stubs.obj" /map:"$out/halo3.map" > "$out/link.log" 2>&1 || { tail -30 "$out/link.log"; exit 1; }
+# (build 98) the game's zeroed data that is committed only as it is touched: its ranges into the program (nx_demand.c)
+python3 "$repo/port/xbox/tools/xbe_demand_table.py" "$here/halo3.exe" "$out/halo3.map" "$objects" || exit 1
 # Aligned SSE accesses (movaps, mulps ...) to globals off a 16-byte boundary: a general protection fault on the console
 # wherever the data's layout happens to put such a global, so the build stops here with the variables' names
 # (port/xbox/tools/xbe_sse_alignment_check.py; the fix is 16-byte alignment on the variable's declaration)

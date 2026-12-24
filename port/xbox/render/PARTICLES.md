@@ -66,26 +66,38 @@ that add light, up to four times of what was lost goes into the sprite's alpha.
 
 Blend modes (the material's `alpha_blend_mode`): alpha blend, additive, premultiplied alpha, add source times source
 alpha, maximum, inverse alpha as they are; add source times destination alpha as add source times source alpha (the
-frame buffer keeps no alpha); opaque as alpha blend. NOT drawn: multiply and double multiply (an explosion's
-darkening smoke): the Xbox 360's shader faded such a sprite to white where its alpha ended, which the mesh path's
-texture-times-colour cannot.
+frame buffer keeps no alpha); opaque as alpha blend. Multiply and double multiply: build 98,
+below.
 
 Costs: 24 bytes a vertex, four a particle, room for two views of every particle (a split screen draws them once a
 view, turned to each camera; a third and fourth view get what room is left), two blocks: 96 KB at 256 particles,
 40 KB at 96; the pool and the looks are 60 KB of the program's zeroed data.
+
+## Build 98: smoke that is smoke, not squares
+
+The sprites have a vertex program and register combiners of their own (`xr_sprite.vp`, `xr_particles.c`), because the
+mesh path's texture-times-colour drew many of them as squares:
+
+- Palettes: most of Halo 3's smoke, fire and dust sheets are numbers into a palette (the material's albedo options
+  2, 3 and 5), whose row moves with the particle's age. The numbers were drawn as grey pictures. They now go through
+  the NV2A's own palettes, a few rows of each kept in GPU memory.
+- The black point (the eighth per-particle property): the texture's alpha is eaten from its faint edges inward, which
+  is how the smoke dissolves; the combiners take it off and stretch what is left.
+- The multiplying blends (an explosion's darkening smoke) fade toward white, or grey for the double one, by the alpha.
+- Frames do not bleed into each other: a frame's rectangle is taken half a texel in.
+- The Xbox 360 faded a cloud where it met the ground, from the depth buffer; this GPU cannot read its own. A cloud's
+  corners below the ground it was born on fade instead, and one the camera is about to pass through thins out.
+- The air's fog is in the sprites' colours.
+- What only bends the picture behind it (a heat haze) is not drawn: without that picture it was a square.
+- The maps carry the sheets larger (the smoke plates' frames 128 texels on 128 MB, 64 on 64 MB; before: 32).
 
 ## Not done
 
 - Particle models (3D debris: `flags2 & 0x8000`), contrails, light volumes, beams. Each has its own GPU path in the
   game (`contrail_gpu.cpp`, `light_volume_gpu.cpp`: rows written to the GPU and moved there, as the particles were)
   and would take a seam of its own like this one.
-- Multiply-blended sprites (above).
-- The emitter's "alpha black point" (the eighth of its per-particle properties: the Xbox 360's shader ate the
-  texture's alpha away from its faint edges inward as that rose, which is how its smoke dissolves): a sprite here
-  only fades.
 - Lighting of particles from the lightmap: none beyond the game's own tint, which is missing so far (above).
-- The soft fade where a sprite meets the scene (it reads the depth buffer), distortion, the near and far fades of a
-  particle system, per-particle fog.
+- The soft fade against the scene's own depth, distortion, the far fade of a particle system.
 - A function that depends on a particle's own random numbers is sampled for the emitter's first particle and used
   for all of that emitter's particles (the size, the starting turn and a for-life frame are each particle's own).
 - The animated frame rate (`m_animation_rate`): a particle's frame is its for-life frame or the frame function of

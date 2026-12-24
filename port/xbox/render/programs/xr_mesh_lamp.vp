@@ -1,0 +1,58 @@
+!!VP1.1
+# XR_MESH_LAMP.VP
+#
+# (build 98) A dynamic light's pass (xr_mesh_passes.h): a part of the level drawn again over its first pass
+# (xr_mesh.vp), adding one light of the game's (an explosion, a muzzle flash, plasma): the surface's texture times the
+# light's colour times its falling off, which two readings of one round texture give for each pixel.
+#
+# The position is xr_mesh.vp's to the bit, instruction for instruction, so the depths are equal.
+#
+# c[65]            the light's place, negated: (-x, -y, -z, 1)
+# c[66]            (1 / its reach's width in the texture, 0, 0, 0.5)
+# c[67]            a normal's bytes, 0 to 1, to -1 to 1: (255 / 127.5, -128 / 127.5, 0, 1)
+# c[68]            how much a surface takes by its height under the light: (its slope, what one at no height takes, 0, 0)
+# c[69]            the light's colour
+# c[76] to c[95]   xr_mesh.vp's
+SLT R1, v[OPOS], c[80].w;
+MAD R0, R1, c[82], v[OPOS];
+MUL R0, R0, c[83];
+ADD R0, R0, c[84];
+DP4 R2.x, R0, c[89];
+DP4 R2.y, R0, c[90];
+DP4 R2.z, R0, c[91];
+MOV R2.w, R0.w;
+DP4 R3.x, R2, c[76];
+DP4 R3.y, R2, c[77];
+DP4 R3.z, R2, c[78];
+DP4 R3.w, R2, c[79];
+MUL R3.xyz, R3, c[80];
+RCC R1.x, R3.w;
+MAD o[HPOS].xyz, R3, R1.x, c[81];
+MOV o[HPOS].w, R3.w;
+SLT R1, v[TEX0], c[80].w;
+MAD R0, R1, c[85], v[TEX0];
+MUL R0, R0, c[86];
+ADD o[TEX0], R0, c[87];
+# from the light to the surface: across it by x and y, and by z
+ADD R4.xyz, R2, c[65];
+MAD R6, R4, c[66].x, c[66].w;
+MOV o[TEX1].xy, R6;
+MOV o[TEX1].zw, c[67].zzzw;
+MOV o[TEX2].x, R6.z;
+MOV o[TEX2].y, c[66].w;
+MOV o[TEX2].zw, c[67].zzzw;
+# the surface's height under the light: the same all over a flat triangle
+MAD R7, v[TEX2], c[67].x, c[67].y;
+DP3 R5.x, R7, c[89];
+DP3 R5.y, R7, c[90];
+DP3 R5.z, R7, c[91];
+DP3 R5.w, R5, R5;
+RSQ R5.w, R5.w;
+DP3 R8.x, R5, -R4;
+MUL R8.x, R8.x, R5.w;
+MAD R8.x, R8.x, c[68].x, c[68].y;
+MAX R8.x, R8.x, c[67].z;
+MIN R8.x, R8.x, c[67].w;
+MUL o[COL0].xyz, R8.x, c[69];
+MOV o[COL0].w, c[67].w;
+END

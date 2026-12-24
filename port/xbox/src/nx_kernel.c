@@ -766,6 +766,7 @@ void nx_report_memory(const char *when)
 		statistics.VirtualMemoryBytesCommitted / 1024, statistics.CachePagesCommitted * 4,
 		statistics.PoolPagesCommitted * 4, statistics.StackPagesCommitted * 4, statistics.ImagePagesCommitted * 4);
 	nx_print(text);
+	xbox_demand_report();
 }
 
 /* The top 64 MB of a 128 MB console. The 720p disc's XBE leaves the
@@ -2172,7 +2173,7 @@ headers' address at 0x120, 0x38 bytes each (virtual address at 4, virtual size a
 static void report_zero_pages(void)
 {
 	const unsigned char *image = (const unsigned char *)0x00010000UL;
-	unsigned long sections = *(const unsigned long *)(image + 0x11C), section, lines = 0, total = 0;
+	unsigned long sections = *(const unsigned long *)(image + 0x11C), section, lines = 0, total = 0, every = 0, all = 0;
 	const unsigned long *header = *(const unsigned long *const *)(image + 0x120);
 	char text[160];
 
@@ -2193,7 +2194,7 @@ static void report_zero_pages(void)
 
 				for (index = 0; index < released_count; index++)
 					given_back |= page >= released_from[index] && page < released_to[index];
-				if (!given_back)
+				if (!given_back && !xbox_demand_absent(page))
 				{
 					const unsigned long *words = (const unsigned long *)page;
 
@@ -2202,9 +2203,11 @@ static void report_zero_pages(void)
 					zero = index == 1024;
 				}
 			}
+			all += page < end;
 			if (zero)
 			{
 				run += 4096;
+				every++;
 				continue;
 			}
 			if (run >= 0x10000UL)
@@ -2221,6 +2224,9 @@ static void report_zero_pages(void)
 	}
 	snprintf(text, sizeof(text), "halo3-xbox: zeroed data still zero: %lu KB in %lu runs of 64 KB and more; %lu KB were given back at start-up\n",
 		total / 1024, lines, pool_released / 1024);
+	nx_print(text);
+	snprintf(text, sizeof(text), "halo3-xbox: zeroed data still zero: %lu KB in single pages and more, of %lu KB of zeroed data\n",
+		every * 4, all * 4);
 	nx_print(text);
 }
 
@@ -2272,7 +2278,7 @@ void xbox_game_memory_report(void)
 	xbox_report_interface();
 	xbox_report_havok();
 	xbox_report_rasterizer();
-	if (count == 3)
+	if (count == 3 || count % 10 == 0)
 	{
 		const char *setting = port_xbox_getenv("HALO3_XBOX_ZERO_PAGES");
 
@@ -2298,10 +2304,17 @@ int xbox_main_thread_draws(void)
 static unsigned long pager_block_area(unsigned long window_begin, unsigned long bytes);
 static void pager_large_pool(void);
 
+static unsigned long demand_growth;
+
+unsigned long xbox_demand_pool_growth(void)
+{
+	return demand_growth;
+}
+
 static void reserve_pool(void)
 {
 	MM_STATISTICS statistics;
-	unsigned long size, extra = 0, blocks = 0, block_base = 0;
+	unsigned long size, extra = 0, blocks = 0, block_base = 0, demand = 0;
 	void *block = NULL;
 
 	memset(&statistics, 0, sizeof(statistics));
@@ -2335,6 +2348,7 @@ static void reserve_pool(void)
 			pool_small = 1;
 			nx_print("halo3-xbox:   a console of 64 MB: the game's fixed sizes are cut (HALO3_XBOX_SMALL=0: as on a larger one)\n");
 			release_for_small_console();
+			demand = xbox_demand_give_back();
 			memset(&statistics, 0, sizeof(statistics));
 			statistics.Length = sizeof(statistics);
 			MmQueryStatistics(&statistics);
@@ -2350,6 +2364,17 @@ static void reserve_pool(void)
 
 		if (setting && setting[0] >= '1' && setting[0] <= '9')
 			margin = strtoul(setting, NULL, 10) << 20;
+		/* (build 98, nx_demand.c) of the zeroed data given back, what the game touches again stays out of the pool too */
+		if (demand)
+		{
+			const char *kept = port_xbox_getenv("HALO3_XBOX_DEMAND_KB");
+			unsigned long again = kept && kept[0] >= '0' && kept[0] <= '9' ? strtoul(kept, NULL, 10) << 10 : XBOX_DEMAND_AGAIN;
+
+			margin += again < demand ? again : demand;
+			/* (what the pool would have been) */
+			demand_growth = pool_available_at_start - demand > margin - (again < demand ? again : demand) ?
+				(pool_available_at_start - demand - (margin - (again < demand ? again : demand))) & ~(XBOX_POOL_GRANULE - 1UL) : 0;
+		}
 		size = pool_available_at_start > margin ? pool_available_at_start - margin : 0;
 	}
 	size &= ~(XBOX_POOL_GRANULE - 1UL);
@@ -2364,6 +2389,7 @@ static void reserve_pool(void)
 		pool_failure = "no contiguous block large enough";
 		return;
 	}
+	demand_growth = demand && demand_growth && size > demand_growth ? size - demand_growth : 0;
 	/* a console of 64 MB that pages: the window larger than the memory, the addresses above it empty for the tags,
 	and an area below it, outside the pool, for the blocks the pager takes (nx_pager.c) */
 	if (pool_small && (extra = xbox_pager_extra()) && !prepare_window(XBOX_WINDOW_END - extra, extra))

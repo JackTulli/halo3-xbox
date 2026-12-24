@@ -199,6 +199,11 @@ struct xr_game_mesh
 	long detail_address_mode;
 	float sheen[3];
 	long sheen_mask;
+	/* (build 98) a level's shiny metal (a common shader with the level's cube maps, xr_game_gloss): what it mirrors,
+	red, green, blue in the display's terms, seen from straight ahead and along the surface; gloss_mask 1: times the
+	base map's alpha */
+	long gloss_set, gloss_mask;
+	float gloss[2][3];
 	/* (build 87) two_detail's second detail map (albedo option 7: the base map times both detail maps, each twice
 	over in the display's terms): its texture header (NULL: none), transform and addressing; only with the first */
 	const void *detail2_texture_header;
@@ -334,6 +339,14 @@ struct xr_game_particle_look
 	const void *alpha_header;
 	long alpha_product;
 	long alpha_billboard;
+	/* (build 98) a palettized albedo (2, 3, 5): the base map's numbers are places in this palette, whose row
+	(0 to 1) moves with the particle's age; the alpha map's black point over its life (below it nothing shows); the
+	material's options: a palette, whether it fades where it meets the level (soft), takes the air's fog, and whether
+	it only bends what is behind it (distortion: not drawn) */
+	const void *palette_header;
+	float palette_row[XR_GAME_PARTICLE_SAMPLES];
+	float black_point[XR_GAME_PARTICLE_SAMPLES];
+	long soft, fogged, distortion;
 };
 
 struct xr_game_particle
@@ -389,6 +402,20 @@ void xr_game_atmosphere(const float *values, int valid, const float *eye, const 
 /* (build 84) the view's camera for the sky (after xr_game_atmosphere, before xr_game_sky_gradient): forward and up
 (unit), the vertical field of view (radians) and the window's width over its height */
 void xr_game_sky_camera(const float *forward, const float *up, float vertical_field_of_view, float aspect);
+/* (build 98) the view's dynamic lights (after xr_game_atmosphere, before its meshes): count simple_light structures of
+twenty floats (render_simple_lights.h) and the view's exposure. HALO3_XBOX_DYNAMIC_LIGHTS: how many are drawn (3; 0
+none, at most 4). */
+void xr_game_lights(const float *lights, long count, float exposure);
+/* (build 98) the view's opaque meshes are all drawn: its optional shadows over them (HALO3_XBOX_SHADOWS=stencil), and
+nothing after them casts one */
+void xr_game_shadows(void);
+/* (build 98) with those shadows on: 1 before the player's own body is submitted, which first person does not draw: its
+meshes are only written down for their shadow; 0 after it. Returns whether there are shadows to write down for. */
+int xr_game_shadow_only(int on);
+/* (build 98) whether the level's metal has its polish (the level's look, or HALO3_XBOX_GLOSS=1 or 0): how much, 0 none */
+float xr_game_gloss(void);
+/* (build 98) how much of the light the level's lightmap holds: its conversion's --lightmap-k-scale */
+float xr_game_lightmap_level(void);
 
 /* The view and projection for the meshes that follow (render_setup_window):
 sixteen floats, world to clip space, clip x the first four times (x, y, z,
