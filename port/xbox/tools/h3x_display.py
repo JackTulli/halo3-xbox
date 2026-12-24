@@ -63,6 +63,7 @@ def mark(m, textures, options, log):
     for t in textures:
         holders.setdefault(t.data_at, []).append(t)
     count = held = 0
+    also = []
     for members in holders.values():
         answers = [qualifies(t) for t in members]
         if all(answers):
@@ -70,12 +71,65 @@ def mark(m, textures, options, log):
                 t.to_display = True
                 count += 1
         elif any(answers):
-            held += answers.count(True)
+            for t, answer in zip(members, answers):
+                # (build 96, --display-also) taken to the display's terms though its record is shared: the record's
+                # curve stays linear (Sandtrap's sand shares its record with two blend maps)
+                if answer and matches(t, getattr(options, "display_also", None)):
+                    t.to_display = t.display_shared = True
+                    also.append(t.tag_name.split(chr(92))[-1])
+                elif answer:
+                    held += 1
+    if also:
+        log("--display-also: to the display's terms, their shared bitmap_data left marked linear: " + ", ".join(also))
     if held:
         log(f"--linear-colours display: {held} linear colour textures left as they are: their bitmap_data is shared "
             "with a bitmap that stays linear (an effect's, a height map's)")
     log(f"--linear-colours display: {count} linear colour textures (diffuse and detail maps) to the display's terms")
     return count
+
+
+def matches(t, globs):
+    """(build 96) Whether a texture's tag name matches one of the globs (in either case)."""
+    import fnmatch
+    name = (t.tag_name or "").lower()
+    return any(fnmatch.fnmatchcase(name, glob.lower()) for glob in globs or ())
+
+
+def mark_fades(textures, options, log):
+    """(build 96, --fade-mips) Sets t.fade on the textures whose smaller levels are to be made here."""
+    names = []
+    for t in textures:
+        if t.type == 0 and t.pair_index is None and matches(t, getattr(options, "fade_mips", None)):
+            t.fade = True
+            names.append(t.tag_name.split(chr(92))[-1])
+    if getattr(options, "fade_mips", None):
+        log(f"--fade-mips: {len(names)} textures' smaller levels made from their largest: " + ", ".join(sorted(names)))
+
+
+def fade_levels(name, levels):
+    """(build 96) The levels under the first made from it, each the mean of the one above in linear light. Bungie's
+    sand (Sandtrap's sand_dif) is as strong a noise in its 4x4 level as in its 1024x1024 one: the Xbox 360 seldom
+    reads those (it filters along the slope), the console does wherever the ground is seen at a slant, and every
+    repeat of the tile then showed the same few blotches, a grid. The mean of the whole tile stays.
+    levels: [(width, height, DXT rows)]; returns the same list with its later rows made again."""
+    import h3x_pixels as pixels
+    code = {v: k for k, v in {18: "DXT1", 19: "DXT3", 20: "DXT5"}.items()}.get(name)
+    if code is None or len(levels) < 2:
+        return levels
+    w, h, rows = levels[0]
+    image = pixels.decode(code, w, h, rows)
+    light = [[(v / 255.0) ** 2.2 for v in plane] for plane in image.planes[:3]]
+    alpha = list(image.planes[3]) if len(image.planes) > 3 else [255] * (w * h)
+    out = [levels[0]]
+    for lw, lh, _ in levels[1:]:
+        sx, sy = w // lw, h // lh
+        def half(plane):
+            return [sum(plane[(y * sy + j) * w + x * sx + i] for j in range(sy) for i in range(sx)) / float(sx * sy)
+                    for y in range(lh) for x in range(lw)]
+        light, alpha, w, h = [half(p) for p in light], half(alpha), lw, lh
+        shown = [[min(255, int(255.0 * v ** GAMMA + 0.5)) for v in p] for p in light] + [[int(v + 0.5) for v in alpha]]
+        out.append((lw, lh, pixels.encode(code, pixels.Image(lw, lh, shown))))
+    return out
 
 
 def planes(rgba):

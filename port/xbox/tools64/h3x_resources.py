@@ -48,6 +48,7 @@ import h3x_lightmap  # noqa: E402
 import h3x_policy  # noqa: E402
 import h3x_terrain  # noqa: E402
 import h3x_display  # noqa: E402
+import h3x_tint  # noqa: E402
 import h3x_textures  # noqa: E402
 import h3x_tagpack  # noqa: E402
 import h3x_trim
@@ -380,6 +381,7 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
     fixups = h3x_cut.whole_fixups(m, textures)
     # (build 87, h3x_display.py) linear colour textures to the display's terms, before the bakes read them
     h3x_display.mark(m, textures, options, log)
+    h3x_display.mark_fades(textures, options, log)
     h3x_terrain.prepare(m, textures, parts, retail, options, log)
     cuts = h3x_cut.plan(m, textures, options, fixups)
     if h3x_terrain.short_of_hosts(parts, [c for c in cuts if c.resource not in dropped], options, log):
@@ -389,6 +391,7 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
     displayed = []
     composites, tag_patches = h3x_terrain.make(m, textures, parts, retail, [c for c in cuts if c.resource not in dropped],
                                                options, log)
+    tag_patches += h3x_tint.patches(m, options, log)    # (build 96)
     for cut in cuts:
         if cut.resource in dropped:
             cut.method, cut.reason, cut.new_primary = "none", "", 0
@@ -426,7 +429,8 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
             gone.add(id(secondary))
         tag_patches += h3x_cut.patches(m, cut, fixups)
         # (h3x_display.py) its colours are the display's now: marked xRGB, as the renderer reads it
-        if cut.method == "native" and getattr(cut.texture, "to_display", False):
+        if cut.method == "native" and getattr(cut.texture, "to_display", False) and \
+                not getattr(cut.texture, "display_shared", False):
             tag_patches.append((cut.texture.data_at + 0x15, b"\x01"))
             displayed.append(cut.texture.tag_name.split(chr(92))[-1])
     if getattr(options, "first_person_models", None):
@@ -986,10 +990,17 @@ def main():
                              ". With --layout xbox360 the classes count only when this option is given")
     h3x_geometry.add_arguments(parser)
     h3x_lightmap.add_arguments(parser)
+    parser.add_argument("--display-also", action="append", default=[], metavar="GLOB",
+                        help="with --linear-colours display: a linear colour texture to take there though its bitmap_data "
+                             "is shared with one that stays linear (its curve is then left; repeatable)")
+    parser.add_argument("--fade-mips", action="append", default=[], metavar="GLOB",
+                        help="a texture whose smaller levels are made from its largest, not Bungie's (a noise as strong in "
+                             "every level shows its tiling as a grid; repeatable)")
     parser.add_argument("--linear-colours", choices=("retail", "display"), default="retail",
                         help="linear colour textures (diffuse and detail maps with the curve 'linear'): as the retail "
                              "map has them (default), or taken to the display's terms and marked xRGB (h3x_display.py)")
     h3x_terrain.add_arguments(parser)
+    h3x_tint.add_arguments(parser)
     h3x_objcut.add_arguments(parser)
     parser.add_argument("--ui-halve", type=int, default=0, metavar="N",
                         help="interface bitmaps are halved N more times after --ui-side, while their longer side is over 32 "

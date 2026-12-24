@@ -73,10 +73,22 @@ _LOOK128_OWN = {"chill", "construct", "cyberdyne", "deadlock", "guardian", "isol
 _LOOK128_LATE = {"guardian", "isolation", "salvation", "shrine"}
 # after the late options: Guardian's lightmap at the camera's exposure (not raised 1.4 times) with a shoulder instead
 # of the clip (build 85); High Ground's linear colour maps in the display's terms and its lightmap 0.58 times as
-# bright (build 87, h3x_display.py)
+# bright (build 87, h3x_display.py); Sandtrap's the same way, its lightmap 0.55 times as bright, and _SANDTRAP
+_SHRINE = "objects\\levels\\multi\\shrine\\shaders\\"
+# (build 96) Sandtrap on both consoles: its sand in the display's terms although its record is shared, the sand's
+# smaller levels made from its largest (Bungie's noise in every level showed as a grid), and its grain on all of the
+# ground
+_SANDTRAP = ["--display-also=levels\\multi\\shrine\\bitmaps\\sand_dif",
+             "--fade-mips=levels\\multi\\shrine\\bitmaps\\sand_dif",
+             "--terrain-grain-detail=shrine_ground"]
 _LOOK128_EXTRA = {
     "guardian": ["--lightmap-k-scale=1.0", "--lightmap-shoulder=0.6"],
     "deadlock": ["--linear-colours", "display", "--lightmap-k-scale", "0.58"],
+    # (--material-tint: the Elephants' panels and hulls, whose diffuse coefficient the console's materials lose)
+    "shrine": ["--linear-colours=display", "--lightmap-k-scale=0.55"] + _SANDTRAP + [
+        "--terrain-side-for=shrine_ground=1024",
+        f"--material-tint={_SHRINE}beh_panels*=0.544,0.504,0.447",
+        f"--material-tint={_SHRINE}beh_*=0.73,0.73,0.73"],
 }
 
 _MB64_OWN = {"chill", "construct", "cyberdyne", "deadlock", "guardian", "isolation", "riverworld", "salvation",
@@ -98,7 +110,7 @@ _MB64_MASKS = {"guardian", "salvation"}
 
 def _look64(name):
     """(build 89) the 128 MB game's look on a 64 MB console: the lightmap at the camera's exposure (but Valhalla and
-    Epitaph), Guardian's and High Ground's own (builds 85 and 87), Isolation's and Sandtrap's terrain colours; the
+    Epitaph), Guardian's, High Ground's and Sandtrap's own (builds 85, 87 and 96), Isolation's terrain colours; the
     terrain without layer maps, its colour in the lightest layer's base map entry, as 64 MB maps had it."""
     options = ["--terrain-layer-side=0", "--terrain-colour-entry=base"]
     if name not in ("riverworld", "salvation"):
@@ -107,7 +119,9 @@ def _look64(name):
         "guardian": ["--lightmap-k-scale=1.0", "--lightmap-shoulder=0.6"],
         "deadlock": ["--linear-colours=display", "--lightmap-k-scale=0.58"],
         "isolation": ["--terrain-colour-scale=ground_nature=2.5"],
-        "shrine": ["--terrain-colour-scale=shrine_ground=2.2"],
+        "shrine": ["--terrain-colour-scale=shrine_ground=1.0", "--linear-colours=display",
+                   "--lightmap-k-scale=0.55"] + _SANDTRAP + [
+            f"--material-tint={_SHRINE}beh_*=0.544,0.504,0.447"],
     }.get(name, [])
     return options
 
