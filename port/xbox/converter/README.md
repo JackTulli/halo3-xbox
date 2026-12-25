@@ -31,7 +31,8 @@ python3 Halo3XboxConverter.py
 ```
 
 It needs Python 3.9 or newer with Tk (Debian and Ubuntu: `sudo apt install python3-tk`; macOS: the python.org
-installer has it). The two small native libraries come built for Linux. On macOS the converter builds them the
+installer has it). For the campaign it also needs numpy and Pillow, which paint the levels' skies (Debian and Ubuntu:
+`sudo apt install python3-numpy python3-pil`; elsewhere `python3 -m pip install numpy pillow`). The two small native libraries come built for Linux. On macOS the converter builds them the
 first time with the Xcode command line tools (`xcode-select --install`).
 
 ## In the window
@@ -91,6 +92,10 @@ For each map the converter runs the repository's own tools with the options the 
   masks only where they fit (Guardian, Epitaph). Since 1.6.0 they have dual wielding again (its animations page
   from the hard disk like the rest) and the crosshairs at the 128 MB game's sizes; Last Resort's decorators, which
   the 64 MB disc never draws, keep their tags but no data.
+- Ten campaign levels (all but the Epilogue) have the original's colours since 1.10.0: the baked light at the exposure the
+  camera has in each part of the level, the colour maps in the display's terms, and their skies.
+  [h3x_sky.py](../tools/h3x_sky.py) has [h3x_skybake.py](../tools/h3x_skybake.py) paint each sky's own model (clouds,
+  mountains, rings) into one picture as seen from the level, and leaves the model out of the map.
 - Each multiplayer map then raises some textures into the memory its smaller animations leave: the guns players
   start with, the arms and the Spartan first, then the level's own (`look/raises`, chosen for each map and console
   by what was left; on 64 MB only Construct, Guardian and Epitaph have room since the crosshairs and dual wielding).
@@ -108,18 +113,20 @@ certificate, as [xbe_flags.py](../tools/xbe_flags.py) writes it at link time), a
 [xiso_write.py](xiso_write.py) writes the image in the original Xbox's disc format, without other tools.
 
 The pages are compressed with zlib 1.3 ([port/xbox/tools/zlib](../tools/zlib), zlib licence) on every system,
-so every copy of the converter writes the same files. The converted maps and banks are byte for byte those of
-the build 101 discs (128 MB: build 98's multiplayer maps, build 88's main menu and campaign; 64 MB: build 99's
-multiplayer maps, build 88's main menu), except the 128 MB main menu, where a newer tool keeps one first-person
-plasma rifle texture a little larger (20 KB).
+so every copy of the converter writes the same files; only the ten levels' painted skies may differ in a few texels with
+another version of numpy. The converted maps and banks are byte for byte those of the build 102 discs (128 MB: build 102's
+campaign, build 98's multiplayer maps, build 88's main menu and Epilogue; 64 MB: build 99's multiplayer maps, build 88's
+main menu), except the 128 MB main menu, where a newer tool keeps one first-person plasma rifle texture a little larger
+(20 KB).
 
 ## Building the packages
 
 The converter runs from this folder as it is: `python3 converter_main.py`. The packages add the console
-programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.9.0
-build 101's for 128 MB, build 100's for 64 MB; since 1.5.0 the programs read the packed animations, older ones cannot; the multiplayer maps of 1.8.0 and
+programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.10.0
+build 102's for 128 MB, build 100's for 64 MB; build 102's go with the campaign maps of 1.10.0, older ones with either
+give the wrong light; since 1.5.0 the programs read the packed animations, older ones cannot; the multiplayer maps of 1.8.0 and
 the programs of 1.8.0 go together: either with an older one gives the wrong light and colours) and the two
 libraries (`port/xbox/lib`: `h3x_sound_dsp` from [h3x_sound_dsp.c](../tools/h3x_sound_dsp.c) with
 `port/sdk/audio/xma_decoder.c`, and `h3x_deflate` from [h3x_deflate.c](../tools/h3x_deflate.c) with the zlib
 sources). The Windows package is a PyInstaller folder (`--windowed --collect-all tkinterdnd2 --collect-data
-sv_ttk`, with `port/` added as data). `tkinterdnd2` (drag and drop) and `sv_ttk` (the dark theme) are optional.
+sv_ttk --hidden-import numpy --hidden-import PIL.Image`, with `port/` added as data). `tkinterdnd2` (drag and drop) and `sv_ttk` (the dark theme) are optional.

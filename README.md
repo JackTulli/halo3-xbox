@@ -30,22 +30,25 @@ alone: under an hour and 3 GB). No game data comes with it.
 | Title menu | Campaign lobby: every level on the disc can be picked |
 | ![Sierra 117](port/xbox/screenshots/sierra-117.jpg) | ![Crow's Nest](port/xbox/screenshots/crows-nest.jpg) |
 | Sierra 117 | Crow's Nest |
-| ![Crow's Nest cutscene](port/xbox/screenshots/crows-nest-cutscene.jpg) | ![Crow's Nest hangar](port/xbox/screenshots/crows-nest-hangar.jpg) |
-| Crow's Nest cutscene | Crow's Nest hangar |
+| ![The Ark](port/xbox/screenshots/the-ark.jpg) | ![The Covenant](port/xbox/screenshots/the-covenant.jpg) |
+| The Ark | The Covenant |
 
 ## What works
 
 - **128 MB consoles** (upgraded memory, or xemu set to 128 MB): the main menu, the multiplayer maps and every
   campaign level, from Arrival to the Epilogue. The campaign is CPU-bound, so the AI thinks less often than on the
   Xbox 360: every third tick near you and less often farther away (`HALO3_XBOX_AI_EVERY`, `_STEP`, `_MOST`,
-  `_PERCEPTION` and `_LOD` in `halo3-xbox.txt` change it; `HALO3_XBOX_AI_LOD=0` gives every actor every tick).
+  `_PERCEPTION` and `_LOD` in `halo3-xbox.txt` change it; `HALO3_XBOX_AI_LOD=0` gives every actor every tick), and
+  what is far away moves in small steps. When the game is slow it eases further
+  ([how](port/xbox/notes/MEMORY_AND_SPEED.md)).
 - **Stock 64 MB consoles**: the main menu and multiplayer maps (Valhalla, Epitaph, Last Resort, Snowbound...) with
   smaller textures. A few features are cut to fit. The campaign needs 128 MB.
   [port/xbox/SMALL_CONSOLE.md](port/xbox/SMALL_CONSOLE.md) has the details. This build lives on the
   [`xbox-64mb`](https://github.com/JackTulli/halo3-xbox/tree/xbox-64mb) branch.
 - **Rendering**: the renderer in [port/xbox/render](port/xbox/render) is an NV2A renderer fed from the game's own
   data. It uses baked lightmaps, simplified shaders, Halo CE-sized textures, particles, effects that light up what is
-  around them, water and skies, with every multiplayer map's colours fitted to the original's. Sharp stencil shadows
+  around them, water and skies, with the colours of every multiplayer map and campaign level (but the Epilogue) fitted
+  to the original's. Sharp stencil shadows
   are an option (`HALO3_XBOX_SHADOWS=stencil`). It renders at 640x480 with 480p and 16:9, on 128 MB also at
   [1280x720](port/xbox/screenshots/valhalla-720p.jpg) (`HALO3_XBOX_720P=1`, with the component cable), and has a
   field-of-view setting.
@@ -94,7 +97,7 @@ The game pages its streamed resources in and out of a fixed block. [port/xbox/PL
 ## Building
 
 You need Linux (or WSL2) with Docker, and the retail disc image (`.iso`). Extract `default.xex` from it into a
-folder such as `~/halo3-disc`.
+folder such as `~/halo3-disc`. The campaign's skies are painted with numpy and Pillow (`python3-numpy python3-pil`).
 
 ```bash
 # 1. The upstream build image, then the Xbox image (nxdk pinned, with the Halo CE Xbox port's patches)
@@ -118,7 +121,8 @@ docker run --rm -v "$PWD:/src" -v ~/halo3-disc:/retail -w /src localhost/halo3-x
 Copy the retail maps you want out of the disc image into a folder (`python3 port/xbox/tools/iso_get.py get
 halo3.iso <folder> maps/010_jungle.map`, or any xISO tool). Then run the converter on each map, and the sound
 banker on each map whose sounds you want. Both read `HALO3_DISC` for `default.xex`, which holds the maps'
-checksum salt. For example, a campaign level for a 128 MB console, with the options the campaign discs use:
+checksum salt. For example, a campaign level for a 128 MB console, with the options the campaign discs use
+([recipes.py](port/xbox/converter/recipes.py) has every map's):
 
 ```bash
 cd port/xbox/tools
@@ -129,14 +133,16 @@ python3 h3x_resources.py $R/010_jungle.map ../../../local/h3x/010_jungle.map --j
   "--side=ui\halox\common\common_bitmaps\emblems=32" \
   "--side=ui\halox\start_menu\panes\common\start_menu_emblems_ui=32" \
   --drop-flocks "--drop=objects\characters\dervish\fp\*" \
-  @look/tier_a.args --geometry-strip all --geometry-light-words 0,1 --half-pairs none
+  @look/b102/010_jungle.args @look/tier_a.args --geometry-strip all --geometry-light-words 1 --half-pairs none \
+  --lightmap-exposure=camera --lightmap-k-scale=0.56 --sky-panorama=2048x256 --sky-eye=-9,175,5 \
+  --sky-skip=skydome,sky_dome,fx_,lightning --drop-painted-skies
 python3 h3x_sound.py $R/010_jungle.map ../../../local/h3x/010_jungle.h3s
 ```
 
 [port/xbox/tools/H3X_RESOURCES.md](port/xbox/tools/H3X_RESOURCES.md) explains the converter and its checkers
 (`h3x_verify.py`, `h3x_swapcheck.py`, `h3x_nativecheck.py`, `h3x_geometry_check.py`).
-[port/xbox/tools/look](port/xbox/tools/look) has the option sets for the main menu and the multiplayer maps on
-128 MB. A 64 MB console's maps are converted without them ([SMALL_CONSOLE.md](port/xbox/SMALL_CONSOLE.md)).
+[port/xbox/tools/look](port/xbox/tools/look) has the option sets for the main menu, the multiplayer maps and the
+campaign on 128 MB. A 64 MB console's maps are converted without them ([SMALL_CONSOLE.md](port/xbox/SMALL_CONSOLE.md)).
 
 ### Packing a disc
 

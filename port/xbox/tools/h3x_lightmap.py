@@ -86,6 +86,9 @@ def add_arguments(parser):
                              "and maximum (default 1.5: Valhalla at 0.8 stops, fitted to Xbox 360 screenshots)")
     parser.add_argument("--lightmap-k-scale", type=float, default=1.0,
                         help="multiplies the chosen k (default 1)")
+    parser.add_argument("--lightmap-k-scale-for", action="append", default=[], metavar="TEXT=SCALE",
+                        help="the same for the lightmaps whose tag's name has TEXT in it (one part of a campaign level, "
+                             "bsp_000 for one), instead of --lightmap-k-scale; repeatable, the last that fits counts")
     parser.add_argument("--lightmap-shoulder", type=float, default=0.0,
                         help="the light over this (as t, 0 to 1) rolls off towards 1 instead of clipping at 1 "
                              "(default 0: clipped)")
@@ -94,6 +97,10 @@ def add_arguments(parser):
                              "one, and the Xbox 360 read them at full size at any distance; the smaller levels of an "
                              "atlas mix charts that lie side by side (Guardian: a tree trunk's thin chart with the lit "
                              "floor's), so a far surface took its neighbours' light")
+    parser.add_argument("--vertex-light-cap", type=float, default=0.0,
+                        help="the per-vertex lighting's brightest channel at most this (as drawn, 0 to 1; the hue stays; "
+                             "default 0: no limit). For a night whose bake holds a stage's lamps (005_intro): the "
+                             "plants beside them, lit a hundred times over the moonlight, stood out as if they glowed")
     parser.add_argument("--lightmap-normals", action="store_true",
                         help="bake the light along each surface's normal, as the Xbox 360's shaders took it (the "
                              "constant term plus the linear terms, h3x_lightdir.py), not the constant term alone: "
@@ -247,6 +254,16 @@ def lightmap_exposure_k(values, k_percentile, exposure, options, log):
     return k
 
 
+def lightmap_k_scale_of(tag_name, options):
+    """--lightmap-k-scale, or this lightmap's own (--lightmap-k-scale-for)"""
+    scale = options.lightmap_k_scale
+    for item in getattr(options, "lightmap_k_scale_for", None) or ():
+        text, _, value = item.rpartition("=")
+        if text and text in tag_name:
+            scale = float(value)
+    return scale
+
+
 def bake_image(texture, primary, scale, options, log, label, exposure=None, scales=None, normals=None):
     """One image of a coefficients bitmap -> (the texture's bytes in the console's layout, width, height, levels,
     format word, k, the picture's rows). normals (--lightmap-normals): (width, height, {texel: [x, y, z, n]}) from
@@ -307,9 +324,10 @@ def bake_image(texture, primary, scale, options, log, label, exposure=None, scal
         top = values[min(len(values) - 1, int(len(values) * 0.99))] or values[-1]
         k = 4.0 / top
         k = lightmap_exposure_k(values, k, exposure, options, log)
-        if options.lightmap_k_scale != 1.0:
-            log(f"   k {k:.4f} x --lightmap-k-scale {options.lightmap_k_scale:g} = {k * options.lightmap_k_scale:.4f}")
-            k *= options.lightmap_k_scale
+        k_scale = lightmap_k_scale_of(t.tag_name, options)
+        if k_scale != 1.0:
+            log(f"   k {k:.4f} x --lightmap-k-scale {k_scale:g} = {k * k_scale:.4f}")
+            k *= k_scale
     means = [sum(v for v, c in zip(plane, cover) if c) / max(1, len(values)) for plane in planes]
     planes = fill(planes, cover, width, height)
     gamma = 1.0 / options.lightmap_gamma
@@ -494,6 +512,16 @@ def colour_of(values, k, gamma):
     return out
 
 
+def capped(colour, limit):
+    """(--vertex-light-cap) a D3DCOLOR whose brightest channel is at most limit (0 to 255), its hue kept"""
+    channels = [colour >> shift & 0xFF for shift in (16, 8, 0)]
+    most = max(channels)
+    if most <= limit:
+        return colour
+    red, green, blue = (int(c * limit / most + 0.5) for c in channels)
+    return colour & 0xFF000000 | red << 16 | green << 8 | blue
+
+
 def rewrite_vertices(m, parts, retail, strips, lit, options, log):
     """The per-vertex lighting of the baked lightmaps' geometry (vertex declaration 6: five 32-bit words a vertex,
     word 1 the constant term): word 1 becomes the colour a lightmap texel would have, min(1, k * term / 4) ^ (1 /
@@ -512,7 +540,8 @@ def rewrite_vertices(m, parts, retail, strips, lit, options, log):
             continue
         k = lit[strip.resource]
         data = bytearray(primary.data if primary.data is not None else retail.part(primary))
-        buffers = vertices = along = 0
+        buffers = vertices = along = held = 0
+        limit = int(getattr(options, "vertex_light_cap", 0.0) * 255.0 + 0.5)
         memo = {}
         for shape in strip.shapes:
             b = shape.buffer
@@ -548,9 +577,15 @@ def rewrite_vertices(m, parts, retail, strips, lit, options, log):
                 if colour is None:
                     colour = memo[word] = vertex_colour(word, k, gamma)
                 words[v] = colour
+            if limit:
+                for v in range(at, len(words), per):
+                    colour = capped(words[v], limit)
+                    held += colour != words[v]
+                    words[v] = colour
             struct.pack_into(f">{len(words)}I", data, shape.offset, *words)
         if buffers:
             primary.data = bytes(data)
             log(f"per-vertex lighting: word 1 of {vertices} vertices in {buffers} buffers of {strip.geometry.name} rewritten "
                 f"as the lightmap's colour (k {k:.4f}, gamma {options.lightmap_gamma:g})"
-                + (f"; {along} buffers along their vertices' normals" if DIRECTIONS[0] else ""))
+                + (f"; {along} buffers along their vertices' normals" if DIRECTIONS[0] else "")
+                + (f"; {held} vertices held at {limit} of 255 (--vertex-light-cap)" if limit else ""))

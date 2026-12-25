@@ -158,6 +158,12 @@ def worker_command(tool, args):
     return [sys.executable, os.path.join(HERE, "converter_main.py"), "--worker", tool] + list(args)
 
 
+def painter_ready():
+    """Whether numpy and Pillow are there, which paint the campaign's skies (tools/h3x_skybake.py)."""
+    import importlib.util
+    return all(importlib.util.find_spec(name) is not None for name in ("numpy", "PIL"))
+
+
 LIBRARY_SUFFIX = {"win32": ".dll", "darwin": ".dylib"}.get(sys.platform, ".so")
 
 
@@ -313,6 +319,10 @@ class Converter:
         program = os.path.join(ROOT, recipes.PROGRAMS[(job.console, job.cpu)])
         if not os.path.exists(program):
             raise ConvertError(f"The console program is missing from the converter's files: {program}")
+        if any(recipes.needs_painter(job.console, m) for m in job.maps()) and not painter_ready():
+            raise ConvertError("The campaign's skies are painted with numpy and Pillow, which this Python does not have. "
+                               "Debian and Ubuntu: sudo apt install python3-numpy python3-pil. Elsewhere: "
+                               f"{os.path.basename(sys.executable)} -m pip install numpy pillow. Or leave the campaign out.")
         for folder in (self.retail_dir, self.maps_dir, self.banks_dir, self.logs_dir):
             os.makedirs(folder, exist_ok=True)
         self.prepare_libraries()

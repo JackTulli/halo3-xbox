@@ -9,6 +9,8 @@ shared) lost its overlay's colour too: the Elephants stood out light and green.
 Here such a material gets its colour from the map: the scale constant of its detail bump map, which nothing on the
 console reads, takes the colour (the display's terms) and the query names it. Materials that share the constants must
 all be given the same colour, or none is changed.
+
+(build 102) A material whose template does name a diffuse colour takes the new one in that very constant.
 """
 
 import fnmatch
@@ -17,8 +19,8 @@ import struct
 
 def add_arguments(parser):
     parser.add_argument("--material-tint", action="append", default=[], metavar="GLOB=R,G,B",
-                        help="(build 96) the colour, 0 to 1 in the display's terms, of common shaders whose template names no "
-                             "diffuse colour (the first GLOB matching the tag's name; repeatable)")
+                        help="(build 96) the colour, 0 to 1 in the display's terms, of common shaders "
+                             "(the first GLOB matching the tag's name counts; repeatable)")
 
 
 def wanted(options, name):
@@ -48,9 +50,7 @@ def patches(m, options, log):
         if colour is None or group != "rmsh":
             continue
         short = name.split(chr(92))[-1]
-        if struct.unpack_from(">h", m.tags, at + 0x7C)[0] != -1:
-            log(f"--material-tint {short}: its template names a diffuse colour already: left as it is")
-            continue
+        named = struct.unpack_from(">h", m.tags, at + 0x7C)[0]
         if sum(1 for row in rows if row[2] == at) > 1:
             log(f"--material-tint {short}: its postprocess block is shared: left as it is")
             continue
@@ -62,6 +62,13 @@ def patches(m, options, log):
         users = {}
         for i in range(entries.count):
             users.setdefault(m.tags[entries.offset(i) + 0x15], []).append(names[i] if i < len(names) else "?")
+        if named != -1:
+            if not 0 <= named < constants.count or named in users:
+                log(f"--material-tint {short}: its diffuse colour's constant, {named}, is not its own: left as it is")
+                continue
+            out.append((constants.offset(named), struct.pack(">4f", *colour, 1.0)))
+            done.append(f"{short} ({colour[0]:g}, {colour[1]:g}, {colour[2]:g}) in its own colour's constant {named}")
+            continue
         free = [c for c, use in sorted(users.items()) if c < constants.count and use == ["bump_detail_map"]]
         if not free:
             log(f"--material-tint {short}: no detail bump map's constant to hold the colour ({users}): left as it is")

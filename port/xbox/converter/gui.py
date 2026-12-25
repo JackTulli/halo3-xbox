@@ -13,7 +13,7 @@ import engine
 import recipes
 
 TITLE = "Halo 3 for the original Xbox - disc converter"
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD
@@ -491,6 +491,13 @@ def selftest(out_path, source=None):
             lines.append("source: " + app.source_status.cget("text"))
             lines.append("space: " + app.space_label.cget("text"))
         root.destroy()
+        import engine
+        if engine.painter_ready():
+            import numpy
+            import PIL.Image
+            lines.append(f"sky painter: ok (numpy {numpy.__version__}, Pillow {PIL.__version__})")
+        else:
+            lines.append("sky painter: numpy or Pillow is missing")
     except Exception:
         import traceback
         lines.append(traceback.format_exc())

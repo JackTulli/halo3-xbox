@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""skybake.py <map file> <out prefix> [--eye x,y,z] [--size 2048x512] [--el -10,80] [--list] [--sky n]
+
+A level's sky model painted into one picture: across the whole circle (0 = +x, counter-clockwise: the texture's left
+edge is azimuth 180, its middle 0), up from the lower to the upper elevation. Each triangle of the model is met by the
+rays of the pixels it can cover; opaque ones by depth, the blended ones over them far to near. Colours are the
+materials' own (albedo and self-illumination), not the light's or the air's.
+Writes <prefix>_<n>.png per sky model: red, green, blue in the display's terms, premultiplied by its alpha."""
+import argparse, math, os, struct, sys
+import numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import h3x_cut, h3x_geometry, h3x_terrain, h3x_textures, h3mat
+from h3x_map import MapFile, MapError
+from PIL import Image
+
+ALBEDO = ("default", "detail_blend", "constant_color", "two_change_color", "four_change_color", "three_detail_blend",
+          "two_detail_overlay", "two_detail", "color_mask", "two_detail_black_point", "two_change_color_anim", "chameleon")
+ILLUM = ("off", "simple", "3_channel_self_illum", "plasma", "from_diffuse", "illum_detail", "meter", "self_illum_times_diffuse",
+         "simple_with_alpha_mask")
+
+
+class Sampler:
+    def __init__(self, reader, texture):
+        w, h, planes = reader.level(0)
+        self.w, self.h = w, h
+        self.a = np.stack([np.frombuffer(bytes(bytearray(p)), np.uint8).reshape(h, w) for p in planes[:4]], -1).astype(np.float32) / 255.0
+        self.a[..., :3] **= 2.2      # (light, as the original blends)
+        # smaller levels by averaging, for minified lookups
+        self.levels = [self.a]
+        while min(self.levels[-1].shape[:2]) > 4:
+            q = self.levels[-1]; hh, ww = q.shape[0] // 2 * 2, q.shape[1] // 2 * 2; q = q[:hh, :ww]
+            self.levels.append((q[0::2, 0::2] + q[1::2, 0::2] + q[0::2, 1::2] + q[1::2, 1::2]) * 0.25)
+
+    def at(self, u, v, texels, clamp):
+        """bilinear at (u, v); texels: level 0 texels a pixel (the level's choice)"""
+        k = int(max(0, min(len(self.levels) - 1, math.floor(math.log2(max(texels, 1e-3)) + 0.5))))
+        a = self.levels[k]; h, w = a.shape[:2]
+        if clamp: u, v = np.clip(u, 0, 1), np.clip(v, 0, 1)
+        x, y = u * w - 0.5, v * h - 0.5
+        x0, y0 = np.floor(x), np.floor(y); fx, fy = (x - x0)[..., None], (y - y0)[..., None]
+        x0, y0 = x0.astype(np.int64), y0.astype(np.int64)
+        if clamp: ix0, ix1, iy0, iy1 = np.clip(x0, 0, w - 1), np.clip(x0 + 1, 0, w - 1), np.clip(y0, 0, h - 1), np.clip(y0 + 1, 0, h - 1)
+        else: ix0, ix1, iy0, iy1 = x0 % w, (x0 + 1) % w, y0 % h, (y0 + 1) % h
+        return (a[iy0, ix0] * (1 - fx) + a[iy0, ix1] * fx) * (1 - fy) + (a[iy1, ix0] * (1 - fx) + a[iy1, ix1] * fx) * fy
+
+
+def main():
+    p = argparse.ArgumentParser(); p.add_argument("map"); p.add_argument("prefix"); p.add_argument("--eye", default="0,0,0")
+    p.add_argument("--size", default="2048x512"); p.add_argument("--el", default="-10,80"); p.add_argument("--list", action="store_true")
+    p.add_argument("--sky", type=int, default=-1); p.add_argument("--skip", default=""); p.add_argument("--only", default=""); p.add_argument("--light", type=float, default=1.0); p.add_argument("--cull", type=int, default=1); p.add_argument("--maps-dir", default="")
+    p.add_argument("--preview", action="store_true")
+    o = p.parse_args(); W, H = map(int, o.size.split("x")); el0, el1 = map(float, o.el.split(",")); eye = np.array(list(map(float, o.eye.split(","))))
+    import h3x_resources
+    m = MapFile(o.map); mats = h3mat.Materials(o.map); names = h3x_terrain.template_names(m)
+    shift = None
+    geometries = h3x_geometry.collect(m)
+    textures = {}
+    for t in h3x_textures.collect(m, with_users=False): textures[(t.tag, t.image)] = t
+    retail = h3x_resources.Retail(m, h3x_resources.Sources(m, o.maps_dir or os.path.dirname(o.map), None))
+    by_segment = {}
+    for part in h3x_resources.collect_parts(m)[0]: by_segment[(part.segment, part.tier)] = part
+    readers = {}
+
+    def reader_of(tag, image):
+        key = (tag, image)
+        if key not in readers:
+            t = textures.get(key)
+            readers[key] = Sampler(h3x_terrain.Reader(t, retail_parts(t)), t) if t else None
+        return readers[key]
+
+    def retail_parts(t):
+        s_ = t.record["segment"]; return tuple(retail.part(by_segment[(s_, k)]) if (s_, k) in by_segment else None for k in (0, 1))
+
+    # the constants' names of a template (its vectors, +0x48)
+    strings = mats.strings; ids = {}
+    from collections import Counter
+    def template_constants(index):
+        tag = mats.tags.get(index)
+        if not tag: return []
+        at0 = mats.map.at(tag[3], 0x78); count, at = mats.block(at0 + 0x48)
+        return [struct.unpack_from(">I", mats.t, at + 4 * i)[0] for i in range(count)] if at is not None else []
+    # (the same shift as the texture names')
+    raw_tex = Counter()
+    for tag in mats.tags.values():
+        if tag[1] == "rmt2":
+            c, a = mats.block(mats.map.at(tag[3], 0x78) + 0x6C)
+            for i in range(c): raw_tex[struct.unpack_from(">I", mats.t, a + 4 * i)[0]] += 1
+    s = 0x75A
+    if not any(v >> 16 == 0 and v + s < len(strings) and strings[v + s] == "base_map" for v in raw_tex):
+        s = strings.index("base_map") - raw_tex.most_common(1)[0][0]
+    name_of = lambda v: strings[(v & 0xFFFF) + s] if (v >> 16) & 0xFF == 0 and (v & 0xFFFF) + s < len(strings) else "?%x" % v
+
+    def material(tag):
+        at = m.block(m.at(m.tag_addresses[tag], 0x34) + 0x28, 0x84).at
+        tpl = m.u32(at + 12) & 0xFFFF
+        opts = [int(x) for x in m.tag_names.get(tpl, "").split("\\")[-1].strip("_").split("_") if x.isdigit()]
+        opts += [0] * (10 - len(opts))
+        tex = {}; e = m.block(at + 0x10, 0x18); nn = names.get(tpl, [])
+        for i in range(e.count):
+            f = e.offset(i); tex[nn[i] if i < len(nn) else str(i)] = (m.u32(f + 12) & 0xFFFF, struct.unpack_from(">H", m.tags, f + 0x10)[0], bytes(m.tags[f + 0x12:f + 0x18]))
+        c = m.block(at + 0x1C, 0x10); cn = [name_of(v) for v in template_constants(tpl)]
+        const = {cn[i] if i < len(cn) else str(i): struct.unpack_from(">4f", m.tags, c.offset(i)) for i in range(c.count)}
+        blend = struct.unpack_from(">i", m.tags, at + 0x68)[0]
+        return dict(options=opts, textures=tex, constants=const, blend=blend)
+
+    skies = [(tag, m.tag_names.get(tag, "?")) for tag, g in sorted(m.tag_groups.items()) if g == "mode" and "\\sky" in m.tag_names.get(tag, "").lower()]
+    for number, (tag, name) in enumerate(skies):
+        if o.sky >= 0 and number != o.sky: continue
+        base = m.at(m.tag_addresses[tag], 0x64 + 0x84)
+        g = next((g for g in geometries if base + 0x64 in g.structures), None)
+        print("== sky", number, name, "geometry", g and (g.resource, g.problem), "eye", eye)
+        if not g:
+            h = m.u32(base + 0x64 + 0x7C); g = next((x for x in geometries if x.resource == (h & 0xFFFF)), None); print("   handle %x" % h, g and (g.name, g.problem, g.has_data), m.resource(h & 0xFFFF)["valid"])
+        if not g or g.problem: continue
+        primary = retail.part(by_segment[(g.record["segment"], 0)])
+        rmat = m.block(base + 0x48, 0x24); meshes = m.block(base + 0x68, 0x4C); comp = m.block(base + 0x74, 0x2C)
+        vb, ib = g.vertex_buffers, g.index_buffers
+        parts = []
+        for k in range(meshes.count):
+            at = meshes.offset(k); streams = struct.unpack_from(">8h", m.tags, at + 0x18); idx = struct.unpack_from(">2h", m.tags, at + 0x28)
+            if streams[0] < 0 or idx[0] < 0: continue
+            b = vb[streams[0]]; data = primary[b.offset:b.offset + b.size]
+            if b.stride == 24 or b.stride == 32 and b.declaration == 3:
+                raw = np.frombuffer(data, np.dtype(">u2")).reshape(b.count, b.stride // 2).astype(np.float64)
+                f = struct.unpack_from(">I10f", m.tags, comp.offset(0)) if comp.count else (0,) + (0.0, 1.0) * 5
+                pos = np.stack([f[1 + 2 * i] + raw[:, i] / 65535.0 * (f[2 + 2 * i] - f[1 + 2 * i]) for i in range(3)], -1)
+                uv = np.stack([f[7 + 2 * i] + raw[:, 4 + i] / 65535.0 * (f[8 + 2 * i] - f[7 + 2 * i]) for i in range(2)], -1)
+            else:
+                raw = np.frombuffer(data, np.dtype(">f4")).reshape(b.count, b.stride // 4).astype(np.float64); pos, uv = raw[:, :3], raw[:, 3:5]
+            i = ib[idx[0]]; index = np.frombuffer(primary[i.offset:i.offset + i.size], np.dtype(">u2")).astype(np.int64)
+            pb = m.block(at, 0x10)
+            for q in range(pb.count):
+                mi, sort, start, count = struct.unpack_from(">hhHH", m.tags, pb.offset(q)); part_type = m.tags[pb.offset(q) + 12]
+                s_ = index[start:start + count]
+                if i.count == 4 or i.count == 3 and False: tri = s_[:len(s_) // 3 * 3].reshape(-1, 3)
+                else:
+                    tri = []; run = []
+                    for v in s_:
+                        if v == 0xFFFF: run = []; continue
+                        run.append(v)
+                        if len(run) >= 3:
+                            a, b_, c_ = run[-3:]
+                            if a != b_ and b_ != c_ and a != c_: tri.append((a, b_, c_) if len(run) & 1 else (b_, a, c_))   # (every other one turned round)
+                    tri = np.array(tri, np.int64).reshape(-1, 3)
+                mt = m.u32(rmat.offset(mi) + 12) & 0xFFFF
+                parts.append(dict(mesh=k, material=mt, name=m.tag_names.get(mt, "?").split("\\")[-1], sort=sort, tri=tri, pos=pos, uv=uv, type=i.count))
+        for q in parts:
+            q["m"] = material(q["material"]); P = q["pos"][q["tri"]] if len(q["tri"]) else np.zeros((0, 3, 3))
+            c = P.reshape(-1, 3); d = np.linalg.norm(c - eye, axis=1) if len(c) else np.zeros(1); q["far"] = float(np.median(d))
+            if o.list or True:
+                x = q["m"]
+                print("  mesh %d %-26s tris %5d type %d sort %d dist %.0f..%.0f | albedo %s alpha %d illum %s blend %d | %s" % (
+                    q["mesh"], q["name"], len(q["tri"]), q["type"], q["sort"], d.min(), d.max(), ALBEDO[x["options"][0]] if x["options"][0] < len(ALBEDO) else x["options"][0],
+                    x["options"][2], ILLUM[x["options"][6]] if x["options"][6] < len(ILLUM) else x["options"][6], x["options"][7],
+                    " ".join("%s(%s)" % (n, ",".join("%.3g" % v for v in vv)) for n, vv in x["constants"].items())))
+        if o.list: continue
+        # the picture
+        az = math.pi - (np.arange(W) + 0.5) / W * 2 * math.pi; el = np.radians(el1 - (np.arange(H) + 0.5) / H * (el1 - el0))
+        ca, sa, ce, se = np.cos(az), np.sin(az), np.cos(el), np.sin(el)
+        colour = np.zeros((H, W, 3), np.float32); alpha = np.zeros((H, W), np.float32); depth = np.full((H, W), np.inf)
+        skip = [x for x in o.skip.split(",") if x]; only = [x for x in o.only.split(",") if x]
+        opaque = [q for q in parts if q["m"]["options"][7] == 0]; blended = [q for q in parts if q["m"]["options"][7] != 0]
+        blended.sort(key=lambda q: -q["far"])
+        for q in opaque + blended:
+            if any(x in q["name"] for x in skip) or only and not any(x in q["name"] for x in only): continue
+            x = q["m"]; bl = x["options"][7]; tex = x["textures"]; con = x["constants"]
+            def look(n, u, v, texels):
+                if n not in tex: return None
+                r = reader_of(tex[n][0], tex[n][1])
+                if r is None: return None
+                f = con.get(n, (1, 1, 0, 0)); return r.at(u * f[0] + f[2], v * f[1] + f[3], texels * max(abs(f[0]) * r.w, abs(f[1]) * r.h), False)
+            P, UV = q["pos"][q["tri"]] - eye, q["uv"][q["tri"]]
+            for t in range(len(P)):
+                A, B, C = P[t]; r = np.linalg.norm(P[t], axis=1)
+                e_ = np.degrees(np.arcsin(np.clip(P[t][:, 2] / np.maximum(r, 1e-9), -1, 1)))
+                a_ = np.arctan2(P[t][:, 1], P[t][:, 0]); a_ = a_[0] + (a_ - a_[0] + math.pi) % (2 * math.pi) - math.pi
+                # does it hold the zenith or run round? then every column
+                over = abs(cross2(P[t][1, :2] - P[t][0, :2], P[t][2, :2] - P[t][0, :2])) > 0 and inside(P[t][:, :2])
+                pad = 3 + 6 * (np.ptp(a_) > 0.5)
+                lo, hi = (el0, el1) if over else (e_.min() - pad, min(90, e_.max() + pad + np.degrees(np.ptp(a_)) * 0.3))
+                y0, y1 = max(0, int((el1 - hi) / (el1 - el0) * H)), min(H, int((el1 - lo) / (el1 - el0) * H) + 1)
+                if y0 >= y1: continue
+                if over: cols = np.arange(W)
+                else:
+                    x0, x1 = (math.pi - a_.max()) / (2 * math.pi) * W - 1, (math.pi - a_.min()) / (2 * math.pi) * W + 1
+                    cols = np.arange(int(math.floor(x0)), int(math.ceil(x1)) + 1); cols = cols % W if len(cols) < W else np.arange(W)
+                rows = np.arange(y0, y1)
+                dx, dy = ca[cols][None, :] * ce[rows][:, None], sa[cols][None, :] * ce[rows][:, None]; dz = np.broadcast_to(se[rows][:, None], dx.shape)
+                E1, E2 = B - A, C - A
+                px, py, pz = dy * E2[2] - dz * E2[1], dz * E2[0] - dx * E2[2], dx * E2[1] - dy * E2[0]
+                det = E1[0] * px + E1[1] * py + E1[2] * pz; ok = np.abs(det) > 1e-12 if not o.cull or bl != 0 else det * o.cull > 1e-12
+                inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0); T_ = -A
+                bu = (T_[0] * px + T_[1] * py + T_[2] * pz) * inv
+                Q = np.cross(T_, E1); bv = (dx * Q[0] + dy * Q[1] + dz * Q[2]) * inv; tt = float(np.dot(E2, Q)) * inv
+                hit = ok & (bu >= -1e-6) & (bv >= -1e-6) & (bu + bv <= 1 + 1e-6) & (tt > 0)
+                if not hit.any(): continue
+                ys, xs = np.nonzero(hit); gy, gx = rows[ys], cols[xs]; tt = tt[ys, xs]
+                near = tt < depth[gy, gx]; ys, xs, gy, gx, tt = ys[near], xs[near], gy[near], gx[near], tt[near]
+                if not len(ys): continue
+                bu, bv = bu[ys, xs], bv[ys, xs]; w0 = 1 - bu - bv
+                u = w0 * UV[t][0, 0] + bu * UV[t][1, 0] + bv * UV[t][2, 0]; v = w0 * UV[t][0, 1] + bu * UV[t][1, 1] + bv * UV[t][2, 1]
+                span = max(np.ptp(a_) * W / (2 * math.pi), np.radians(np.ptp(e_)) * H / np.radians(el1 - el0), 1.0)
+                texels = max(np.ptp(UV[t][:, 0]), np.ptp(UV[t][:, 1])) / span
+                rgb, al = shade(x, look, u, v, texels, len(u))
+                if x["options"][2]:      # alpha test
+                    am = look("alpha_test_map", u, v, texels); keep = am[:, 3] > 0.5 if am is not None else al > 0.5
+                    gy, gx, tt, rgb, al = gy[keep], gx[keep], tt[keep], rgb[keep], al[keep]
+                if bl == 0:
+                    colour[gy, gx] = rgb; alpha[gy, gx] = 1.0; depth[gy, gx] = tt
+                elif bl == 1:      # additive: light over whatever is there; the picture's alpha rises with it
+                    s_ = np.clip(rgb.max(1), 0, 1); colour[gy, gx] = colour[gy, gx] + rgb; alpha[gy, gx] = 1 - (1 - alpha[gy, gx]) * (1 - s_)
+                elif bl == 5:
+                    colour[gy, gx] = colour[gy, gx] * (1 - al[:, None]) + rgb; alpha[gy, gx] = 1 - (1 - alpha[gy, gx]) * (1 - al)
+                elif bl == 3:      # (colour is kept premultiplied by the picture's alpha)
+                    colour[gy, gx] = colour[gy, gx] * (1 - al[:, None]) + rgb * al[:, None]; alpha[gy, gx] = 1 - (1 - alpha[gy, gx]) * (1 - al)
+                elif bl in (2, 4): colour[gy, gx] *= np.clip(rgb * (2 if bl == 4 else 1), 0, 2)
+        c = np.where(alpha[..., None] > 1e-3, colour / np.maximum(alpha[..., None], 1e-3), 0)
+        c = np.clip(c * o.light, 0, 4) ** (1 / 2.2)
+        # the top 5 degrees fade out: over them there is only the gradient
+        ramp = np.clip((np.arange(H) + 0.5) / (H * 5.0 / (el1 - el0)), 0, 1); alpha = alpha * (ramp * ramp * (3 - 2 * ramp))[:, None]
+        # (premultiplied: the renderer adds the picture's light and lets 1 - alpha of what is behind through)
+        out = np.concatenate([np.clip(c * alpha[..., None], 0, 1), alpha[..., None]], -1)
+        Image.fromarray((out * 255 + 0.5).astype(np.uint8), "RGBA").save("%s_%d.png" % (o.prefix, number))
+        if o.preview:
+            grey = np.clip(out[..., :3] + (1 - alpha[..., None]) * np.array([0.35, 0.45, 0.6]), 0, 1)
+            Image.fromarray((grey * 255 + 0.5).astype(np.uint8)).save("%s_%d_over.png" % (o.prefix, number))
+        print("  wrote", number, name, "alpha mean %.3f" % alpha.mean(), flush=True)
+
+
+def cross2(a, b):
+    return a[0] * b[1] - a[1] * b[0]        # (numpy's own cross takes no flat vectors any more)
+
+
+def inside(t):
+    s = [cross2(t[(i + 1) % 3] - t[i], -t[i]) for i in range(3)]
+    return all(v >= 0 for v in s) or all(v <= 0 for v in s)
+
+
+def shade(x, look, u, v, texels, n):
+    """the material's own colour and alpha at the texture coordinates (render_methods/shader: albedo.fx, self_illumination.fx)"""
+    con, opt = x["constants"], x["options"]; one = np.ones((n, 4), np.float32); get = lambda name: (lambda r: one if r is None else r)(look(name, u, v, texels))
+    k = lambda name, d: np.array(con.get(name, d), np.float32); D = 4.59479
+    a = opt[0]; base = get("base_map")
+    if a == 2: al = np.tile(k("albedo_color", (1, 1, 1, 1)), (n, 1))
+    elif a == 1: d1, d2 = get("detail_map"), get("detail_map2"); mix = base[:, 3:4]; d = d1 * (1 - mix) + d2 * mix; al = np.concatenate([base[:, :3] * d[:, :3] * D, d[:, 3:4]], 1)
+    elif a == 5:
+        d1, d2, d3 = get("detail_map"), get("detail_map2"), get("detail_map3"); b = np.clip(2 * base[:, 3:4], 0, 1); c = np.clip(2 * base[:, 3:4] - 1, 0, 1)
+        d = (d1 * (1 - b) + d2 * b) * (1 - c) + d3 * c; al = np.concatenate([base[:, :3] * d[:, :3] * D, d[:, 3:4]], 1)
+    elif a == 6:
+        d1, d2, ov = get("detail_map"), get("detail_map2"), get("detail_map_overlay"); mix = base[:, 3:4]; d = d1 * (1 - mix) + d2 * mix
+        al = np.concatenate([base[:, :3] * d[:, :3] * D * ov[:, :3] * D, d[:, 3:4] * ov[:, 3:4]], 1)
+    elif a in (7, 9):
+        d1, d2 = get("detail_map"), get("detail_map2"); al = base * d1 * d2; al[:, :3] *= D * D
+        if a == 9: al[:, 3] = np.clip(base[:, 3] * d1[:, 3] * d2[:, 3], 0, 1)
+    else: d = get("detail_map"); al = base * d; al[:, :3] *= D if "detail_map" in x["textures"] else 1.0; al = al * k("albedo_color", (1, 1, 1, 1))
+    rgb = al[:, :3].copy(); i = opt[6]; heat = float(k("self_illum_intensity", (1, 0, 0, 0))[0]); tint = k("self_illum_color", (1, 1, 1, 1))[:3]
+    light = float(x.get("light", 1.0)); rgb = rgb * light
+    if i in (1, 8): rgb = rgb * (0 if opt[7] == 1 else 1) + get("self_illum_map")[:, :3] * tint * heat
+    elif i == 5: rgb = rgb + get("self_illum_map")[:, :3] * get("self_illum_detail_map")[:, :3] * D * tint * heat
+    elif i == 2: s = get("self_illum_map"); rgb = rgb + (s[:, 0:1] * k("channel_a", (1, 1, 1, 1))[:3] + s[:, 1:2] * k("channel_b", (1, 1, 1, 1))[:3] + s[:, 2:3] * k("channel_c", (1, 1, 1, 1))[:3]) * heat
+    elif i == 4: rgb = al[:, :3] * tint * heat
+    elif i == 7: rgb = rgb + get("self_illum_map")[:, :3] * al[:, :3] * tint * heat
+    return rgb, np.clip(al[:, 3], 0, 1)
+
+
+if __name__ == "__main__":
+    main()

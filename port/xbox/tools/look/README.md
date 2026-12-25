@@ -16,6 +16,7 @@ names which files each map of each disc is converted with.
 | `tier_a.args`, `tier_b.args`, `tier_c.args`, `tier_c_stretch.args`, `tier_d.args` | the sizes of each tier; every file is whole |
 | `mp128.args`, `mp128_<map>.args`, `mp128_<map>.late.args` | the other multiplayer maps on 128 MB, around tier a (the order is in `recipes.py`) |
 | `campaign_look.args` | Sierra 117's extras on 128 MB, after tier a: the campaign's characters at the Spartan's sizes |
+| `b102/` | the campaign levels' colours on 128 MB (build 102), before the rest of a level's recipe |
 | `mb64/` | the 64 MB console's main menu (`mainmenu64.args`) and multiplayer maps (`base64`, `cut64`, `<map>64`, `look68`, `weapons64`, `<map>68`) |
 
 A level (the same files for any multiplayer map; only `drop_sky.args` names Valhalla's own sky). The page cache block

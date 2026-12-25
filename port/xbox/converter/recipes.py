@@ -149,14 +149,59 @@ def _look98(console, name):
     return options
 
 
+# (build 102) the campaign's look: the lightmap at the camera's exposure with the colour maps in the display's terms, and
+# each sky's model painted into one picture round the point the level is seen from (h3x_sky.py)
+_SKY = ["--sky-panorama=2048x256", "--sky-small=1024x128", "--sky-small-for=cinematic", "--sky-small-for=halo_reveal",
+        "--sky-skip=skydome,sky_dome,fx_,lightning", "--drop-painted-skies"]
+_SKY_EYES = {
+    "005_intro": ["--sky-eye=-9,175,5", "--sky-night=sky_night"],
+    "010_jungle": ["--sky-eye=-9,175,5"],
+    "020_base": ["--sky-eye=-33,32,-6", "--sky-eye-for=sky_01=-69,94,4"],
+    "030_outskirts": ["--sky-eye=81,24,10"],
+    "040_voi": ["--sky-eye=29,-95,10"],
+    "050_floodvoi": ["--sky-eye=-8,20,10"],
+    "070_waste": ["--sky-eye=98,393,15", "--sky-without=waterfall"],
+    "100_citadel": ["--sky-eye=-36,179,10"],
+    "110_hc": ["--sky-eye=-86,-62,15"],
+    "120_halo": ["--sky-eye=-305,-371,0"],
+}
+
+
+def _look102(console, name):
+    """(build 102) after a campaign level's recipe"""
+    if console != 128 or name not in _SKY_EYES:
+        return []
+    # (one light word a vertex, the colour: the other was never drawn; the last --geometry-light-words counts)
+    return (["--geometry-light-words=1", "--lightmap-exposure=camera", "--lightmap-k-scale=0.56"] + _SKY
+            + _SKY_EYES[name] + _SKY_DOMES.get(name, []))
+
+
+def needs_painter(console, name):
+    """Whether a map's sky is painted (h3x_skybake.py), which takes numpy and Pillow."""
+    return bool(_look102(console, name))
+
+
+# the skies' gradients (overhead, at the horizon) of the levels that have several
+_SKY_DOMES = {
+    "005_intro": ["--sky-dome=sky_night=000000,14131A"],
+    "070_waste": ["--sky-dome=cinematic=1C2438,3C4A66", "--sky-dome=sky_00=4A5C82,9CB0CC", "--sky-dome=sky_01=4A5C82,9CB0CC",
+                  "--sky-dome=sky_02=5A6C90,B4C4D8"],
+    "100_citadel": ["--sky-dome=sky_00=64789E,8E9AAC", "--sky-dome=sky_02=64789E,8E9AAC", "--sky-dome=sky_01=5E5668,9C8C82",
+                    "--sky-dome=sky_03=5E5668,9C8C82", "--sky-dome=high_charity=5E5668,9C8C82"],
+    "120_halo": ["--sky-dome=sky_03=5C3A34,A05A44"],
+}
+
+
 def map_options(console, name):
     """h3x_resources.py's options for a map on a console of 128 or 64 MB: build 98's look, the texture raises, then the
     recipe, then the options given once that build 98 changed (the last one counts)."""
     look = [f"@look/b98/{name}.{console}.args"] if name in dict(MULTIPLAYER) else []
+    if console == 128 and name in _SKY_EYES:
+        look = [f"@look/b102/{name}.args"]
     raises = [f"@look/raises/{name}.{console}.args"] if name in _RAISES.get(console, ()) else []
     # (build 99) the multiplayer Spartan's body on 64 MB
     spartan = ["@look/mb64/spartan99.args"] if console == 64 and name in dict(MULTIPLAYER) else []
-    return spartan + look + raises + _recipe(console, name) + _look98(console, name)
+    return spartan + look + raises + _recipe(console, name) + _look98(console, name) + _look102(console, name)
 
 
 def _recipe(console, name):
