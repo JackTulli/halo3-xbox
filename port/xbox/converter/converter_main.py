@@ -79,6 +79,8 @@ def cli(argv):
     parser.add_argument("source", help="Halo 3 for Xbox 360: a disc image or a folder of its files")
     parser.add_argument("--console", type=int, choices=(128, 64), default=128)
     parser.add_argument("--cpu", type=int, choices=(733, 933, 1100, 1400), default=733)
+    parser.add_argument("--720p", dest="hd", action="store_true",
+                        help="a 720p picture (128 MB consoles with the component cable; more in README.md)")
     parser.add_argument("--iso")
     parser.add_argument("--folder")
     parser.add_argument("--work")
@@ -96,7 +98,7 @@ def cli(argv):
         sys.stdout = open(os.devnull, "w")
     job = engine.Job(options.source, console=options.console, cpu=options.cpu, campaign=not options.no_campaign,
                      multiplayer=not options.no_multiplayer, iso=options.iso, folder=options.folder, work=options.work,
-                     keep_work=not options.discard_work, jobs=options.jobs)
+                     keep_work=not options.discard_work, jobs=options.jobs, hd=options.hd)
     if options.maps:
         chosen = [m.strip() for m in options.maps.split(",") if m.strip()]
         unknown = [m for m in chosen if m not in recipes.NAMES]

@@ -45,6 +45,11 @@ first time with the Xcode command line tools (`xcode-select --install`).
    - **Processor**: keep **733 MHz** unless your console has a CPU upgrade. Then choose its speed, so that the
      game's clock runs at the right rate.
    - **Campaign** and **Multiplayer**: leave one out to make a smaller disc in less time.
+   - **720p picture** (128 MB only, off by default): 1280x720 instead of 640x480, at a lower frame rate. The console
+     needs the component cable (High Definition AV Pack), an NTSC video region and 720p turned on in its dashboard;
+     without one of them the game stays at 480p. In a few areas of the campaign some surfaces are plain grey at 720p,
+     because the larger picture leaves less memory for textures. To change it later, edit `HALO3_XBOX_720P` in
+     `halo3-xbox.txt` beside `default.xbe`, or make the disc again (minutes, with the same work folder).
 3. **Where it goes**:
    - **Disc image**: an `.iso` for xemu, or to burn to a DVD.
    - **Folder for the console's hard disk**: copy it to the console by FTP (for example to `E:\Games\Halo 3`)
@@ -64,7 +69,7 @@ python3 Halo3XboxConverter.py --cli halo3.iso --iso "Halo 3 Xbox.iso" --console 
 Halo3XboxConverter.exe --cli halo3.iso --folder "Halo 3 Xbox" --console 64 --log convert.log
 ```
 
-Options: `--console 128|64`, `--cpu 733|933|1100|1400`, `--iso FILE`, `--folder DIR`, `--work DIR`,
+Options: `--console 128|64`, `--cpu 733|933|1100|1400`, `--720p`, `--iso FILE`, `--folder DIR`, `--work DIR`,
 `--no-campaign`, `--no-multiplayer`, `--jobs N` (processes for the texture work; default: up to 4),
 `--discard-work` (delete the work folder at the end). The Windows program has no console, so give it `--log`
 to see its messages.
@@ -104,15 +109,15 @@ certificate, as [xbe_flags.py](../tools/xbe_flags.py) writes it at link time), a
 
 The pages are compressed with zlib 1.3 ([port/xbox/tools/zlib](../tools/zlib), zlib licence) on every system,
 so every copy of the converter writes the same files. The converted maps and banks are byte for byte those of
-the build 100 discs (128 MB: build 98's multiplayer maps, build 88's main menu and campaign; 64 MB: build 99's
+the build 101 discs (128 MB: build 98's multiplayer maps, build 88's main menu and campaign; 64 MB: build 99's
 multiplayer maps, build 88's main menu), except the 128 MB main menu, where a newer tool keeps one first-person
 plasma rifle texture a little larger (20 KB).
 
 ## Building the packages
 
 The converter runs from this folder as it is: `python3 converter_main.py`. The packages add the console
-programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.8.0
-build 100's; since 1.5.0 the programs read the packed animations, older ones cannot; the multiplayer maps of 1.8.0 and
+programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.9.0
+build 101's for 128 MB, build 100's for 64 MB; since 1.5.0 the programs read the packed animations, older ones cannot; the multiplayer maps of 1.8.0 and
 the programs of 1.8.0 go together: either with an older one gives the wrong light and colours) and the two
 libraries (`port/xbox/lib`: `h3x_sound_dsp` from [h3x_sound_dsp.c](../tools/h3x_sound_dsp.c) with
 `port/sdk/audio/xma_decoder.c`, and `h3x_deflate` from [h3x_deflate.c](../tools/h3x_deflate.c) with the zlib

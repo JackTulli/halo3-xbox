@@ -13,7 +13,7 @@ import engine
 import recipes
 
 TITLE = "Halo 3 for the original Xbox - disc converter"
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD
@@ -104,6 +104,7 @@ class App:
         self.cpu = tk.StringVar()
         self.campaign = tk.BooleanVar(value=self.saved.get("campaign", True))
         self.multiplayer = tk.BooleanVar(value=self.saved.get("multiplayer", True))
+        self.hd = tk.BooleanVar(value=self.saved.get("hd", False))
         self.make_iso = tk.BooleanVar(value=self.saved.get("make_iso", True))
         self.iso = tk.StringVar(value=self.saved.get("iso", ""))
         self.make_folder = tk.BooleanVar(value=self.saved.get("make_folder", False))
@@ -153,6 +154,9 @@ class App:
         self.campaign_check.pack(side="left")
         ttk.Checkbutton(row, text="Multiplayer (11 maps)", variable=self.multiplayer,
                         command=self.refresh).pack(side="left", padx=(12, 0))
+        self.hd_check = ttk.Checkbutton(box, text="720p picture: slower, and only with the component cable "
+                                        "and 720p turned on in the dashboard", variable=self.hd, command=self.refresh)
+        self.hd_check.pack(anchor="w", pady=(6, 0))
 
         # 3. where it goes
         box = self._section(outer, "3   Where it goes")
@@ -324,13 +328,14 @@ class App:
                           campaign=self.campaign.get(), multiplayer=self.multiplayer.get(),
                           iso=self.iso.get().strip() if self.make_iso.get() else None,
                           folder=self.folder.get().strip() if self.make_folder.get() else None,
-                          work=self.work.get().strip() or None, keep_work=self.keep_work.get())
+                          work=self.work.get().strip() or None, keep_work=self.keep_work.get(), hd=self.hd.get())
 
     def refresh(self):
         running = self.thread is not None
         is128 = self.console.get() == 128
         self.cpu_box.configure(state="readonly" if is128 and not running else "disabled")
         self.campaign_check.configure(state="normal" if is128 and not running else "disabled")
+        self.hd_check.configure(state="normal" if is128 and not running else "disabled")
         for entry, on in ((self.iso_entry, self.make_iso.get()), (self.folder_entry, self.make_folder.get())):
             # (the colour as well: sv_ttk draws a disabled entry's text as bright as an enabled one's)
             entry.configure(state="normal" if on else "disabled", foreground="" if on else TONES["Hint.TLabel"])
@@ -372,6 +377,7 @@ class App:
             if not messagebox.askyesno(TITLE, f"{job.iso} is already there. Replace it?"):
                 return
         save_settings({"source": self.source.get(), "console": self.console.get(), "cpu": self.cpu_mhz(),
+                       "hd": self.hd.get(),
                        "campaign": self.campaign.get(), "multiplayer": self.multiplayer.get(),
                        "make_iso": self.make_iso.get(), "iso": self.iso.get(), "make_folder": self.make_folder.get(),
                        "folder": self.folder.get(), "work": self.work.get(), "keep_work": self.keep_work.get()})

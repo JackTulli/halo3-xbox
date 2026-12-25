@@ -247,6 +247,12 @@ SETTINGS = {
          "HALO3_XBOX_DECORATORS=0"],
 }
 
+
+def settings_for(console, hd=False):
+    """halo3-xbox.txt's lines: on a 128 MB disc also whether the picture is 720p (build 101)."""
+    return SETTINGS[console] + ([f"HALO3_XBOX_720P={int(bool(hd))}"] if console == 128 else [])
+
+
 # about how big the converted files are (MB: map, bank), for the space check before a run
 SIZES_MB = {
     "mainmenu": (34, 11), "riverworld": (38, 21), "chill": (43, 17), "snowbound": (46, 18),

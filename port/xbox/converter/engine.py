@@ -76,9 +76,10 @@ class Job:
     """What to make."""
 
     def __init__(self, source, console=128, cpu=733, campaign=True, multiplayer=True, iso=None, folder=None,
-                 work=None, keep_work=True, jobs=None):
+                 work=None, keep_work=True, jobs=None, hd=False):
         self.source = source
         self.console = console
+        self.hd = hd and console == 128     # 720p: HALO3_XBOX_720P=1 in halo3-xbox.txt
         self.cpu = cpu if console == 128 else 733
         self.campaign = campaign and console == 128
         self.multiplayer = multiplayer
@@ -541,7 +542,7 @@ class Converter:
         """(disc path, size, source) of everything on the disc."""
         xbe = program_with_title_id(program)
         files = [("default.xbe", len(xbe), lambda data=xbe: io.BytesIO(data))]
-        settings = ("\n".join(recipes.SETTINGS[self.job.console]) + "\n").encode("utf-8")
+        settings = ("\n".join(recipes.settings_for(self.job.console, self.job.hd)) + "\n").encode("utf-8")
         files.append(("halo3-xbox.txt", len(settings), lambda data=settings: io.BytesIO(data)))
         retail = []
         for pattern in recipes.RETAIL_FILES:

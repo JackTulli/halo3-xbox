@@ -46,8 +46,9 @@ alone: under an hour and 3 GB). No game data comes with it.
 - **Rendering**: the renderer in [port/xbox/render](port/xbox/render) is an NV2A renderer fed from the game's own
   data. It uses baked lightmaps, simplified shaders, Halo CE-sized textures, particles, effects that light up what is
   around them, water and skies, with every multiplayer map's colours fitted to the original's. Sharp stencil shadows
-  are an option (`HALO3_XBOX_SHADOWS=stencil`). It renders at 640x480 with 480p and 16:9, and has a field-of-view
-  setting.
+  are an option (`HALO3_XBOX_SHADOWS=stencil`). It renders at 640x480 with 480p and 16:9, on 128 MB also at
+  [1280x720](port/xbox/screenshots/valhalla-720p.jpg) (`HALO3_XBOX_720P=1`, with the component cable), and has a
+  field-of-view setting.
 - **Memory and speed**: the program and its data are in memory only where something uses them, and campaign levels are
   paged from the hard disk. [port/xbox/notes/MEMORY_AND_SPEED.md](port/xbox/notes/MEMORY_AND_SPEED.md) describes how,
   and two options for the graphics chip's depth buffer that need trying on real consoles.
