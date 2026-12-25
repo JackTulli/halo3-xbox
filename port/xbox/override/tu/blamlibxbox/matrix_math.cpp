@@ -1175,26 +1175,27 @@ static inline __attribute__((always_inline)) void matrix4x3_multiply_by_orientat
     const float li = ij - wk, lj = 1.0f - matrix_math_add(kk, ii), lk = matrix_math_add(jk, wi);
     const float ui = matrix_math_add(wj, ik), uj = jk - wi, uk = 1.0f - matrix_math_add(jj, ii);
 
+    // (build 100: the products packed) each of the result's vectors is the same sum for i, j and k: three lanes at once,
+    // each product and sum in the order the scalar form had them (matrix4x3_compute_product_body's way, above)
     const float scale = matrix->scale;
-    const float tx = orientation->translation.x, ty = orientation->translation.y, tz = orientation->translation.z;
-    float forward = matrix->forward.i, left = matrix->left.i, up = matrix->up.i;
-    result->forward.i = matrix_math_add(matrix_math_mul(fk, up), matrix_math_add(matrix_math_mul(fi, forward), matrix_math_mul(fj, left)));
-    result->left.i = matrix_math_add(matrix_math_mul(up, lk), matrix_math_add(matrix_math_mul(li, forward), matrix_math_mul(lj, left)));
-    result->up.i = matrix_math_add(matrix_math_add(matrix_math_mul(ui, forward), matrix_math_mul(uj, left)), matrix_math_mul(up, uk));
-    result->position.x = matrix_math_add(matrix->position.x,
-        matrix_math_mul(matrix_math_add(matrix_math_mul(up, tz), matrix_math_add(matrix_math_mul(forward, tx), matrix_math_mul(left, ty))), scale));
-    forward = matrix->forward.j, left = matrix->left.j, up = matrix->up.j;
-    result->forward.j = matrix_math_add(matrix_math_mul(fk, up), matrix_math_add(matrix_math_mul(fi, forward), matrix_math_mul(fj, left)));
-    result->left.j = matrix_math_add(matrix_math_mul(up, lk), matrix_math_add(matrix_math_mul(li, forward), matrix_math_mul(lj, left)));
-    result->up.j = matrix_math_add(matrix_math_add(matrix_math_mul(ui, forward), matrix_math_mul(uj, left)), matrix_math_mul(up, uk));
-    result->position.y = matrix_math_add(matrix_math_mul(scale,
-        matrix_math_add(matrix_math_mul(tz, up), matrix_math_add(matrix_math_mul(forward, tx), matrix_math_mul(left, ty)))), matrix->position.y);
-    forward = matrix->forward.k, left = matrix->left.k, up = matrix->up.k;
-    result->forward.k = matrix_math_add(matrix_math_mul(fk, up), matrix_math_add(matrix_math_mul(forward, fi), matrix_math_mul(left, fj)));
-    result->left.k = matrix_math_add(matrix_math_mul(up, lk), matrix_math_add(matrix_math_mul(forward, li), matrix_math_mul(left, lj)));
-    result->up.k = matrix_math_add(matrix_math_add(matrix_math_mul(forward, ui), matrix_math_mul(left, uj)), matrix_math_mul(up, uk));
-    result->position.z = matrix_math_add(matrix_math_mul(scale,
-        matrix_math_add(matrix_math_mul(tz, up), matrix_math_add(matrix_math_mul(forward, tx), matrix_math_mul(left, ty)))), matrix->position.z);
+    const matrix_math_v4 forward = matrix_math_load4(&matrix->forward);     // lane 3: left.i, never kept
+    const matrix_math_v4 left = matrix_math_load4(&matrix->left);
+    const matrix_math_v4 up = matrix_math_load4(&matrix->up);
+    const matrix_math_v4 up_k_position = matrix_math_load4(&matrix->up.k);
+    matrix_math_store4(&result->forward, matrix_math_add4(matrix_math_mul4(matrix_math_splat(fk), up),
+        matrix_math_add4(matrix_math_mul4(matrix_math_splat(fi), forward), matrix_math_mul4(matrix_math_splat(fj), left))));
+    matrix_math_store4(&result->left, matrix_math_add4(matrix_math_mul4(matrix_math_splat(lk), up),
+        matrix_math_add4(matrix_math_mul4(matrix_math_splat(li), forward), matrix_math_mul4(matrix_math_splat(lj), left))));
+    matrix_math_store4(&result->up, matrix_math_add4(
+        matrix_math_add4(matrix_math_mul4(matrix_math_splat(ui), forward), matrix_math_mul4(matrix_math_splat(uj), left)),
+        matrix_math_mul4(matrix_math_splat(uk), up)));
+    const matrix_math_v4 position = matrix_math_add4(matrix_math_mul4(matrix_math_add4(
+        matrix_math_mul4(matrix_math_splat(orientation->translation.z), up),
+        matrix_math_add4(matrix_math_mul4(matrix_math_splat(orientation->translation.x), forward),
+            matrix_math_mul4(matrix_math_splat(orientation->translation.y), left))), matrix_math_splat(scale)),
+        __builtin_shufflevector(up_k_position, up_k_position, 1, 2, 3, 0));
+    __asm__("movlps %1, %0" : "=m"(*(double *)&result->position.x) : "x"(position));
+    result->position.z = position[2];
     result->scale = matrix_math_mul(orientation->scale, scale);
 }
 

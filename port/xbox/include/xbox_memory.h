@@ -46,6 +46,8 @@ fight on Last Resort, and some more (HALO3_XBOX_DEMAND_KB); the kernel has over 
 pager's: 1.2 MB more frames there when this was 6 MB, and in the emulator's fight 3 to 18 of about 38 seconds spent
 reading, where it was 20 to 28. */
 #define XBOX_DEMAND_AGAIN 0x00580000UL
+/* the same on a console of 128 MB (build 99): 4.9 MB of data and 1.1 of code in The Covenant, and 3 MB free beside it */
+#define XBOX_DEMAND_AGAIN_LARGE 0x00680000UL
 /* smaller than this and the game cannot start */
 #define XBOX_POOL_MINIMUM 0x01000000UL
 /* the game's stages round to 64 KB; the pool's size is tried in 1 MB steps */

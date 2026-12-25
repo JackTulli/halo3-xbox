@@ -354,7 +354,7 @@ void *memmove(void *destination, const void *source, size_t size)
 	return destination;
 }
 
-void *memset(void *destination, int value, size_t size)
+static inline __attribute__((always_inline)) void *fill_memory(void *destination, int value, size_t size)
 {
 	void *to = destination;
 	uint32_t pattern = (uint32_t)(unsigned char)value * 0x01010101u;
@@ -427,11 +427,52 @@ void *memset(void *destination, int value, size_t size)
 	return destination;
 }
 
+/* (build 99, nx_demand.c) zeros over the game's own zeroed data: a page of it that nothing has touched yet is zeros
+and takes no memory, and is left so. (The game clears its large tables at the start, used or not: 1.7 to 2.4 MB.) */
+extern unsigned long xbox_demand_begin, xbox_demand_size;
+extern int xbox_demand_absent(unsigned long address);
+#define CLEAR_PAGES_FROM 512UL
+
+static __attribute__((noinline)) void *clear_pages(void *destination, size_t size)
+{
+	unsigned long at = (unsigned long)destination;
+	const unsigned long end = at + size;
+
+	while (at < end)
+	{
+		const unsigned long next = (at & ~4095UL) + 4096UL;
+		const unsigned long to = next < end ? next : end;
+
+		/* (a part of a page as well: what is not there is zeros throughout) */
+		if (!xbox_demand_absent(at))
+			fill_memory((void *)at, 0, to - at);
+		at = to;
+	}
+	return destination;
+}
+
+void *memset(void *destination, int value, size_t size)
+{
+	if (size >= CLEAR_PAGES_FROM && !(unsigned char)value && (unsigned long)destination - xbox_demand_begin < xbox_demand_size)
+		return clear_pages(destination, size);
+	return fill_memory(destination, value, size);
+}
+
 int memcmp(const void *first, const void *second, size_t size)
 {
 	const unsigned char *a = first;
 	const unsigned char *b = second;
 
+	/* (build 99) sixteen bytes a step while they are the same */
+	while (size >= 16 && !((((const unaligned_word *)a)[0] ^ ((const unaligned_word *)b)[0]) |
+		(((const unaligned_word *)a)[1] ^ ((const unaligned_word *)b)[1]) |
+		(((const unaligned_word *)a)[2] ^ ((const unaligned_word *)b)[2]) |
+		(((const unaligned_word *)a)[3] ^ ((const unaligned_word *)b)[3])))
+	{
+		a += 16;
+		b += 16;
+		size -= 16;
+	}
 	while (size >= 4 && *(const unaligned_word *)a == *(const unaligned_word *)b)
 	{
 		a += 4;

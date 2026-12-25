@@ -620,7 +620,7 @@ static unsigned char *write_buffer;
 for the lines: transfers kept, their pages, transfers left as they were (too large, or a page that could not be
 kept), frames passed over because the kernel's own entry for them was not writable (a transfer of the kernel's still
 holds them locked), the last of those */
-static unsigned char frame_pins[PAGER_FRAMES_MAXIMUM_LARGE >> 12];
+static unsigned char *frame_pins;       /* frame_maximum of them */
 static volatile unsigned long pins_total;
 static unsigned long io_kept, io_kept_pages, io_left, kernel_busy_skips, kernel_busy_frame, kernel_busy_entry;
 
@@ -766,7 +766,7 @@ static int frame_kernel_busy(unsigned long frame)
 
 static int frame_kept(unsigned long frame)
 {
-	if (frame < sizeof(frame_pins) && frame_pins[frame])
+	if (frame_pins[frame])
 		return 1;
 	if (frame_kernel_busy(frame))
 	{
@@ -1347,8 +1347,10 @@ void xbox_pager_pool(unsigned long window, unsigned long physical, unsigned long
 		frame_maximum = frames ? block_frames : 0;
 	}
 	frame_owner = frame_maximum ? calloc(frame_maximum, sizeof(*frame_owner)) : NULL;
-	if (!frame_owner)
+	frame_pins = frame_maximum ? calloc(frame_maximum, 1) : NULL;
+	if (!frame_owner || !frame_pins)
 	{
+		frame_owner = NULL;
 		block_base = 0;
 		block_frames = 0;
 	}
@@ -1498,6 +1500,234 @@ unsigned long xbox_pager_room(void)
 	return pager_room_kept;
 }
 
+/* ---------- lent memory (build 99)
+
+The page cache's memory part holds the GPU's pages, and a level is given as much of it as its largest zone set needs:
+in play some of it is empty (The Covenant 13 to 26 MB of 48, Sierra 117 16.5) while the level's tags and the cache's
+processor part take turns in the pager's frames. The empty pages are lent: they become frames of the pager until the
+game places something there.
+
+The resource manager offers its empty ranges after each change of the zone set (xbox_pager_lend: a whole new list),
+under its own lock. They are taken LEND_WAIT_US later, at a fault that wants a frame: until then the GPU may still be
+drawing from what was there. A lent page has no entry at its own address. xbox_pager_lend_take, at every placement in
+the memory part (tag_resource_cache_paging.cpp, before anything is read or written there), and at a file transfer's
+start, puts the frame's page out and the memory back at its address; a touch that comes without that is a fault, and
+does the same (counted: there should be none).
+
+A frame's number counts the pool's pages from its end, so the memory part's pages have numbers past the frames': their
+owners say what they are (the cache's, offered, or lent as any frame: 0 free, or the page in it), and the clock goes on
+over them up to lend_limit. HALO3_XBOX_LEND=0: none. */
+#define LEND_CACHE 0xFFFFU
+#define LEND_OFFERED 0xFFFEU
+#define LEND_WAIT_US 1500000ULL
+static int lend_wanted = -1, lend_ready;
+static unsigned long lend_limit, lend_offered, lend_pages, lend_most, lend_returned, lend_touched;
+static unsigned long long lend_at;
+
+/* the frames the clock goes over: the pager's own, and up to the last one lent */
+static unsigned long frames_all(void)
+{
+	return lend_limit > frame_count ? lend_limit : frame_count;
+}
+
+/* the frame number of an address in the memory part (frame_maximum: none) */
+static unsigned long lend_frame(unsigned long address)
+{
+	if (!lend_ready || address - pool_window >= split_begin - pool_window)
+		return frame_maximum;
+	return (pool_bytes >> 12) - 1 - ((address - pool_window) >> 12);
+}
+
+static unsigned long lend_address(unsigned long frame)
+{
+	return pool_window + (((pool_bytes >> 12) - 1 - frame) << 12);
+}
+
+/* the memory back at its own address; under pager_lock, the frame empty */
+static void lend_restore(unsigned long frame)
+{
+	const unsigned long address = lend_address(frame);
+
+	frame_owner[frame] = LEND_CACHE;
+	*pager_pte(address) = frame_physical(frame) | PAGER_PRESENT | PAGER_WRITABLE | PAGER_ACCESSED | PAGER_DIRTY;
+	pager_flush_page(address);
+	lend_pages--;
+	lend_returned++;
+}
+
+/* the offered pages become frames, the clock's hand on the first of them; under pager_lock */
+static void lend_begin(void)
+{
+	unsigned long frame, first = 0;
+
+	for (frame = frame_count; frame < frame_maximum && lend_offered; frame++)
+	{
+		if (frame_owner[frame] != LEND_OFFERED)
+			continue;
+		*pager_pte(lend_address(frame)) = 0;
+		frame_owner[frame] = 0;
+		lend_offered--;
+		lend_pages++;
+		if (!first)
+			first = frame;
+		if (frame >= lend_limit)
+			lend_limit = frame + 1;
+	}
+	lend_offered = 0;
+	pager_flush_all();
+	if (first)
+		hand = first;
+	if (lend_pages > lend_most)
+		lend_most = lend_pages;
+}
+
+/* every lent page back, at a map change: the blocks' pages written out, the last map's dropped; under pager_lock */
+static int frame_evict(unsigned long frame);
+static void lend_end(void)
+{
+	unsigned long frame;
+
+	if (!lend_ready)
+		return;
+	for (frame = frame_count; frame < frame_maximum; frame++)
+	{
+		const unsigned long id = frame_owner[frame];
+
+		if (id < LEND_OFFERED)
+		{
+			if (id && id <= PAGER_BLOCK_PAGES && !frame_evict(frame))
+				nx_print("halo3-xbox: pager: A BLOCK'S PAGE COULD NOT BE WRITTEN TO THE SWAP FILE: its contents are lost\n");
+			if (frame_owner[frame])
+			{
+				volatile unsigned long *entry = pager_pte(page_address(frame_owner[frame]));
+
+				if ((*entry & PAGER_PRESENT) && frame_of_physical(*entry & 0xFFFFF000UL) == frame)
+					*entry = 0;
+			}
+			lend_restore(frame);
+		}
+		frame_owner[frame] = 0;
+	}
+	pager_flush_all();
+	lend_ready = 0;
+	lend_limit = lend_offered = lend_pages = 0;
+	hand = 0;
+}
+
+/* the page cache's empty ranges now (pairs of addresses, begin and end), in place of the last list; under the resource
+manager's lock */
+void xbox_pager_lend(const unsigned long *ranges, unsigned long count)
+{
+	unsigned long index, frame, address;
+
+	if (lend_wanted < 0)
+	{
+		const char *setting = port_xbox_getenv("HALO3_XBOX_LEND");
+
+		lend_wanted = !(setting && setting[0] == '0');
+	}
+	if (!lend_wanted || !split_active || !frame_owner)
+		return;
+	RtlEnterCriticalSection(&pager_lock);
+	if (split_active)
+	{
+		if (!lend_ready)
+		{
+			for (frame = frame_count; frame < frame_maximum; frame++)
+				frame_owner[frame] = LEND_CACHE;
+			lend_ready = 1;
+		}
+		else
+			for (frame = frame_count; frame < frame_maximum && lend_offered; frame++)
+				if (frame_owner[frame] == LEND_OFFERED)
+				{
+					frame_owner[frame] = LEND_CACHE;
+					lend_offered--;
+				}
+		lend_offered = 0;
+		for (index = 0; index < count; index++)
+			for (address = (ranges[2 * index] + 4095) & ~4095UL; address + 4096 <= ranges[2 * index + 1]; address += 4096)
+			{
+				frame = lend_frame(address);
+				if (frame < frame_count || frame >= frame_maximum || frame_owner[frame] != LEND_CACHE)
+					continue;
+				frame_owner[frame] = LEND_OFFERED;
+				lend_offered++;
+			}
+		lend_at = nx_microseconds() + LEND_WAIT_US;
+	}
+	RtlLeaveCriticalSection(&pager_lock);
+}
+
+/* the game takes these addresses of the memory part: memory again, whatever a frame there held put out first */
+void xbox_pager_lend_take(unsigned long begin, unsigned long bytes)
+{
+	unsigned long address, frame, tries;
+
+	if (!lend_ready || !bytes)
+		return;
+	RtlEnterCriticalSection(&pager_lock);
+	for (address = begin & ~4095UL; address < begin + bytes; address += 4096)
+	{
+		for (tries = 0; tries < 4000; tries++)
+		{
+			frame = lend_frame(address);
+			if (frame < frame_count || frame >= frame_maximum || frame_owner[frame] == LEND_CACHE)
+				break;
+			if (frame_owner[frame] == LEND_OFFERED)
+			{
+				frame_owner[frame] = LEND_CACHE;
+				lend_offered--;
+				break;
+			}
+			if (!frame_kept(frame) && (!frame_owner[frame] || frame_evict(frame)))
+			{
+				lend_restore(frame);
+				break;
+			}
+			/* (a file transfer keeps it, or the swap file did not take it: again in a millisecond) */
+			RtlLeaveCriticalSection(&pager_lock);
+			pager_pause_ms(1);
+			RtlEnterCriticalSection(&pager_lock);
+		}
+		if (tries == 4000)
+		{
+			char text[160];
+
+			snprintf(text, sizeof(text), "halo3-xbox: pager: A LENT PAGE AT %08lx DID NOT COME BACK in four seconds\n", address);
+			nx_print(text);
+		}
+	}
+	RtlLeaveCriticalSection(&pager_lock);
+}
+
+/* whether this address is a lent page's own */
+static int lend_absent(unsigned long address)
+{
+	const unsigned long frame = lend_frame(address);
+
+	return frame >= frame_count && frame < frame_maximum && frame_owner[frame] < LEND_OFFERED;
+}
+
+/* a lent page's own memory, for xbox_pool_physical_address (the runs of physical memory are worked out over all of the
+memory part, whatever is lent); 0: not a lent page */
+unsigned long xbox_pager_lent_physical(unsigned long address)
+{
+	return lend_absent(address) ? frame_physical(lend_frame(address)) : 0;
+}
+
+static void lend_report(void)
+{
+	char text[240];
+
+	if (!lend_ready)
+		return;
+	snprintf(text, sizeof(text), "halo3-xbox: pager: lent: %lu KB of the page cache's empty memory are frames (at most %lu KB; "
+		"%lu KB offered), %lu KB came back, %lu pages of it at a touch\n", lend_pages * 4, lend_most * 4, lend_offered * 4,
+		lend_returned * 4, lend_touched);
+	nx_log_quiet(text);
+}
+
 /* PAGER WRITE RUNS: a neighbour of the page being written back that may go with it: in a frame of its own, written since
 the swap file had it, and not held by a transfer */
 static int page_joins_write(unsigned long id, unsigned long address)
@@ -1510,7 +1740,7 @@ static int page_joins_write(unsigned long id, unsigned long address)
 	if ((entry & (PAGER_PRESENT | PAGER_DIRTY)) != (PAGER_PRESENT | PAGER_DIRTY))
 		return 0;
 	frame = frame_of_physical(entry & 0xFFFFF000UL);
-	return frame < frame_count && frame_owner[frame] == id && !frame_kept(frame);
+	return frame < frames_all() && frame_owner[frame] == id && !frame_kept(frame);
 }
 
 /* the page (already out of its address, in this frame) and its neighbours into the swap file; under pager_lock */
@@ -1625,6 +1855,7 @@ int xbox_pager_tags_placed(void *tags, unsigned long size, void *free_begin, con
 	/* the last map's paging off; a late touch of its tags is then the kernel's fault, not a stale frame (its page cache's
 	pager part too: the frames below drop its pages, as the tags') */
 	pager_paged = 0;
+	lend_end();
 	split_active = 0;
 	free_begin_kept = (unsigned long)free_begin;
 	/* (night camp 05) the blocks' own frames too: the clock gives any page any frame, so one of them may hold a page of
@@ -1740,7 +1971,7 @@ unsigned long xbox_pager_tags_converted(void)
 	memory_bytes = (memory_bytes + 0xFFFFUL) & ~0xFFFFUL;
 	/* (build 98, nx_demand.c) the pool is larger by the program's zeroed data that nothing uses: all of that for the
 	frames, whose lack is what a 64 MB console waits for (Last Resort in a fight: 150 faults a second with 2.8 MB) */
-	if (!large_paging && xbox_demand_pool_growth())
+	if (xbox_demand_pool_growth() && (!large_paging || pager_campaign_map()))
 	{
 		memory_bytes += xbox_demand_pool_growth() & ~0xFFFFUL;
 		snprintf(text, sizeof(text), "halo3-xbox: pager: %s: and %lu KB more from the program's unused memory: %lu KB\n",
@@ -1750,8 +1981,8 @@ unsigned long xbox_pager_tags_converted(void)
 	if (memory_bytes < (block_frames << 12) + 0x10000UL)
 		memory_bytes = (block_frames << 12) + 0x10000UL;
 	/* (with the split the hole starts at most the frames' most below the extra addresses: the swap file's ids) */
-	if (paged_base < extra_base && memory_bytes > extra_base - paged_base)
-		memory_bytes = extra_base - paged_base;
+	if (paged_base < extra_base && memory_bytes > extra_base - paged_base - split_tables)
+		memory_bytes = extra_base - paged_base - split_tables;
 	/* (the large paging: a map whose tags are under HALO3_XBOX_LARGE_PAGING_FROM_KB, every multiplayer map, stays as on
 	such a console without the setting -- but not a campaign level (BUILD 76): Arrival's tags are 14.75 MB, and its
 	resources, 51.2 MB at once, did not fit a page cache that was all memory. A campaign level whose tags fit the tag
@@ -1877,18 +2108,25 @@ void xbox_pager_filler(void *block, unsigned long size)
 holding a tag page while the map's tags are not paged is passed over. */
 static long take_frame(void)
 {
-	unsigned long looked;
+	unsigned long looked, all;
 
+	/* (build 99) memory offered long enough ago becomes frames now */
+	if (lend_offered && nx_microseconds() >= lend_at)
+		lend_begin();
+	all = frames_all();
 	/* (AUDIT 72: never a frame past the frames) */
-	if (hand >= frame_count)
+	if (hand >= all)
 		hand = 0;
-	for (looked = 0; looked < 3 * frame_count; looked++)
+	for (looked = 0; looked < 3 * all; looked++)
 	{
 		const unsigned long frame = hand, id = frame_owner[frame];
 		unsigned long address;
 		volatile unsigned long *entry;
 
-		hand = hand + 1 < frame_count ? hand + 1 : 0;
+		hand = hand + 1 < all ? hand + 1 : 0;
+		/* (build 99: the page cache's own, not lent) */
+		if (id >= LEND_OFFERED)
+			continue;
 		/* (IO GUARD) a frame a file transfer keeps, or one the kernel holds locked for a drive's transfer */
 		if (frame_kept(frame))
 			continue;
@@ -1898,7 +2136,7 @@ static long take_frame(void)
 			continue;
 		address = page_address(id);
 		entry = pager_pte(address);
-		if ((*entry & PAGER_ACCESSED) && looked < 2 * frame_count)
+		if ((*entry & PAGER_ACCESSED) && looked < 2 * all)
 		{
 			__sync_fetch_and_and(entry, ~PAGER_ACCESSED);
 			pager_flush_page(address);
@@ -1968,6 +2206,8 @@ static unsigned long __stdcall pager_report_thread(void *parameter)
 			cache_faults, reading / 1000, longest, ahead, writes, reads, written, written_pages_total, zeros, hot[0], hot_count[0], hot[1], hot_count[1],
 			hot[2], hot_count[2], hot[3], hot_count[3]);
 		nx_log_quiet(text);
+		lend_report();
+		xbox_demand_report();
 	}
 	return 0;
 }
@@ -2098,6 +2338,13 @@ static __attribute__((noinline)) int pager_fault_work(unsigned long address, uns
 {
 	int done = 0;
 
+	/* (build 99) a lent page's own address: its memory back */
+	if (!id)
+	{
+		lend_touched++;
+		xbox_pager_lend_take(address, 1);
+		return (*pager_pte(address) & PAGER_PRESENT) != 0;
+	}
 	if (id <= PAGER_BLOCK_PAGES ? address - block_base < block_used : pager_paged && (address >= tags_begin ||
 		(split_active && address - split_begin < split_end - split_begin)))
 		done = pager_take(id);
@@ -2124,7 +2371,7 @@ int __cdecl xbox_pager_fault(unsigned long address, unsigned long *frame)
 
 	/* (not a page of ours, a protection fault on a page that is present, a fault with interrupts off or above APC
 	level: the kernel's) */
-	if (!id || (frame[0] & 1) || !(frame[3] & 0x200UL) || KeGetCurrentIrql() > APC_LEVEL)
+	if ((!id && !lend_absent(address)) || (frame[0] & 1) || !(frame[3] & 0x200UL) || KeGetCurrentIrql() > APC_LEVEL)
 		return 0;
 	__asm__ __volatile__("sti" : : : "memory");
 	__asm__ __volatile__("fxsave (%0)" : : "r"(saved) : "memory");
@@ -2202,12 +2449,12 @@ static int pager_page_keep(unsigned long page, int read)
 		if (entry & PAGER_PRESENT)
 		{
 			frame = frame_of_physical(entry & 0xFFFFF000UL);
-			if (frame >= frame_count || frame_owner[frame] != id)
+			if (frame >= frames_all() || frame_owner[frame] != id)
 			{
 				RtlLeaveCriticalSection(&pager_lock);
 				return 2;
 			}
-			if (frame >= sizeof(frame_pins) || frame_pins[frame] == 0xFF)
+			if (frame_pins[frame] == 0xFF)
 			{
 				RtlLeaveCriticalSection(&pager_lock);
 				return 0;
@@ -2237,7 +2484,7 @@ static void pager_page_release(unsigned long page, int read, unsigned long *wait
 	if (!(entry & PAGER_PRESENT))
 		return;
 	frame = frame_of_physical(entry & 0xFFFFF000UL);
-	if (frame >= frame_count || frame >= sizeof(frame_pins) || frame_owner[frame] != id || !frame_pins[frame])
+	if (frame >= frames_all() || frame_owner[frame] != id || !frame_pins[frame])
 		return;
 	while (frame_kernel_busy(frame) && *waited < 20)
 	{
@@ -2261,6 +2508,8 @@ int xbox_pager_io_begin(const void *buffer, unsigned long bytes, int read)
 	unsigned long page, pages, waited = 0, kept = 0;
 	char text[240];
 
+	if (lend_ready && end > begin)
+		xbox_pager_lend_take(begin, bytes);
 	xbox_demand_touch(buffer, bytes); /* (nx_demand.c: a buffer in the game's zeroed data) */
 	if (!bytes || end < begin || !pager_io_touches(begin, end))
 		return 0;

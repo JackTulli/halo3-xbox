@@ -1088,6 +1088,38 @@ static void port_xbox_chud_draw(s_widget_geometry *geometry, const real_matrix4x
         port_xbox_hud_cache_find(projection_held, geometry, matrix, mirror_x, mirror_y, meter, meter_amount,
             view_numbers, 8, &cached_points, &stored_points);
     }
+    // (build 100) nothing it comes from changed, and nothing to cut: the kept points with their texture coordinates, as
+    // the loop below makes them
+    if (cached_points && !meter)
+    {
+        const long characters = geometry->character_count < 96 ? geometry->character_count : 96;
+        const float scale_u = render->texture_transform.i, scale_v = render->texture_transform.j;
+        const float offset_u = render->texture_transform.k, offset_v = render->texture_transform.l;
+        const int combine = shader == 23 ? 1000 : simple ? 1001 : 2;
+        const long passes = (mirror_x ? 2 : 1) * (mirror_y ? 2 : 1);
+        const float *point = cached_points;
+        for (long pass = 0; pass < passes; pass++)
+        {
+            const s_widget_geometry_character *quad = geometry->characters;
+            rasterizer_vertex_screen *vertex = vertices;
+            for (long character = 0; character < characters; character++, quad++)
+            {
+                for (long corner = 0; corner < 4; corner++, vertex++, point += 2)
+                {
+                    vertex->x = point[0];
+                    vertex->y = point[1];
+                    vertex->u = quad->vertices[corner].texcoord.x * scale_u + offset_u;
+                    vertex->v = quad->vertices[corner].texcoord.y * scale_v + offset_v;
+                    vertex->color = color;
+                }
+            }
+            xr_game_draw_screen(13, vertices, characters * 4, (const void *)texture.get_d3d_texture(), 3, 2, address_mode,
+                combine);
+        }
+        if (projection_held)
+            chud_projection_end();
+        return;
+    }
     unsigned long point_index = 0;
     for (long meter_pass = 0; meter_pass < (meter ? 2 : 1); meter_pass++)
     for (long pass_y = 0; pass_y < (mirror_y ? 2 : 1); pass_y++)
@@ -1177,6 +1209,9 @@ bool chud_apply_render_data(s_chud_render_data *render_data, bool fancy)
 #ifdef PORT_XBOX_RENDER
     port_xbox_chud_render = *render_data;
     port_xbox_chud_render_set = render_data->pixel_shader_tag_index != NONE && render_data->vertex_shader_tag_index != NONE;
+    // (build 100) the shaders and their eight constants went to the Xbox 360's device, which draws nothing here, for
+    // every widget: the renderer reads them from the copy above
+    return port_xbox_chud_render_set && render_data->chud_scalar_output_ef.l > 0.0f;
 #endif
     if (render_data->pixel_shader_tag_index != NONE && render_data->vertex_shader_tag_index != NONE)
     {
@@ -2382,6 +2417,11 @@ void chud_draw_widget_geometry(s_widget_geometry *widget_geometry, real_matrix4x
 // @address 0x18bc20 ?draw@c_chud_motion_sensor@@QAAXXZ
 void c_chud_motion_sensor::draw()
 {
+#ifdef PORT_XBOX_RENDER
+    // (build 100) the contacts of the last ten sweeps were made into quads for the Xbox 360's device, which draws
+    // nothing here
+    return;
+#endif
     s_chud_render_data render;
     chud_build_custom_render_data(&render, 8);
     D3DDevice_SetVertexDeclaration(

@@ -52,6 +52,7 @@ the scattered light's brightness (1).
 
 #include "xr_internal.h"
 #include "xr_game.h"
+#include "xr_maths.h"
 
 #define LOG2E 1.44269504f
 #define GAMMA (1.0 / 2.2)
@@ -126,7 +127,7 @@ static void phases(float cosine, float *rayleigh, float *mie)
 	if (base < 1e-4f)
 		base = 1e-4f;
 	*rayleigh = 1.0f + cosine * cosine;
-	*mie = (float)pow((double)base, -1.5);
+	*mie = 1.0f / (base * xr_sqrtf(base));
 }
 
 /* the scattered light in a direction (unit), for the display: 0 to 1 a channel */
@@ -140,7 +141,7 @@ static void light_toward(const float *direction, float *color)
 	for (channel = 0; channel < 3; channel++)
 	{
 		const float linear = fog.rayleigh[channel] * rayleigh + fog.mie[channel] * mie;
-		const float display = linear > 0.0f ? (float)pow((double)linear, GAMMA) : 0.0f;
+		const float display = linear > 0.0f ? (float)xr_pow((double)linear, GAMMA) : 0.0f;
 
 		color[channel] = display > 1.0f ? 1.0f : display;
 	}
@@ -160,15 +161,15 @@ static float transmittance(const float *direction, float distance)
 	difference = end_height - eye_height;
 	if (difference * difference > 0.001f)
 	{
-		integral_p = (float)((fog.eye_p - exp(-end_height / fog.height_p)) * fog.height_p / difference * s);
-		integral_m = (float)((fog.eye_m - exp(-end_height / fog.height_m)) * fog.height_m / difference * s);
+		integral_p = (float)((fog.eye_p - xr_exp(-end_height / fog.height_p)) * fog.height_p / difference * s);
+		integral_m = (float)((fog.eye_m - xr_exp(-end_height / fog.height_m)) * fog.height_m / difference * s);
 	}
 	else
 	{
-		integral_p = (float)exp(-end_height / fog.height_p) * s;
-		integral_m = (float)exp(-end_height / fog.height_m) * s;
+		integral_p = (float)xr_exp(-end_height / fog.height_p) * s;
+		integral_m = (float)xr_exp(-end_height / fog.height_m) * s;
 	}
-	return (float)exp(-(double)(fog.beta_p * integral_p + fog.beta_m * integral_m));
+	return (float)xr_exp(-(double)(fog.beta_p * integral_p + fog.beta_m * integral_m));
 }
 
 static unsigned long channel_byte(float value)
@@ -275,8 +276,8 @@ void xr_game_atmosphere(const float *values, int valid, const float *eye, const 
 	memcpy(fog.eye, eye, sizeof(fog.eye));
 	fog.eye_height = fog.eye[2] - fog.sea;
 	fog.eye_height = fog.eye_height < 0.0f ? 0.0f : fog.eye_height;
-	fog.eye_p = exp(-fog.eye_height / fog.height_p);
-	fog.eye_m = exp(-fog.eye_height / fog.height_m);
+	fog.eye_p = xr_exp(-fog.eye_height / fog.height_p);
+	fog.eye_m = xr_exp(-fog.eye_height / fog.height_m);
 	light = (exposure > 0.0f ? exposure : 1.0f) * light_setting();
 	for (channel = 0; channel < 3; channel++)
 	{
@@ -314,7 +315,7 @@ void xr_game_atmosphere(const float *values, int valid, const float *eye, const 
 	for (channel = 0; channel < 3; channel++)
 	{
 		const float linear = fog.rayleigh[channel] * rayleigh + fog.mie[channel] * mie;
-		const float exact = linear > 0.0f ? (float)pow((double)linear, GAMMA) : 0.0f;
+		const float exact = linear > 0.0f ? (float)xr_pow((double)linear, GAMMA) : 0.0f;
 		const float near = (rayleigh_display[channel] * rayleigh + mie_display[channel] * mie) /
 			xr_sqrtf((a * rayleigh + b * mie));
 		float ratio = near > 1e-6f ? exact / near : 1.0f;

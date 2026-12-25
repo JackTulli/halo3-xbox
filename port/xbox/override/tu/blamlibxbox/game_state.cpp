@@ -268,13 +268,22 @@ void game_state_set_header_address(void *address)
 // publishes when the render thread is between frames (c_restricted_memory::mirror_contents only tries the mirror's
 // lock, and the main loop tries again at its next pass), and frames come later for it
 // (port/xbox/notes/ONE_MIRROR_NOTES.md).
+extern "C" void xbox_mirror_all_stale(void); // port/xbox/src/nx_kernel.c
 extern "C" int xbox_memory_small(void);
 // There the region and its mirror are also 3.375 MB each, not 4: the region had 3.27 MB in use with the main menu up
 // on the rig (the console's memory lines, xbox_report_game_state below, give it for whatever is loaded).
-static __forceinline long game_state_shared_size() { return xbox_memory_small() ? 0x360000 : 0x400000; }
+// (build 99) And on a console of 128 MB, whose two mirrors stay: what a game has in use there is what the engine makes at
+// its start, the same in the menu, a match and a campaign level (HALO3_XBOX_TRIM_UNUSED=0: the original's sizes).
+extern "C" int xbox_memory_trimmed(void);
+static __forceinline long game_state_shared_size() { return xbox_memory_trimmed() ? 0x360000 : 0x400000; }
 // and region 1 is 1.8125 MB, not 2 (1.72 MB in use there).
-static __forceinline long game_state_region_1_size() { return xbox_memory_small() ? 0x1d0000 : 0x200000; }
-static __forceinline long game_state_mirror_cut() { return xbox_memory_small() ? 3 * 0x400000 - 2 * 0x360000 + 0x200000 - 0x1d0000 : 0; }
+static __forceinline long game_state_region_1_size() { return xbox_memory_trimmed() ? 0x1d0000 : 0x200000; }
+static __forceinline long game_state_mirror_cut()
+{
+    if (!xbox_memory_trimmed())
+        return 0;
+    return 3 * 0x400000 - (xbox_memory_small() ? 2 : 3) * 0x360000 + 0x200000 - 0x1d0000;
+}
 // One mirror serves one thread best: there (or with HALO3_XBOX_MAIN_THREAD_DRAWS=1 anywhere) the main thread draws each
 // frame itself, by the game's own single-threaded loop (main_loop: c_rasterizer::dispose runs the game's pass, copies
 // the shared region to the mirror and draws from it; the render thread is halted). It is asked for by a bit of
@@ -1157,6 +1166,7 @@ void game_state_update_async_save(void *)
     if (finished != 0)
     {
         ::game_state_call_after_load_procs(3, g_game_state_async_file_state.async_save_address);
+        xbox_mirror_all_stale(); // the original Xbox: a loaded state is copied whole
         g_game_state_async_file_state.async_save_address = 0;
         g_game_state_async_file_state.async_save_state = 0;
     }
@@ -1298,6 +1308,7 @@ extern "C" bool game_state_load_from_slot(long index, unsigned long flags)
                 }
             }
             game_state_call_after_load_procs(4, g_game_state_async_file_state.load_buffer_address);
+            xbox_mirror_all_stale(); // the original Xbox: a loaded state is copied whole
             g_game_state_async_file_state.load_buffer_address = 0;
         }
         else
@@ -1391,6 +1402,7 @@ extern "C" void game_state_prepare_for_load(int arg)
     for (short i = 0; (unsigned short)i < 5; ++i)
         g_game_state_load_callbacks[i](arg);
     ::tag_resources_unlock_game(token);
+    xbox_mirror_all_stale(); // the original Xbox: a state is about to be loaded
     _InterlockedExchange(&g_game_state_lock.value, 1);
     marks = (int *)&game_state_current_header()->scenario.digest;
     memset(marks, 0xdd, sizeof(game_state_current_header()->scenario.digest));
@@ -1420,6 +1432,7 @@ void game_state_shell_dispose(void)
     ((c_allocation_base *)&g_runtime_state_allocation)->deallocate(game_state_globals.compressed.buffer);
     if (game_state_globals.compressed.compressed_buffer)
         ::game_state_call_after_load_procs(5, game_state_globals.compressed.compressed_buffer);
+        xbox_mirror_all_stale(); // the original Xbox: a loaded state is copied whole
     g_game_state_procs.entries[5].handler = 0;
     game_state_globals.compressed.compressed_buffer = 0;
     game_state_globals.compressed.compressed_size = 0;
@@ -1617,6 +1630,7 @@ void game_state_try_and_load_from_persistent_storage(e_controller_index controll
                 loaded = true;
             }
             game_state_call_after_load_procs(4, g_game_state_async_file_state.load_buffer_address);
+            xbox_mirror_all_stale(); // the original Xbox: a loaded state is copied whole
             g_game_state_async_file_state.load_buffer_address = 0;
         }
         else
@@ -1790,7 +1804,7 @@ void game_state_shell_initialize(void)
     address = game_state_initialize_section(3, address, game_state_shared_size(), 14);
     address = game_state_initialize_section(4, address, game_state_shared_size(), 15);
     if (!xbox_memory_small()) // (the original Xbox with 64 MB: one mirror, section 4; section 5 is not made)
-        game_state_initialize_section(5, address, 0x400000, 16);
+        game_state_initialize_section(5, address, game_state_shared_size(), 16);
     long buffer_count;
     if (g_utility_drive_mounted != 0)
         buffer_count = 2;

@@ -1282,7 +1282,7 @@ static int pool_test_layout(void)
 }
 
 /* the physical page behind the test pool's byte offset; low: the kernel's own block */
-static unsigned long pool_test_page(int layout, unsigned long offset, unsigned long low_physical)
+static unsigned long pool_test_page(int layout, unsigned long offset, unsigned long low_physical, unsigned long singles)
 {
 	/* (five pieces: 6, 9, 11, 4 and 16 MB of the block, in this order in the window: the largest last) */
 	static const unsigned char order[5] = { 3, 1, 4, 0, 2 }, megabytes[5] = { 4, 9, 16, 6, 11 };
@@ -1313,17 +1313,34 @@ static unsigned long pool_test_page(int layout, unsigned long offset, unsigned l
 	/* (from the top down: a page's neighbour in the window is the page before it in memory) */
 	if (single < upper)
 		return UPPER_MEMORY_BEGIN + UPPER_MEMORY_TAKEN - 0x1000UL - single;
-	return low_physical + POOL_TEST_SINGLES - upper - 0x1000UL - (single - upper);
+	return low_physical + singles - upper - 0x1000UL - (single - upper);
+}
+
+/* A larger console's pool with the program's unused memory (build 99, nx_demand.c): what the program gives back, less
+what a game takes again (XBOX_DEMAND_AGAIN_LARGE, or HALO3_XBOX_DEMAND_KB), makes the pool larger. The pager keeps it
+for a campaign level's tags; a multiplayer map's page cache is larger by it. */
+static unsigned long demand_growth, demand_again;
+
+static void demand_larger_console(void)
+{
+	const char *kept = port_xbox_getenv("HALO3_XBOX_DEMAND_KB");
+	const unsigned long given = xbox_demand_give_back();
+
+	demand_again = kept && kept[0] >= '0' && kept[0] <= '9' ? strtoul(kept, NULL, 10) << 10 : XBOX_DEMAND_AGAIN_LARGE;
+	if (demand_again > given)
+		demand_again = given;
+	demand_growth = (given - demand_again) & ~(XBOX_POOL_GRANULE - 1UL);
 }
 
 static int reserve_pool_unmanaged(void)
 {
 	int layout = pool_test_layout();
-	unsigned long low = POOL_LOW_EXTRA, size, window_begin, address;
+	unsigned long low, size, window_begin, address, test_singles;
 	void *low_block = NULL;
 	char text[200];
 
-	for (; low >= 0x100000UL; low -= 0x100000UL)
+	demand_larger_console();
+	for (low = POOL_LOW_EXTRA + demand_growth; low >= 0x100000UL; low -= 0x100000UL)
 	{
 		low_block = MmAllocateContiguousMemoryEx(low, 0, XBOX_PHYSICAL_HIGHEST, XBOX_POOL_GRANULE, PAGE_READWRITE);
 		if (low_block)
@@ -1331,9 +1348,11 @@ static int reserve_pool_unmanaged(void)
 	}
 	if (!low_block)
 		low = 0;
-	if (layout && low < POOL_TEST_SINGLES + POOL_TEST_RUN - UPPER_MEMORY_TAKEN)
+	demand_growth = low > POOL_LOW_EXTRA ? low - POOL_LOW_EXTRA : 0;
+	test_singles = POOL_TEST_SINGLES + demand_growth;
+	if (layout && low < test_singles + POOL_TEST_RUN - UPPER_MEMORY_TAKEN)
 		layout = 0;
-	size = layout ? POOL_TEST_SINGLES + POOL_TEST_RUN : UPPER_MEMORY_TAKEN + low;
+	size = layout ? test_singles + POOL_TEST_RUN : UPPER_MEMORY_TAKEN + low;
 	window_begin = XBOX_WINDOW_END - pool_large_extra - size;
 	snprintf(text, sizeof(text), "halo3-xbox:   taking the memory above the kernel's 64 MB: %lu KB at physical %08lx, and %lu KB "
 		"of the kernel's at %08lx in front of it; mapping them at %08lx\n", UPPER_MEMORY_TAKEN / 1024, UPPER_MEMORY_BEGIN,
@@ -1354,7 +1373,7 @@ static int reserve_pool_unmanaged(void)
 
 		for (address = 0; address < size; address += 4096)
 		{
-			*page_table_entry(window_begin + address) = pool_test_page(layout, address, low_physical) | PAGE_PRESENT |
+			*page_table_entry(window_begin + address) = pool_test_page(layout, address, low_physical, test_singles) | PAGE_PRESENT |
 				PAGE_WRITABLE | PAGE_ACCESSED | PAGE_DIRTY;
 			flush_translation(window_begin + address);
 		}
@@ -1362,7 +1381,7 @@ static int reserve_pool_unmanaged(void)
 		pool_single_pages_back = window_begin + pool_test_front + POOL_TEST_RUN;
 		snprintf(text, sizeof(text), "halo3-xbox:   A TEST (HALO3_XBOX_POOL_TEST): the pool laid out as a real 128 MB console's, "
 			"layout %d: %lu KB of single pages, %lu KB for the GPU at %08lx, %lu KB of single pages\n", layout,
-			pool_test_front / 1024, POOL_TEST_RUN / 1024, pool_single_pages_end, (POOL_TEST_SINGLES - pool_test_front) / 1024);
+			pool_test_front / 1024, POOL_TEST_RUN / 1024, pool_single_pages_end, (test_singles - pool_test_front) / 1024);
 		nx_print(text);
 	}
 	else
@@ -1622,9 +1641,10 @@ static int reserve_pool_gathered(unsigned long total_pages)
 	unsigned long virtual_size = 0, whole, front = 0;
 	char text[320];
 
-	limit = free_before > POOL_OUTSIDE_RESERVE ? free_before - POOL_OUTSIDE_RESERVE : 0;
-	if (limit > POOL_JOIN_TARGET)
-		limit = POOL_JOIN_TARGET;
+	/* (what the program takes again of the memory it gave back stays free as well: demand_larger_console) */
+	limit = free_before > POOL_OUTSIDE_RESERVE + demand_again ? free_before - POOL_OUTSIDE_RESERVE - demand_again : 0;
+	if (limit > POOL_JOIN_TARGET + demand_growth)
+		limit = POOL_JOIN_TARGET + demand_growth;
 	kept = MmAllocateContiguousMemoryEx(LOW_RUN_KEPT, 0, XBOX_PHYSICAL_HIGHEST, 4096, PAGE_READWRITE);
 	/* (below 64 MB as well: the tester's Cerbios kernel, like the retail one, gives no contiguous memory above it; disc
 	40 tried there first, then took this run from the low blocks and the main menu no longer fitted) */
@@ -1639,10 +1659,10 @@ static int reserve_pool_gathered(unsigned long total_pages)
 	{
 		unsigned long free_now = free_bytes_now(), wanted = limit > total ? limit - total : 0;
 
-		if (free_now <= POOL_VIRTUAL_MARGIN)
+		if (free_now <= POOL_VIRTUAL_MARGIN + demand_again)
 			wanted = 0;
-		else if (wanted > free_now - POOL_VIRTUAL_MARGIN)
-			wanted = free_now - POOL_VIRTUAL_MARGIN;
+		else if (wanted > free_now - POOL_VIRTUAL_MARGIN - demand_again)
+			wanted = free_now - POOL_VIRTUAL_MARGIN - demand_again;
 		wanted &= ~(XBOX_POOL_GRANULE - 1UL);
 		for (; wanted >= XBOX_POOL_STEP; wanted -= XBOX_POOL_STEP)
 		{
@@ -2088,6 +2108,8 @@ static void reserve_pool(void)
 	pool_large_extra = xbox_pager_extra_large();
 	/* a 128 MB console (or the emulator set to it): the pool from the upper
 	64 MB, and all of the lower left to everything else */
+	if (statistics.TotalPhysicalPages > 0x4000UL + 0x100UL)
+		demand_larger_console();
 	if (statistics.TotalPhysicalPages > 0x4000UL + 0x100UL && reserve_pool_high(statistics.TotalPhysicalPages))
 	{
 		pager_large_pool();
@@ -2215,7 +2237,12 @@ unsigned long xbox_pool_physical_address(const void *address)
 	/* (a tag page of a console of 64 MB that is on the disk, or the hole below the tags, has none; the page cache's
 	processor part, when the cache is split, has the pager's frames, lent and never the GPU's: nx_pager.c) */
 	if (!(entry & PAGE_PRESENT) || xbox_pager_gpu_refused((unsigned long)address))
-		return 0;
+	{
+		/* (build 99: an empty page of the cache's memory part that is lent to the pager: its own memory) */
+		const unsigned long lent = xbox_pager_lent_physical((unsigned long)address);
+
+		return lent ? lent | ((unsigned long)address & 0xFFFUL) : 0;
+	}
 	return (entry & 0xFFFFF000UL) | ((unsigned long)address & 0xFFFUL);
 }
 
@@ -2267,6 +2294,8 @@ static int mirror_log_by_reports;
 /* HALO3_XBOX_MIRROR_CHECK=1: each copy by pages compared with its primary afterwards (a test) */
 static int mirror_check;
 static unsigned long mirror_checked, mirror_check_failures;
+/* (build 100) the mirrors' pages found written since their copy: by the fix-ups and by the drawing */
+static unsigned long mirror_written;
 
 static void mirror_log(void);
 /* the primary the last copy was of (the first page of the copy's page numbering, and its bytes) */
@@ -2414,7 +2443,10 @@ void xbox_mirror_copy(void *mirror, const void *primary, unsigned long size, uns
 					mirror_stale[other][page] = 1;
 			}
 			if (*page_table_entry(address + shift) & PAGE_DIRTY)
+			{
 				mirror_stale[mirror_index][page] = 1;
+				mirror_written++;
+			}
 		}
 		for (page = 0; page < pages; )
 		{
@@ -2520,21 +2552,21 @@ static void mirror_log(void)
 	/* (the times are the processor's cycles: KeQueryPerformanceCounter) */
 	const unsigned long long now = KeQueryPerformanceCounter(), frequency = KeQueryPerformanceFrequency();
 	const unsigned long long copying_microseconds = frequency ? mirror_time * 1000000ULL / frequency : 0;
-	char text[300];
+	char text[420];
 
 	if (!mirror_copies || !frequency)
 		return;
 	snprintf(text, sizeof(text), "halo3-xbox: game state mirror: %lu copies in %lu ms, %lu of them whole; of the others' %lu pages, %lu copied; "
-		"%lu us a copy, %lu ms of copying in all; %lu reads into the primary",
+		"%lu us a copy, %lu ms of copying in all; %lu reads into the primary; %lu pages of the mirrors written after their copy",
 		mirror_copies, (unsigned long)((now - mirror_time_from) * 1000ULL / frequency), mirror_whole, mirror_pages_seen,
 		mirror_pages_copied, (unsigned long)(copying_microseconds / mirror_copies), (unsigned long)(copying_microseconds / 1000),
-		mirror_reads_seen);
+		mirror_reads_seen, mirror_written);
 	if (mirror_check)
 		snprintf(text + strlen(text), sizeof(text) - strlen(text), "; checked %lu copies by pages, %lu with differences in all",
 			mirror_checked, mirror_check_failures);
 	strcat(text, "\n");
 	nx_log_quiet(text);
-	mirror_copies = mirror_whole = mirror_pages_seen = mirror_pages_copied = mirror_reads_seen = 0;
+	mirror_copies = mirror_whole = mirror_pages_seen = mirror_pages_copied = mirror_reads_seen = mirror_written = 0;
 	mirror_time = 0;
 	mirror_time_from = now;
 }

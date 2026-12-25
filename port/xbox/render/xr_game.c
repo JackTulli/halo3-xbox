@@ -22,6 +22,7 @@ case is named below.
 
 #include "xr_internal.h"
 #include "xr_game.h"
+#include "xr_maths.h"
 
 /* the game's explicit shaders (indices into the rasterizer globals' list)
 that the screen draws name */
@@ -276,11 +277,11 @@ void xr_game_frame_end(void)
 		}
 		if (xr_shadows_on())
 		{
-			unsigned long drawn, triangles, builds, dropped;
+			unsigned long drawn, triangles, builds, dropped, received;
 
-			xr_shadow_statistics(&drawn, &triangles, &builds, &dropped);
-			xr_log("game: shadows: %lu parts of objects cast theirs (%lu triangles, %lu tables made, %lu left out)", drawn,
-				triangles, builds, dropped);
+			xr_shadow_statistics(&drawn, &triangles, &builds, &dropped, &received);
+			xr_log("game: shadows: %lu parts of objects cast theirs (%lu triangles, %lu tables made, %lu left out), %lu drawn "
+				"again in them", drawn, triangles, builds, dropped, received);
 		}
 		if (game.decorator_groups)
 			xr_log("game: decorators: %lu groups, %lu copies drawn", game.decorator_groups, game.decorator_copies);
@@ -565,6 +566,7 @@ float xr_game_gloss(void)
 under an exposure, to the lightmap's; here the display's terms add: the colour times the exposure to the 1 / 2.2, and
 the distance at which the falling off, so taken, is down to exp(-1): where it is 0.111. A cone (angle_scale not 0) is
 drawn as a smaller ball in front of its light. */
+static void own_light_view(void);
 void xr_game_lights(const float *lights, long count, float exposure)
 {
 	static int most = -1, debug;
@@ -586,6 +588,8 @@ void xr_game_lights(const float *lights, long count, float exposure)
 	xr_lamp_count = 0;
 	/* (the view begins here for the optional shadows too: none in the menu's shell, which has no lights to give) */
 	xr_shadows_view(lights != NULL);
+	if (xr_shadow_marking)
+		own_light_view();
 	if (!lights || !(exposure > 0.0f) || most <= 0)
 		return;
 	for (index = 0; index < count && index < 16; index++, lights += 20)
@@ -601,7 +605,7 @@ void xr_game_lights(const float *lights, long count, float exposure)
 		{
 			float value = lights[8 + channel] * exposure;
 
-			value = value > 0.0f ? (float)pow(value > 4.0f ? 4.0 : value, 1.0 / 2.2) : 0.0f;
+			value = value > 0.0f ? (float)xr_pow(value > 4.0f ? 4.0 : value, 1.0 / 2.2) : 0.0f;
 			lamp.color[channel] = value;
 			brightest = value > brightest ? value : brightest;
 		}
@@ -678,11 +682,11 @@ void xr_game_shadows(void)
 
 /* which way an object's light comes from, one long: the first band of its spherical harmonics, green the most (as the
 eye has it), and never flatter than a shadow of two and a half times its height. 0: it comes from all around, and the
-object casts no shadow. */
-static int caster_direction(const float sh[3][9], float out[3])
+object casts no shadow; else (build 99) how much of the light comes from there, to 1. */
+static float caster_direction(const float sh[3][9], float out[3])
 {
 	const float middle = 0.3f * sh[0][0] + 0.59f * sh[1][0] + 0.11f * sh[2][0];
-	float length;
+	float length, strength;
 
 	out[0] = -(0.3f * sh[0][3] + 0.59f * sh[1][3] + 0.11f * sh[2][3]);
 	out[1] = -(0.3f * sh[0][1] + 0.59f * sh[1][1] + 0.11f * sh[2][1]);
@@ -690,7 +694,8 @@ static int caster_direction(const float sh[3][9], float out[3])
 	length = xr_sqrtf(out[0] * out[0] + out[1] * out[1] + out[2] * out[2]);
 	/* (a single light's first band is 1.73 times its middle) */
 	if (!(middle > 1.0e-6f) || !(length > 0.3f * middle))
-		return 0;
+		return 0.0f;
+	strength = (length / middle - 0.25f) * 2.0f;
 	out[0] /= length;
 	out[1] /= length;
 	out[2] = out[2] / length > 0.4f ? out[2] / length : 0.4f;
@@ -698,7 +703,72 @@ static int caster_direction(const float sh[3][9], float out[3])
 	out[0] *= length;
 	out[1] *= length;
 	out[2] *= length;
-	return 1;
+	return strength < 1.0f ? strength : 1.0f;
+}
+
+/* (build 99) Which way the light comes on the player's own body, and so on the weapon and the arms: the game's light for
+those has no direction (render_mesh.cpp makes one up for the others alone). One for each view of the frame (a split
+screen's players), and eased: a step into the shade is not a jump of the light on the gun. */
+static struct own_light
+{
+	float direction[3], strength;        /* as it is drawn */
+	float wanted[3], wanted_strength;    /* the body's, this frame's */
+} own_lights[4], *own_light = own_lights;
+
+static void own_light_view(void)
+{
+	static unsigned long frame;
+	static int view;
+	struct own_light *light;
+	float length = 0.0f;
+	int axis;
+
+	view = frame == xr_frame_count() + 1 ? (view + 1) & 3 : 0;
+	frame = xr_frame_count() + 1;
+	light = own_light = &own_lights[view];
+	if (light->wanted_strength > 0.0f)
+	{
+		const float step = light->strength > 0.0f ? 0.2f : 1.0f;
+
+		for (axis = 0; axis < 3; axis++)
+		{
+			light->direction[axis] += (light->wanted[axis] - light->direction[axis]) * step;
+			length += light->direction[axis] * light->direction[axis];
+		}
+		length = length > 0.01f ? 1.0f / xr_sqrtf(length) : 0.0f;
+		for (axis = 0; axis < 3; axis++)
+			light->direction[axis] = length > 0.0f ? light->direction[axis] * length : light->wanted[axis];
+	}
+	light->strength += (light->wanted_strength - light->strength) * 0.2f;
+	if (light->strength < 0.03f)
+		light->strength = 0.0f;
+	light->wanted_strength = 0.0f;
+}
+
+/* An object's shading with the light its shadow comes from in it, for share of it: least + gain times as bright facing it
+(before the square root), least from where it grazes on. In a shadow (xr_shadows.h, shadow_receive) a surface comes down
+to that least whichever way it faces, so that an object's own shadow on itself runs into its dark side. */
+#define OWN_LIGHT_LEAST 0.6f             /* the weapon and the arms */
+#define OWN_LIGHT_GAIN 0.85f
+#define OBJECT_LIGHT_LEAST 0.3f          /* people, vehicles, what lies about */
+#define OBJECT_LIGHT_GAIN 1.15f
+static void shadow_light_shading(float constants[XR_MESH_SHADE_CONSTANTS][4], const float direction[3], float share,
+	float least, float gain)
+{
+	const float rest = 1.0f - share;
+	int channel, axis;
+
+	constants[1][3] = rest * constants[1][3] + share * least;
+	for (channel = 0; channel < 3; channel++)
+	{
+		for (axis = 0; axis < 3; axis++)
+		{
+			constants[2 + channel][axis] = rest * constants[2 + channel][axis] + share * gain * direction[axis];
+			constants[5 + channel][axis] *= rest;
+			constants[8 + channel][axis] *= rest;
+		}
+		constants[8 + channel][3] = rest * constants[8 + channel][3] + share * least;
+	}
 }
 
 /* what the dynamic lights add to the light of an object at a place */
@@ -715,7 +785,7 @@ static void lamps_at(const float *place, float light[3])
 		if (away >= 4.0f)
 			continue;
 		for (channel = 0; channel < 3; channel++)
-			light[channel] += 1.2f * lamp->color[channel] * (float)exp(-away);
+			light[channel] += 1.2f * lamp->color[channel] * (float)xr_exp(-away);
 	}
 }
 
@@ -1768,10 +1838,7 @@ static void terrain_layers(const struct xr_game_mesh *source, struct xr_mesh *me
 /* (build 98) the player's own body in first person: not drawn, but it casts its shadow (xr_game_shadow_only) */
 static int shadow_only;
 static unsigned long body_parts, body_unlit, body_cut, body_blended, body_all_around, body_cast;
-/* which way the light comes on the player's own body, and so on the weapon and the arms: the game's light for those has
-no direction (render_mesh.cpp makes one up for the others alone). 0: from all around, as in the shade */
-static float own_light[3];
-static int own_light_known, body_light;
+static int body_light;
 
 int xr_game_shadow_only(int on)
 {
@@ -1940,11 +2007,12 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 		else if (source->blend_mode > 0 && source->blend_mode < XR_BLEND_COUNT && source->blend_mode != XR_BLEND_OPAQUE)
 			body_blended++;
 		else if (body_light = (int)(source->object_light[1] * 1000.0f),
-			(own_light_known = caster_direction(source->object_sh, mesh.caster_light)) == 0)
+			!((mesh.caster_strength = caster_direction(source->object_sh, mesh.caster_light)) > 0.0f))
 			body_all_around++;
 		else
 		{
-			memcpy(own_light, mesh.caster_light, sizeof(own_light));
+			memcpy(own_light->wanted, mesh.caster_light, sizeof(own_light->wanted));
+			own_light->wanted_strength = mesh.caster_strength;
 			body_cast++;
 			xr_shadows_note(&mesh);
 		}
@@ -2143,20 +2211,24 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 		/* (build 98) the optional shadows: a solid part of an object casts one */
 		if (xr_shadow_marking && own && mesh.kind != XR_MESH_WORLD)
 		{
-			mesh.caster = !source->alpha_test && source->depth_test && source->depth_write &&
-				(mesh.own ? own_light_known : caster_direction(source->object_sh, mesh.caster_light));
+			mesh.caster_strength = mesh.own ? own_light->strength : caster_direction(source->object_sh, mesh.caster_light);
+			mesh.caster = !source->alpha_test && source->depth_test && source->depth_write && mesh.caster_strength > 0.0f;
 			if (mesh.own)
-				memcpy(mesh.caster_light, own_light, sizeof(mesh.caster_light));
+				memcpy(mesh.caster_light, own_light->direction, sizeof(mesh.caster_light));
 		}
 
 		/* (h3_fpshade) and shaded by the way its surfaces face (above, "shading"): the colour may then go past one,
 		the program's product with the shading is what the display gets (and stops at one) */
 		if (own && source->object_shade && mesh.kind != XR_MESH_WORLD &&
-			(object_shading() == 2 || (object_shading() == 1 && source->first_person)) &&
+			(object_shading() == 2 || (object_shading() == 1 && source->first_person) ||
+			(xr_shadow_marking && mesh.caster_strength > 0.0f)) &&
 			shade_constants(source->object_sh, mesh.shade_constants))
 		{
 			/* (night render) 2: a first-person part, which the normals' pool serves first (xr_mesh.c) */
 			mesh.shade = source->first_person ? 2 : 1;
+			if (xr_shadow_marking && mesh.caster_strength > 0.0f)
+				shadow_light_shading(mesh.shade_constants, mesh.caster_light, mesh.caster_strength,
+					source->first_person ? OWN_LIGHT_LEAST : OBJECT_LIGHT_LEAST, source->first_person ? OWN_LIGHT_GAIN : OBJECT_LIGHT_GAIN);
 			game.object_shaded++;
 			if (source->first_person)
 			{

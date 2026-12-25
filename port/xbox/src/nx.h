@@ -80,6 +80,7 @@ unsigned long xbox_demand_pool_growth(void); /* nx_kernel.c: how much larger the
 int xbox_demand_absent(unsigned long address);
 void xbox_demand_touch(const void *buffer, unsigned long bytes);
 void xbox_demand_report(void);
+void xbox_cold_start(void); /* (build 100) the cold data to the hard disk: from the main loop */
 void xbox_pager_io_wait(volatile long *status);
 void xbox_pager_io_end(const void *buffer, unsigned long bytes, int read);
 /* the copies' statistics line since the last (the profiler calls it at each report) */
@@ -149,6 +150,7 @@ void xbox_pager_pool(unsigned long window, unsigned long physical, unsigned long
 /* the page cache split (nx_pager.c): nonzero for an address of the cache's processor part, which the GPU is never
 given (a line for the first few); the line about the pages for the GPU that did not fit, "" when none */
 int xbox_pager_gpu_refused(unsigned long address);
+unsigned long xbox_pager_lent_physical(unsigned long address);
 void xbox_pager_split_report(char *text, unsigned long size);
 /* the large paging on a console of 128 MB (nx_pager.c, HALO3_XBOX_LARGE_PAGING=1): the addresses reserve_pool adds
 above the pool's memory (0: none), and the page of addresses with a page table of ours the pager reaches frames by */
@@ -276,6 +278,10 @@ unsigned long nx_gpu_back_buffer_height(void);
 /* a depth buffer of this many bytes in contiguous memory, allocated once;
 its physical address, or 0 if there is no memory for it */
 unsigned long nx_gpu_depth_buffer(unsigned long bytes);
+/* (build 100) whether HALO3_XBOX_DEPTH_TILE made the depth buffer a compressed tile, and whether HALO3_XBOX_DEPTH_CULL
+asks for the GPU's early rejection of what is hidden: both off unless the settings ask */
+int nx_gpu_depth_tiled(void);
+int nx_gpu_depth_cull(void);
 
 /* the GPU's start-up test (nx_gpu_test.c): starts the GPU, draws five
 seconds of colour bars with a moving block, and shows the text console

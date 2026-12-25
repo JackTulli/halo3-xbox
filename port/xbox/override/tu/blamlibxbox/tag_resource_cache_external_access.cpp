@@ -1432,6 +1432,7 @@ extern "C" void xbox_map_does_not_fit(unsigned long necessary, unsigned long roo
 extern "C" void xbox_page_cache_check(unsigned long necessary, unsigned long holds);
 // (the page cache split: where its pages went, port/xbox/override/tu/blamlibxbox/tag_resource_cache_paging.cpp)
 extern "C" void xbox_page_cache_split_summary(c_tag_resource_page_table *table);
+extern "C" void xbox_page_cache_lend(c_tag_resource_page_table *table);
 extern "C" unsigned long xbox_page_cache_memory_end(void);
 extern "C" long xbox_page_cache_refusals(void);
 extern "C" void xbox_page_cache_check_required(c_tag_resource_page_table *table, long refused_before);
@@ -1474,6 +1475,9 @@ extern "C" void tag_resource_cache_new_update_zones(c_tag_resource_cache_new *ca
         cache->m_controller.update_required_resources((c_tag_resource_address_cache_control_interface *)&cache->m_resource_address_cache);
         cache->publish_necessary_resources(false, true);
     }
+    // (the original Xbox, build 99: what the zone set leaves empty goes to the pager meanwhile)
+    if (success)
+        xbox_page_cache_lend(&cache->m_page_table);
     cache->m_resource_thread_access_lock.unlock_for_write();
     cache->m_thread_access_locked = false;
     if (success)

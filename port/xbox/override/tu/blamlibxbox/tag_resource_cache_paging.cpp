@@ -2297,6 +2297,41 @@ long xbox_page_storage_block_new(c_tag_resource_page_table::c_tag_resource_lruv_
     return block_index;
 }
 
+// (build 99) the memory part's empty ranges, offered to the pager as frames until something is placed there
+// (nx_pager.c, "lent memory"); called under the cache's lock once the zone set's pages have their places
+extern "C" void xbox_pager_lend(const unsigned long *ranges, unsigned long count);
+extern "C" void xbox_pager_lend_take(unsigned long begin, unsigned long bytes);
+extern "C" void xbox_page_cache_lend(c_tag_resource_page_table *table)
+{
+    static unsigned long ranges[2 * 128];
+    c_tag_resource_page_table::c_tag_resource_lruv_cache *lruv = &table->m_lruv_cache;
+    s_lruv_cache *cache = lruv->m_cache;
+    unsigned long count = 0;
+    if (!cache || !xbox_page_cache_memory_end())
+        return;
+    const long memory_pages = xbox_page_cache_memory_pages(lruv);
+    const unsigned long buffer = (unsigned long)lruv->m_buffer.m_address;
+    if (memory_pages >= (long)cache->maximum_page_count)
+        return;
+    long page = 0;
+    for (long index = cache->first_block_index; page < memory_pages; )
+    {
+        s_lruv_block *block = index != -1 ? xbox_lruv_block(cache, index) : NULL;
+        const long next = block && block->page_index < memory_pages ? block->page_index : memory_pages;
+        if (next > page && count < 128)
+        {
+            ranges[2 * count] = buffer + ((unsigned long)page << cache->page_size_bits);
+            ranges[2 * count + 1] = buffer + ((unsigned long)next << cache->page_size_bits);
+            count++;
+        }
+        if (!block)
+            break;
+        page = block->page_index + block->page_count;
+        index = block->next_block_index;
+    }
+    xbox_pager_lend(ranges, count);
+}
+
 // a page the loader put in the cache's window (tag_resource_page_table_read_pages): one of the GPU's in the pager's
 // part is logged (the renderer refuses it: xbox_pool_physical_address)
 void xbox_page_cache_placed_check(c_tag_resource_page_table::c_tag_resource_lruv_cache *lruv, long handle,
@@ -2435,6 +2470,8 @@ void *c_tag_resource_page_table::allocate_page_storage(long handle, unsigned lon
     {
         address = tag_resource_cache_paging_lruv_block_address(lruv, block_index);
         *out_size = tag_resource_cache_paging_lruv_block_size(lruv, block_index);
+        // (build 99: memory again, if the pager had it)
+        xbox_pager_lend_take((unsigned long)address, (unsigned long)*out_size);
         if (address != 0)
         {
             page.set_flag(0, true);

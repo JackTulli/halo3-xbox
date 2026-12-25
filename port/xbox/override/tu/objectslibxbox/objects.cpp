@@ -3307,6 +3307,13 @@ bool object_try_and_get_marker_point(long object_index, long marker_name, long m
 
 
 
+// The original Xbox (build 100): the falling leaves' physics and their drawing ran every frame (1.6% of the main thread
+// on High Ground) and no leaf was ever seen: they are drawn on the Xbox 360's device, which draws nothing here. Nothing
+// else reads them (their random numbers are this machine's own, not the game's), so nothing moves them.
+static void port_xbox_leaf_system_update(float) {}
+static void port_xbox_leaf_system_render_opaque(long, long) {}
+static void port_xbox_leaf_system_unattached_visible_render(long) {}
+
 static s_widget_type g_widget_types[] = {
     { 'ant!', 2, antennas_initialize, antennas_initialize_for_new_map,
       antennas_dispose_from_old_map, antennas_dispose, antenna_new, antenna_delete,
@@ -3318,8 +3325,8 @@ static s_widget_type g_widget_types[] = {
       cloth_get_is_transparent, cloth_render_transparent, cloth_get_sorting_position, 0 },
     { 'lswd', 4, leaf_system_initialize, leaf_system_initialize_for_new_map,
       leaf_system_dispose_from_old_map, leaf_system_dispose, leaf_system_new, leaf_system_delete,
-      0, leaf_system_update, leaf_system_render_debug, leaf_system_render_opaque,
-      leaf_system_get_is_transparent, 0, leaf_system_get_location, leaf_system_unattached_visible_render },
+      0, port_xbox_leaf_system_update, leaf_system_render_debug, port_xbox_leaf_system_render_opaque,
+      leaf_system_get_is_transparent, 0, leaf_system_get_location, port_xbox_leaf_system_unattached_visible_render },
     { 'mffn', 0, muffins_initialize, muffins_initialize_data_for_new_map,
       muffins_dispose_data_from_old_map, muffins_dispose, muffins_new, muffins_delete,
       muffins_transfer, muffins_update, muffins_render_debug, muffins_render_opaque,

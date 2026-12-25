@@ -532,12 +532,15 @@ void xr_state_depth(int mode)
 	xr_push_end(p);
 }
 
+#define XR_SET_COMPRESS_ZBUFFER_EN 0x1D80
+#define XR_SET_OCCLUDE_ZSTENCIL_EN 0x1D84
+
 /* (build 98) */
 void xr_state_stencil(int mode)
 {
 	/* the colour's mask, the stencil's, the function, its reference, its mask, and what a fail, a fail of the depth and
 	a pass do: keep 0x1E00, replace 0x1E01, count up 0x8507 and down 0x8508 (past the end they begin again) */
-	static const unsigned long modes[8][8] =
+	static const unsigned long modes[9][8] =
 	{
 		{ 0x01010101UL, 0xFFUL, 0x0207UL, 0x00UL, 0xFFUL, 0x1E00UL, 0x1E00UL, 0x1E00UL },
 		{ 0x01010101UL, 0xFFUL, 0x0207UL, 0x00UL, 0xFFUL, 0x1E00UL, 0x1E00UL, 0x1E01UL },
@@ -547,15 +550,19 @@ void xr_state_stencil(int mode)
 		{ 0x00000000UL, 0x7FUL, 0x0202UL, 0x80UL, 0x80UL, 0x1E00UL, 0x8507UL, 0x1E00UL },
 		{ 0x00000000UL, 0x7FUL, 0x0202UL, 0x80UL, 0x80UL, 0x1E00UL, 0x8508UL, 0x1E00UL },
 		{ 0x01010101UL, 0x00UL, 0x0205UL, 0x00UL, 0x7FUL, 0x1E00UL, 0x1E00UL, 0x1E00UL },
+		{ 0x01010101UL, 0x7FUL, 0x0205UL, 0x00UL, 0x7FUL, 0x1E00UL, 0x1E00UL, 0x0000UL },
 	};
 	const unsigned long *now;
 	unsigned long *p;
 
-	if (state.stencil == (unsigned long)mode || mode < 0 || mode > XR_STENCIL_WHERE_COUNTED)
+	if (state.stencil == (unsigned long)mode || mode < 0 || mode > XR_STENCIL_WHERE_COUNTED_ONCE)
 		return;
 	state.stencil = (unsigned long)mode;
 	now = modes[mode];
-	p = xr_push_begin(20);
+	p = xr_push_begin(24);
+	/* (build 100, only when asked for: nx_gpu.c) nothing is rejected early while the stencil counts what is hidden */
+	if (nx_gpu_depth_cull())
+		p = xr_push1(p, XR_SET_OCCLUDE_ZSTENCIL_EN, mode == XR_STENCIL_OFF);
 	p = xr_push1(p, NV097_SET_STENCIL_TEST_ENABLE, mode != XR_STENCIL_OFF);
 	p = xr_push1(p, NV097_SET_COLOR_MASK, now[0]);
 	p = xr_push1(p, NV097_SET_STENCIL_MASK, now[1]);
@@ -1335,6 +1342,8 @@ static void push_target(void)
 	{
 		p = xr_push1(p, NV097_SET_CONTEXT_DMA_COLOR, NX_GPU_MEMORY_CONTEXT_COLOR);
 		p = xr_push1(p, NV097_SET_CONTEXT_DMA_ZETA, NX_GPU_MEMORY_CONTEXT_COLOR);
+		if (nx_gpu_depth_tiled())
+			p = xr_push1(p, XR_SET_COMPRESS_ZBUFFER_EN, 1);
 		core.contexts_bound = 1;
 	}
 	for (repeat = 0; repeat < 2; repeat++)
@@ -1598,6 +1607,9 @@ int xr_start(void)
 	core.stats_from_vblank = nx_gpu_vblank_count();
 	xr_log("started: %lux%lu (pitch %lu), back buffer %08lx, depth %08lx, %s", core.width, core.height, core.pitch,
 		nx_gpu_back_buffer(), core.depth_buffer, reports ? "fences" : "no report page: no fences");
+	if (nx_gpu_depth_tiled() || nx_gpu_depth_cull())
+		xr_log("depth: %s, hidden pixels %s", nx_gpu_depth_tiled() ? "a compressed tile" : "plain",
+			nx_gpu_depth_cull() ? "rejected early" : "tested one by one");
 	nx_gpu_flush();
 	return 1;
 }

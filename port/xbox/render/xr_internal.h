@@ -387,7 +387,8 @@ enum xr_stencil
 	XR_STENCIL_COUNT_DOWN,
 	XR_STENCIL_COUNT_UP_OWN,
 	XR_STENCIL_COUNT_DOWN_OWN,
-	XR_STENCIL_WHERE_COUNTED
+	XR_STENCIL_WHERE_COUNTED,
+	XR_STENCIL_WHERE_COUNTED_ONCE        /* (build 99) and the pixel's count is nothing afterwards */
 };
 void xr_state_stencil(int mode);
 void xr_state_cull(int cull);
@@ -633,6 +634,7 @@ struct xr_mesh
 	first-person part, whose shadows fall on the first-person parts alone */
 	int caster, own;
 	float caster_light[3];
+	float caster_strength;        /* (build 99) how much of its light comes from there: above 0, to 1 */
 	float gloss[2][3];
 	unsigned long normal_base;
 };
@@ -656,7 +658,8 @@ void xr_shadows_view(int on);
 void xr_shadows_note(const struct xr_mesh *mesh);
 void xr_shadows_draw(void);
 extern int xr_shadow_marking;
-void xr_shadow_statistics(unsigned long *drawn, unsigned long *triangles, unsigned long *builds, unsigned long *dropped);
+void xr_shadow_statistics(unsigned long *drawn, unsigned long *triangles, unsigned long *builds, unsigned long *dropped,
+	unsigned long *received);
 /* the view's eye (xr_fog.c: xr_game_atmosphere's, with fog or without) */
 const float *xr_view_eye(void);
 

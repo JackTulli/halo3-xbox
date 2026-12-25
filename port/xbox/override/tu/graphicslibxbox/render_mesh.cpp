@@ -572,6 +572,7 @@ static void port_xbox_additive_glow(xr_game_mesh *draw, const s_render_method_po
 //     drawn as its self-illumination map times colour and intensity. Without a diffuse map these blended surfaces were
 //     left out: the guns' screens were blank.
 extern "C" char *port_xbox_getenv(const char *name);    // (mpvis: h3_selfillum.py)
+static float port_xbox_gamma(float value);
 static void port_xbox_shader_options(xr_game_mesh *draw, const c_render_method *tag,
     const s_render_method_postprocess_definition *postprocess, long tag_index, int mode, bool diffuse_found)
 {
@@ -596,9 +597,10 @@ static void port_xbox_shader_options(xr_game_mesh *draw, const c_render_method *
             {
                 real_vector4d color;
                 render_method_submit_get_extern_constant(_render_method_extern_object_change_color_primary + index, &color);
-                draw->change_colors[index][0] = color.i;
-                draw->change_colors[index][1] = color.j;
-                draw->change_colors[index][2] = color.k;
+                // (build 99) the change colours are linear in the original's shader, as the other colours
+                draw->change_colors[index][0] = port_xbox_gamma(color.i);
+                draw->change_colors[index][1] = port_xbox_gamma(color.j);
+                draw->change_colors[index][2] = port_xbox_gamma(color.k);
             }
         }
     }

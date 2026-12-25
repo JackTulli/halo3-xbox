@@ -863,6 +863,9 @@ static unsigned long normals_for(const struct xr_mesh *mesh)
 	return normals.physical + entry->offset;
 }
 
+/* two indices in one word, wherever they lie */
+typedef unsigned long __attribute__((__may_alias__, __aligned__(1))) index_pair;
+
 /* the mesh's triangles: its strips, or its list */
 static void push_triangles(const struct xr_mesh *mesh)
 {
@@ -874,6 +877,16 @@ static void push_triangles(const struct xr_mesh *mesh)
 		{
 			const unsigned short *stop = run;
 
+			/* (build 99) four indices a step while none of them is 0xFFFF (a half of ~word that is zero borrows
+			into its top bit): a map's strips are mostly one run, forty thousand indices a frame */
+			while (end - stop >= 4)
+			{
+				const unsigned long a = ((const index_pair *)stop)[0], b = ((const index_pair *)stop)[1];
+
+				if ((((~a - 0x00010001UL) & a) | ((~b - 0x00010001UL) & b)) & 0x80008000UL)
+					break;
+				stop += 4;
+			}
 			while (stop < end && *stop != 0xFFFF)
 				stop++;
 			if (stop - run >= 3)
