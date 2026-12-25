@@ -21,26 +21,17 @@ chose theirs: the console's EEPROM says whether the player enabled 480p,
   between 16:9 title-safe bounds, the menus' 1152x640 layouts scaled to
   fill. No buffer grows: the 720-column mode would cost memory the
   console does not have.
-- 720p (display.hd_720p in config.toml, nx_video_upgrade_hd): the game
-  draws 854x480, as on a widescreen display, and the device scales it by
-  1.5 into pbkit's 1280x720 buffers (d3d8_nv2a.c, scale_x and scale_y).
-  Its frame buffers cost 9 MB more than 480's, which a 64 MB console does
-  not have. Where the kernel gives contiguous memory above 64 MB (a
-  development kernel), the top 64 MB of a 128 MB console holds the game's
-  caches and the Direct3D resources (nx_physical_alloc). A retail kernel
-  gives none there, even with 128 MB (the user's console, 2026-09-30), so
-  720p fits the low 64 MB instead, when a trial says it does
-  (low_memory_hd): two frame buffers instead of three and no pbkit depth
-  buffer (tools/xbox_pbkit_patch.py), a 10 MB texture cache (9 on a 64 MB
-  console), the sound cache in ordinary memory, which the kernel can take
-  from the top 64 MB, and nxdk's text screen as the depth buffer
-  (nx_gpu_depth_buffer): with that, a stock 64 MB console has as much left
-  over at 720p as at 480. 1080i is not offered.
+- 720p (HALO3_XBOX_720P=1, nx_video_upgrade_hd; the 128 MB game on a console
+  with 128 MB): the game draws 854x480, as on a widescreen display, and the
+  renderer scales it by 1.5 into pbkit's 1280x720 buffers. Two frame buffers
+  instead of three, and nxdk's text screen is the depth buffer
+  (nx_gpu_depth_buffer): 4.7 MB more than 480 lines take, out of the pool's
+  contiguous part (nx_kernel.c, HD_PICTURE_MORE). 1080i is not offered.
 
-nx_video_configure runs at start-up (nx_startup), before the game asks how
-wide its screen is; nx_video_upgrade_hd on that first question, when the
-settings can be read and before pbkit starts (it sizes its buffers from the
-mode); the widescreen option after pbkit starts.
+nx_video_configure runs at start-up (nx_startup_screen); nx_video_upgrade_hd
+right after it, before the game's pool is laid out and before pbkit starts
+(it sizes its buffers from the mode); the widescreen option after pbkit
+starts.
 */
 
 #include <hal/video.h>
@@ -83,53 +74,6 @@ static unsigned long physical_width;
 static int high_definition;
 static int low_memory_hd;
 static char notice[160];
-
-/* a 64 MB console (stock): its ordinary memory is the same 64 MB */
-static int console_has_64_mb(void)
-{
-	unsigned long total_bytes = 0, available_bytes = 0;
-
-	nx_memory_status(&total_bytes, &available_bytes);
-	return total_bytes <= 0x4000000UL;
-}
-
-/* the texture cache at 720p in the low 64 MB: 10 MB, 9 on a 64 MB console,
-where its sound cache takes 4 MB of the same memory (xbox_display.c) */
-unsigned long nx_video_hd_texture_cache_bytes(void)
-{
-	return console_has_64_mb() ? 0x900000UL : 0xA00000UL;
-}
-
-/* what 720p needs of the low 64 MB beyond the game's fixed blocks (taken
-at start-up), without the top 64 MB: pbkit's two 1280x720 frame buffers,
-nxdk's text screen at 1280x720 (also the depth buffer, nx_gpu_depth_buffer;
-XVideoSetMode frees the 480 one first), the texture cache, the push buffer,
-the sound cache where it comes from the same memory, and room for what the
-game allocates as it runs: the Direct3D resources, the USB driver's pool,
-the heap. At 480 a 64 MB console has 6.4 MB left after start-up
-(2026-10-01, the emulator at 64 MB) and plays, and with this 720p leaves
-about as much. The room is asked for in 1 MB pieces, as it is used, not
-in one contiguous block. */
-static int low_memory_fits_hd(void)
-{
-	enum { MB = 1024 * 1024, ROOM_MB = 6, SOUND_MB = 4 };
-	unsigned long sizes[16];
-	unsigned long screen_now = XVideoGetFB() ? MmQueryAllocationSize(XVideoGetFB()) : 0;
-	int count = 0, index;
-
-	sizes[count++] = 2 * 5120 * 720;  /* pbkit's frame buffers (pitch 5120) */
-	sizes[count++] = 5120 * 720 > screen_now ? 5120 * 720 - screen_now : 0;
-	sizes[count++] = nx_video_hd_texture_cache_bytes();
-	sizes[count++] = 1400 * 1024;     /* the push buffer */
-	for (index = 0; index < ROOM_MB; index++)
-		sizes[count++] = MB;
-	if (console_has_64_mb())
-	{
-		for (index = 0; index < SOUND_MB; index++)
-			sizes[count++] = MB;
-	}
-	return nx_low_memory_room(sizes, count);
-}
 
 unsigned long nx_video_flags(void)
 {
@@ -174,15 +118,17 @@ void nx_video_configure(void)
 	nx_print(summary);
 }
 
-/* 720p, if the setting asks for it and everything it needs is there: the
-dashboard's 720p (the HDTV pack, NTSC), and the top 64 MB of a 128 MB
-console for the room */
+/* 720p (HALO3_XBOX_720P=1), where everything it needs is there: the component cable, 720p on in the dashboard's
+settings, an NTSC console, and one of 128 MB (nx_kernel.c nx_hd_room). Asked at the very start, before the game's pool is
+laid out: the pool is smaller by what the larger picture takes, and the two frame buffers are set aside then. The game
+goes on drawing 854x480 positions, which the renderer scales to the buffer (xr_game.c xr_game_set_window). Refused, the
+picture stays at 480 and the reason is on the start-up's screen and in the log. */
 int nx_video_upgrade_hd(int wanted)
 {
 	static int asked;
 	unsigned long pack, standard;
 	const char *refusal = NULL;
-	char text[192];
+	char text[256];
 
 	if (asked || !wanted)
 		return high_definition;
@@ -192,62 +138,42 @@ int nx_video_upgrade_hd(int wanted)
 	standard = settings & VIDEO_STANDARD_MASK;
 	if (nx_gpu_started())
 		refusal = "the GPU had already started";
+	else if (!nx_hd_room())
+		refusal = "it needs a console with 128 MB and the 128 MB game";
 	else if (pack != AV_PACK_HDTV)
-		refusal = "it needs the HDTV (component) cable";
+		refusal = "it needs the component (HDTV) cable";
 	else if (!(settings & VIDEO_MODE_720P))
 		refusal = "720p is off in the dashboard's video settings";
 	else if (standard != VIDEO_REGION_NTSCM && standard != VIDEO_REGION_NTSCJ)
-		refusal = "the console is not NTSC";
-	else if (!nx_high_memory_available() && !low_memory_fits_hd())
-		refusal = "not enough memory for its frame buffers below 64 MB";
+		refusal = "the console's video region is not NTSC";
+	/* through the mode table, not XVideoInit: only XVideoSetMode records the mode XVideoGetMode reports, which pbkit
+	sizes its frame buffers from. It gives the text screen the mode's size as well (3.6 MB): the depth buffer later
+	(nx_gpu.c nx_gpu_depth_buffer). */
+	if (!refusal && !XVideoSetMode(1280, 720, 32, REFRESH_DEFAULT))
+		refusal = "the video mode table refused it";
+	/* (the depth buffer to be: the GPU's surfaces stay below 64 MB, as everything the renderer gives it) */
+	if (!refusal && nx_physical_address(XVideoGetFB()) >= 0x04000000UL)
+		refusal = "its text screen came from above 64 MB";
+	if (!refusal && !nx_hd_frames_reserve())
+		refusal = "there was no room for its two frame buffers below 64 MB";
 	if (refusal)
 	{
-		unsigned long total_bytes = 0, available_bytes = 0;
-
-		snprintf(text, sizeof(text), "halo3-xbox: video: display.hd_720p is on, but %s: staying at %lux480\n",
-			refusal, nx_video_physical_width());
+		if (XVideoGetMode().height != 480)
+			XVideoSetMode(640, 480, 32, REFRESH_DEFAULT);
+		snprintf(text, sizeof(text), "halo3-xbox: video: 720P IS ASKED FOR (HALO3_XBOX_720P) BUT %s: staying at 480 lines "
+			"(dashboard flags %08lx)\n", refusal, settings);
 		nx_print(text);
-		/* and on the screen, under the frame rate (the console's log may
-		not reach a computer): the reason, the dashboard's flags and the
-		memory the kernel reports */
-		nx_memory_status(&total_bytes, &available_bytes);
-		snprintf(notice, sizeof(notice), "480: no 720p, %s (flags %08lx, %lu MB)", refusal, settings,
-			(total_bytes + 0x80000UL) >> 20);
-		return 0;
-	}
-	/* through the mode table, not XVideoInit: only XVideoSetMode records
-	the mode XVideoGetMode reports, which pbkit sizes its frame buffers
-	from (with XVideoInit alone the encoder sent 720p from buffers laid out
-	for 720x480: a psychedelic picture) */
-	if (!XVideoSetMode(1280, 720, 32, REFRESH_DEFAULT))
-	{
-		/* (a refusal clears the recorded mode: the 480 one again) */
-		XVideoSetMode(physical_width, 480, 32, REFRESH_DEFAULT);
-		if (progressive)
-			XVideoInit(physical_width == WIDESCREEN_PHYSICAL_WIDTH ? VIDEO_MODE_720x480P_NTSCM : VIDEO_MODE_640x480P_NTSCM,
-				physical_width, 480, 32);
-		nx_print("halo3-xbox: video: the mode table has no 720p for this console: staying at 480\n");
-		snprintf(notice, sizeof(notice), "480: no 720p, the video mode table refused it (flags %08lx)", settings);
+		snprintf(notice, sizeof(notice), "480: no 720p, %s", refusal);
 		return 0;
 	}
 	high_definition = 1;
+	low_memory_hd = 1;
 	physical_width = 1280;
 	progressive = 1;
-	if (nx_high_memory_available())
-	{
-		/* the game's own allocations go to the top 64 MB from now on */
-		nx_high_memory_placement(1);
-		snprintf(notice, sizeof(notice), "720p");
-	}
-	else
-	{
-		low_memory_hd = 1;
-		snprintf(notice, sizeof(notice), "720p (in 64 MB: double buffered, %lu MB textures)",
-			nx_video_hd_texture_cache_bytes() >> 20);
-	}
-	snprintf(text, sizeof(text), "halo3-xbox: video: 1280x720 progressive, 16:9 (854x480 drawn at 1280x720); %s\n",
-		low_memory_hd ? "in the low 64 MB, double buffered, nxdk's text screen the depth buffer" : "the game's memory in the top 64 MB");
-	nx_print(text);
+	snprintf(notice, sizeof(notice), "720p");
+	snprintf(summary, sizeof(summary), "halo3-xbox: video: dashboard flags %08lx: 1280x720 progressive (720p), 16:9; the game's "
+		"854x480 positions are drawn at 1.5 times; two frame buffers, the text screen is the depth buffer\n", settings);
+	nx_print(summary);
 	return 1;
 }
 

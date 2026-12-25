@@ -35,3 +35,4 @@ _port_audio_host_wake_signal
 _port_audio_host_wake_wait
 _port_audio_thread_boost
 _port_audio_thread_unboost
+___llvm_profile_runtime

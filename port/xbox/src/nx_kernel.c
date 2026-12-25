@@ -488,6 +488,12 @@ void nx_startup(void)
 		return;
 	started = 1;
 	nx_startup_screen();
+	/* 720p, if asked for: before the pool, which is laid out around it */
+	{
+		const char *setting = port_xbox_getenv("HALO3_XBOX_720P");
+
+		nx_video_upgrade_hd(setting && setting[0] == '1');
+	}
 	/* (the I/O lock before any thread can race to make it) */
 	pending_lock_initialize();
 	/* the game's pool before anything else takes memory (only the frame
@@ -1235,7 +1241,61 @@ memory were still free when the menu's load ended, beside an 8 MB texture
 cache that is 4 MB now. */
 /* (19 MB at first; 22 since the renderer's texture cache went from 4 MB to 2 and a megabyte of the 5 that stayed
 free in the low 64 MB was taken: every megabyte here is a megabyte of a map's resources) */
-#define POOL_LOW_EXTRA 0x01600000UL
+#define POOL_LOW_EXTRA (0x01600000UL - (hd_picture() ? HD_LOW_LESS : 0UL))
+
+/* 720p (build 101). At 480 lines this program's picture takes 6,000 KB below 64 MB: three frame buffers, the text screen
+and a depth buffer, 1,200 KB each. At 720 lines two frame buffers and the text screen, which is the depth buffer too, take
+10,800 KB: HD_PICTURE_MORE is the difference. It comes out of the pool's contiguous part (47,104 KB on a real console,
+41,600 KB and a block of 1,152 KB at 720 lines), and out of nothing else: what the start-up keeps free for the kernel, the heaps and the renderer is as at 480 lines.
+
+The GPU reads the maps' textures and models in that part, in place. A multiplayer map has at most 38,912 KB of them
+(Sandtrap) and 4,852 to 12,680 KB more that only the processor reads (animations, collision), which at 480 lines lie
+among them. At 720 lines HD_FRONT_MORE of single pages go in front of the contiguous part, the page cache is made a
+larger than its pages need (xbox_page_cache_spare) and the processor's pages go to the single pages in front or to its end
+(tag_resource_cache_paging.cpp), so the GPU's have the whole contiguous part. A campaign level keeps the processor's pages
+with the pager already; the single pages in front are lent to it (nx_pager.c, "lent memory").
+
+At 480 lines all of these are 0 and the pool is laid out as it was. */
+#define HD_FRAME_BYTES (2UL * 5120UL * 720UL)
+#define HD_PICTURE_MORE (4800UL * 1024UL)
+#define HD_FRONT_MORE (4096UL * 1024UL)
+#define HD_SPARE (6656UL * 1024UL)
+/* (the emulator's block of the kernel's memory, in its steps of 1 MB) */
+#define HD_LOW_LESS 0x00500000UL
+
+static void *hd_frames;
+
+static int hd_picture(void)
+{
+	return nx_video_low_memory_hd();
+}
+
+/* a console of 128 MB: the kernel manages it all, or the GPU counts it (reserve_pool_above_kernel) */
+int nx_hd_room(void)
+{
+	MM_STATISTICS statistics;
+
+	memset(&statistics, 0, sizeof(statistics));
+	statistics.Length = sizeof(statistics);
+	MmQueryStatistics(&statistics);
+	return statistics.TotalPhysicalPages > 0x4000UL + 0x100UL || *(volatile unsigned long *)0xFD10020CUL >= UPPER_MEMORY_END;
+}
+
+/* the two frame buffers as pbkit asks for them: one block below 64 MB, on 16 KB */
+int nx_hd_frames_reserve(void)
+{
+	if (!hd_frames)
+		hd_frames = MmAllocateContiguousMemoryEx((HD_FRAME_BYTES + 0x3FFFUL) & ~0x3FFFUL, 0, 0x03FFB000UL, 0x4000,
+			PAGE_READWRITE | PAGE_WRITECOMBINE);
+	return hd_frames != NULL;
+}
+
+void nx_hd_frames_release(void)
+{
+	if (hd_frames)
+		MmFreeContiguousMemory(hd_frames);
+	hd_frames = NULL;
+}
 
 static unsigned long pool_low_size, pool_low_physical;
 
@@ -1251,11 +1311,17 @@ shows it on the emulator). */
 
 static unsigned long pool_single_front(void)
 {
-	return pool_large_extra ? POOL_SINGLE_FRONT_PAGED : POOL_SINGLE_FRONT;
+	return (pool_large_extra ? POOL_SINGLE_FRONT_PAGED : POOL_SINGLE_FRONT) + (hd_picture() ? HD_FRONT_MORE : 0UL);
 }
 /* the end of the pool's first single pages in the window (0: none), and where its last ones begin (the window's end:
 none): the renderer checks a range in either page by page */
 static unsigned long pool_single_pages_end, pool_single_pages_back = XBOX_WINDOW_END;
+
+/* 720p, where the pool has single pages: how much larger than its pages a multiplayer map's page cache is made */
+unsigned long xbox_page_cache_spare(void)
+{
+	return hd_picture() && pool_single_pages_end ? HD_SPARE : 0UL;
+}
 
 /* (build 97, a test) HALO3_XBOX_POOL_TEST=<layout>[,<front KB>]: the emulator's pool, which is one or two runs of
 physical memory, laid out as reserve_pool_gathered lays it out on a real console whose kernel manages 128 MB: 47,104 KB
@@ -1263,7 +1329,8 @@ the GPU reads in place and 38,848 KB of single pages, no two of them neighbours 
 Cerbios console). What only such a console showed before (ground, weapons and trees missing where their vertices lay in
 single pages or across a join) then shows on the rig. Layout 1: the GPU's memory in one piece; 2: in five. The front:
 the single pages at the window's start, pool_single_front unless given. */
-#define POOL_TEST_RUN (47104UL * 1024UL)
+/* (at 720 lines 41,600 KB, not 42,304: the mode change leaves the 480-line text screen's 1,200 KB as a block of its own) */
+#define POOL_TEST_RUN (47104UL * 1024UL - (hd_picture() ? HD_PICTURE_MORE + 704UL * 1024UL : 0UL))
 #define POOL_TEST_SINGLES (38848UL * 1024UL)
 
 static unsigned long pool_test_front;
@@ -1563,6 +1630,9 @@ memory before and after and the pieces are pool_summary, which the start-up and 
 #define POOL_JOIN_TARGET (UPPER_MEMORY_TAKEN + POOL_LOW_EXTRA)
 #define POOL_OUTSIDE_RESERVE 0x00E00000UL
 #define LOW_RUN_KEPT 0x00800000UL
+/* what the 480-line picture takes of that run (three frame buffers and the depth buffer), and 720p's does not: its own
+is set aside before */
+#define HD_PICTURE_480 (4800UL * 1024UL)
 /* Also held while the pool is gathered, then given back: a run for what the game makes after the pool, in memory
 the GPU reads (its glyph cache for all text, 512x512; the particle queue; the decals; render targets). With the low
 run alone, pbkit's frame buffers and the renderer's buffers used it up, the glyph cache's texture got no memory and
@@ -1607,7 +1677,9 @@ static unsigned long free_bytes_now(void)
 static void gather_pieces(struct pool_piece *pieces, int *count, unsigned long *total, unsigned long limit,
 	unsigned long lowest, unsigned long highest)
 {
-	unsigned long size = (highest + 1 - lowest) & ~(XBOX_POOL_STEP - 1UL);
+	/* (720p: to the 64 KB, since every megabyte of these counts) */
+	const unsigned long step = hd_picture() ? XBOX_POOL_GRANULE : XBOX_POOL_STEP;
+	unsigned long size = (highest + 1 - lowest) & ~(step - 1UL);
 
 	while (size >= XBOX_POOL_STEP && *count < POOL_PIECES && *total + XBOX_POOL_STEP <= limit)
 	{
@@ -1615,11 +1687,11 @@ static void gather_pieces(struct pool_piece *pieces, int *count, unsigned long *
 		void *block;
 
 		if (wanted > limit - *total)
-			wanted = (limit - *total) & ~(XBOX_POOL_STEP - 1UL);
+			wanted = (limit - *total) & ~(step - 1UL);
 		block = MmAllocateContiguousMemoryEx(wanted, lowest, highest, XBOX_POOL_GRANULE, PAGE_READWRITE);
 		if (!block)
 		{
-			size = wanted - XBOX_POOL_STEP;
+			size = wanted - step;
 			continue;
 		}
 		pieces[*count].block = block;
@@ -1639,13 +1711,16 @@ static int reserve_pool_gathered(unsigned long total_pages)
 	int count = 0, high_count, last = 0, i;
 	void *kept, *kept_more, *virtual_block = NULL;
 	unsigned long virtual_size = 0, whole, front = 0;
+	/* (720p: the text screen and the frame buffers are taken already, so that much less stays out of the pool) */
+	const unsigned long outside = POOL_OUTSIDE_RESERVE - (hd_picture() ? HD_PICTURE_480 : 0UL);
 	char text[320];
 
 	/* (what the program takes again of the memory it gave back stays free as well: demand_larger_console) */
-	limit = free_before > POOL_OUTSIDE_RESERVE + demand_again ? free_before - POOL_OUTSIDE_RESERVE - demand_again : 0;
+	limit = free_before > outside + demand_again ? free_before - outside - demand_again : 0;
 	if (limit > POOL_JOIN_TARGET + demand_growth)
 		limit = POOL_JOIN_TARGET + demand_growth;
-	kept = MmAllocateContiguousMemoryEx(LOW_RUN_KEPT, 0, XBOX_PHYSICAL_HIGHEST, 4096, PAGE_READWRITE);
+	kept = MmAllocateContiguousMemoryEx(LOW_RUN_KEPT - (hd_picture() ? HD_PICTURE_480 : 0UL), 0, XBOX_PHYSICAL_HIGHEST, 4096,
+		PAGE_READWRITE);
 	/* (below 64 MB as well: the tester's Cerbios kernel, like the retail one, gives no contiguous memory above it; disc
 	40 tried there first, then took this run from the low blocks and the main menu no longer fitted) */
 	kept_more = MmAllocateContiguousMemoryEx(RUNTIME_RUN_KEPT, 0, XBOX_PHYSICAL_HIGHEST, 4096, PAGE_READWRITE);

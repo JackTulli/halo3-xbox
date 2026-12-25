@@ -43,6 +43,8 @@ extern "C" unsigned long xbox_pager_scratch(void *begin, unsigned long size);
 // (h3_v9.py) why the last conversion of the tags failed (port/data/cache_swap.cpp)
 extern "C" volatile unsigned int port_cache_swap_failure;
 extern "C" volatile unsigned int port_cache_swap_last_header_va, port_cache_swap_last_size, port_cache_swap_last_base;
+// (build 101) blocks whose bytes another block of a different layout had already turned: how many got a copy of their own
+extern "C" volatile unsigned int port_cache_swap_own_copies, port_cache_swap_own_bytes;
 // (with the tags' paging, only the part of that room that is memory while the tags load: port/xbox/src/nx_pager.c)
 extern "C" unsigned long xbox_pager_scratch(void *begin, unsigned long size);
 extern "C" void xbox_tags_do_not_fit(unsigned long tags, unsigned long room);
@@ -934,6 +936,8 @@ bool scenario_tags_load(const char *scenario_path)
                 success = success && tags_header->instance_count > 0;
                 success = success && tags_header->signature == 'tags';
                 xbox_tags_log("the tags' header: address, ok", (unsigned long)tags_header, (unsigned long)success);
+                xbox_tags_log("blocks that share their bytes with another layout, given a copy: number, bytes",
+                    port_cache_swap_own_copies, port_cache_swap_own_bytes);
                 if (success)
                     g_cache_file_globals.tags_header = tags_header;
             }

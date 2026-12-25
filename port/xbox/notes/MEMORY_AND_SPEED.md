@@ -23,6 +23,69 @@ every map with `HALO3_XBOX_POOL_TEST=1`, which lays the emulator's memory out in
 - `HALO3_XBOX_DEMAND=0` turns all of it off. `HALO3_XBOX_DEMAND_LIST=1` logs each page taken, for finding out what the
   memory is used for.
 
+## 720p (build 101, the 128 MB game) - `nx_video.c`, `nx_kernel.c`, "720p"
+
+`HALO3_XBOX_720P=1` (off by default): 1280x720 progressive on a console with 128 MB, the component cable, 720p on in the
+dashboard and an NTSC region. Refused, the picture stays at 480 lines and the log says why ("720P IS ASKED FOR ... BUT").
+The game goes on laying out 854x480 (`HALO3_RESOLUTION` "auto"); `xr_game_set_window` scales every window to the buffer.
+
+- The picture: 480 lines take three frame buffers, the text screen and a depth buffer below 64 MB, 1,200 KB each. 720
+  lines take two frame buffers and the text screen, which is the depth buffer too, 3,600 KB each: 4,800 KB more.
+- The order at start-up: the mode is set right after the 480-line text screen, the two frame buffers are set aside
+  (`nx_hd_frames_reserve`), then the pool is laid out; `nx_gpu_start` gives them back right before `pb_init` takes them.
+- The pool's contiguous part is smaller by the difference and nothing else is: 41,600 KB and a block of 1,152 KB (where
+  the 480-line text screen was) instead of 47,104 KB. What stays free for the kernel and the heaps is the same.
+- A multiplayer map's page cache holds the GPU's pages (at most 38,912 KB, Sandtrap) and the processor's (4,852 to
+  12,680 KB). At 720 lines 4 MB more single pages lie in front of the contiguous part, the cache is 6.5 MB
+  larger than its pages (`xbox_page_cache_spare`), and a processor's page goes to the single pages in front, else to the
+  highest gap of the cache, across the run's end if need be. Each map has one processor's page of 2.6 to 10.4 MB: put
+  anywhere, it cut the run in two and Last Resort's largest texture page (7 MB) had no room left in one piece.
+- Campaign: the memory for the maps' frames keeps to the pool's last single pages, so the GPU's part of the page cache is
+  the whole contiguous part. Zone sets of The Storm, Floodgate and Tsavo Highway want more than that (next section).
+- At 480 lines every one of these is 0: the layout is build 100's.
+- Checked with `HALO3_XBOX_POOL_TEST=1` (the real console's layout) and by running `reserve_pool_gathered` itself over a
+  model of a 128 MB console's memory on a PC.
+- A 64 MB console: the same two buffers and shared depth would take 7,200 KB more than now. 16-bit colour and depth would
+  take 1,800 KB more, with banding and without a stencil buffer; Last Resort has 12 KB of the GPU's memory left. Not done.
+
+## A zone set that does not fit (build 101, the 128 MB game) - `tag_resource_cache_paging.cpp`, `xbox_page_cache_place_again`
+
+Going from one area of a campaign level into the next keeps the pages both have where they are. The new area's geometry
+is one page of 5 to 10 MB, and it may find no run of memory left. The game went on without it, and the renderer read the
+geometry through a null pointer: Tsavo Highway's zone set 3 stopped with an exception, at 480 lines (49,784 KB wanted, 47,104
+KB in one run) and at 720 lines (41,600 KB).
+
+When a page of the GPU's finds no room, and only then, all of the GPU's pages are unloaded and placed again: the geometry
+first, the largest first (32,124 KB at most, so it always fits), then the textures, the smallest first. The baked light,
+the HUD, the weapons, the player and the sky go before the rest, the menus' art after it
+(`xbox_page_cache_texture_kinds`, from the tags' names). What has no room then is a few textures. The renderer draws
+their surfaces grey. The log says "all placed again ... without room now: N textures".
+
+Zone sets that want more than the contiguous part:
+
+| Level | At 480 lines | At 720 lines |
+|---|---|---|
+| Tsavo Highway | 3, 4 | 2, 3, 4 |
+| The Storm | none | 1, 3, 4, 5, 8 |
+| Floodgate | none | 1 |
+| Sierra 117 | none | 11 (by 96 KB) |
+
+## Tag blocks that share their bytes (build 101, the 128 MB game) - `port/data/cache_swap.cpp`, `own_copy_from_owner`
+
+The cache files store equal bytes once: a list of one 16-bit number and a block of one 32-bit number may have the same
+address. A big-endian console reads both. Here the first block to be converted turned the bytes round in its own layout,
+and the second read them so. The PC port gives the second a copy, converted from a copy of all the tags in the file's
+order. A console has no room for that, and every block kept the first one's form.
+
+The bytes of the file are still known, though: the first owner's layout, applied once more, gives them back. So a block of
+another layout now gets its own copy (a fixed 2 KB for the map), unless it would come out the same. Checked on a computer
+against the pass with a copy of all the tags, over the 23 maps: 5 to 34 blocks a map, 20 to 162 bytes, came out different
+before, and none do now.
+
+What was wrong: animations' frame and sound events, rigid bodies' numbers, sound clusters, social settings of the game
+types, and in The Storm a cluster's list of one portal, number 1, which read as 256: the exception on the way into zone set 3.
+The log says "blocks that share their bytes with another layout, given a copy: number, bytes".
+
 ## Cold data (build 100) - `nx_demand.c`, "the cold data"
 
 About 1.8 MB of what was touched is filled once, at the start, and never looked at in a match: default game variants of

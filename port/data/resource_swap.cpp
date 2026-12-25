@@ -1123,6 +1123,28 @@ extern "C" int port_resource_owner(const s_port_resource_zone_view *view, uint32
     return 1;
 }
 
+// What a page's textures are to the picture (port/xbox/src/nx_pager.c xbox_page_cache_texture_kinds: two bits a tag, by
+// its name): the least of its resources' kinds, 3 when none is known.
+extern "C" uint32_t port_resource_page_least_kind(const s_port_resource_zone_view *view, uint32_t page_index,
+                                                  const uint8_t *kinds, uint32_t tag_count)
+{
+    const s_page_index *index = page_index_for_view(view);
+    if (!index) return 3;
+    uint32_t lo = 0, hi = index->count, least = 3;
+    while (lo < hi) {
+        const uint32_t mid = (lo + hi) >> 1;
+        if (index->entries[mid].page < page_index) lo = mid + 1;
+        else hi = mid;
+    }
+    for (; lo < index->count && index->entries[lo].page == page_index; lo++) {
+        const uint8_t *entry = zone_resource(view, index->entries[lo].resource);
+        const uint32_t tag = entry ? load_u32(entry + 0x0c) & 0xffffu : 0xffffu;
+        const uint32_t kind = tag < tag_count ? (uint32_t)(kinds[tag >> 2] >> ((tag & 3u) * 2u)) & 3u : 3u;
+        if (kind < least) least = kind;
+    }
+    return least;
+}
+
 // The converter's mark for the same (port/xbox/tools/h3x_resources.py page_flags: 0x80 in the page record's flags,
 // layout_table.pages, 0x58 bytes each, the flags at +2): 1 marked, 0 not, -1 no such page.
 extern "C" int port_resource_page_marked(const s_port_resource_zone_view *view, uint32_t page_index)

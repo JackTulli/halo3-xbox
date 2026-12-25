@@ -1434,6 +1434,8 @@ extern "C" void xbox_page_cache_check(unsigned long necessary, unsigned long hol
 extern "C" void xbox_page_cache_split_summary(c_tag_resource_page_table *table);
 extern "C" void xbox_page_cache_lend(c_tag_resource_page_table *table);
 extern "C" unsigned long xbox_page_cache_memory_end(void);
+// (720p, a map without the split: the page cache a little larger than its pages, nx_kernel.c)
+extern "C" unsigned long xbox_page_cache_spare(void);
 extern "C" long xbox_page_cache_refusals(void);
 extern "C" void xbox_page_cache_check_required(c_tag_resource_page_table *table, long refused_before);
 
@@ -1508,10 +1510,11 @@ void c_tag_resource_cache_new::attempt_to_resize(bool force)
     // pager backs, beyond the memory, and the memory is left to the GPU's pages. (The manager's resize gives no more
     // than that room; "full size" stays what the map asked for.)
     bool result = false;
-    if (xbox_page_cache_memory_end())
+    const unsigned long spare_size = xbox_page_cache_memory_end() ? 0x08000000UL : xbox_page_cache_spare();
+    if (spare_size)
     {
         bool split_full = false;
-        result = m_page_table.m_lruv_cache.resize(necessary_size, extra_size + 0x08000000UL, m_resize_flags, true, &split_full);
+        result = m_page_table.m_lruv_cache.resize(necessary_size, extra_size + spare_size, m_resize_flags, true, &split_full);
         if (result)
             m_full_size = m_page_table.m_lruv_cache.m_buffer.m_size >= necessary_size + extra_size;
     }

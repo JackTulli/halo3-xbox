@@ -936,6 +936,87 @@ void xbox_page_cache_refused(long page, unsigned long bytes, unsigned long resou
 	nx_print(text);
 }
 
+/* (build 101) What textures are to the picture, by their tags' names in the map file, two bits a tag: 0 what would
+be missed at once (the baked light, the HUD, the weapons, the player, the sky), 1 the rest, 3 the menus' art. Read once a map, and
+only when a zone set does not fit: the names lie in the tags' order, so the file is read from front to back. */
+#define KIND_TAGS 32768
+static unsigned char texture_kinds[KIND_TAGS / 4];
+
+struct name_window
+{
+	HANDLE file;
+	unsigned long at, bytes;
+	unsigned char data[4096];
+};
+
+static int name_byte(struct name_window *window, unsigned long at)
+{
+	if (at < window->at || at - window->at >= window->bytes)
+	{
+		DWORD got = 0;
+
+		window->at = at & ~2047UL;
+		window->bytes = 0;
+		if (SetFilePointer(window->file, (LONG)window->at, NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER ||
+			!ReadFile(window->file, window->data, sizeof(window->data), &got, NULL) || at - window->at >= got)
+			return -1;
+		window->bytes = got;
+	}
+	return window->data[at - window->at];
+}
+
+const unsigned char *xbox_page_cache_texture_kinds(const void *map_header, unsigned int *tag_count)
+{
+	const unsigned char *header = (const unsigned char *)map_header;
+	static unsigned long kinds_of;
+	static struct name_window indices, letters;
+	char path[96], name[160];
+	unsigned long count, buffer_at, buffer_size, indices_at, checksum, tag;
+	long delta;
+
+	if (!header || !pager_map[0])
+		return NULL;
+	count = *(const unsigned long *)(header + 0x2b4);
+	buffer_at = *(const unsigned long *)(header + 0x2b8);
+	buffer_size = *(const unsigned long *)(header + 0x2bc);
+	indices_at = *(const unsigned long *)(header + 0x2c0);
+	checksum = *(const unsigned long *)(header + 0x2c4);
+	delta = *(const long *)(header + 0x46c);
+	if (count > KIND_TAGS)
+		count = KIND_TAGS;
+	*tag_count = (unsigned int)count;
+	if (kinds_of == checksum && checksum)
+		return texture_kinds;
+	snprintf(path, sizeof(path), "%s.map", pager_map);
+	indices.file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (indices.file == INVALID_HANDLE_VALUE)
+		return NULL;
+	letters.file = indices.file;
+	indices.bytes = letters.bytes = 0;
+	for (tag = 0; tag < count; tag++)
+	{
+		unsigned long word = 0, length = 0;
+		int byte, letter, kind = 1;
+
+		/* (the file's words are big-endian) */
+		for (byte = 0; byte < 4; byte++)
+			word = word << 8 | (unsigned long)(name_byte(&indices, indices_at + delta + 4 * tag + byte) & 0xFF);
+		if (word < buffer_size)
+			while (length < sizeof(name) - 1 && (letter = name_byte(&letters, buffer_at + delta + word + length)) > 0)
+				name[length++] = (char)letter;
+		name[length] = 0;
+		if (strstr(name, "lightmap") || strstr(name, "masterchief") || strstr(name, "\\sky") || strstr(name, "\\skies") ||
+			!strncmp(name, "ui\\chud\\", 8) || !strncmp(name, "objects\\weapons\\", 16))
+			kind = 0;
+		else if (!strncmp(name, "ui\\", 3))
+			kind = 3;
+		texture_kinds[tag >> 2] = (unsigned char)((texture_kinds[tag >> 2] & ~(3 << ((tag & 3) * 2))) | kind << ((tag & 3) * 2));
+	}
+	CloseHandle(indices.file);
+	kinds_of = checksum;
+	return texture_kinds;
+}
+
 /* HALO3_XBOX_SPLIT_LIST=1: after each load, a line for each of the page cache's blocks (where, how large, its tag), to
 tell which page the pager's busiest addresses belong to */
 int xbox_pager_split_list(void)
@@ -1005,6 +1086,18 @@ void xbox_page_cache_required_refused(unsigned long necessary, unsigned long mem
 		"fit in its %lu KB of memory\n", refused, memory_bytes / 1024);
 	nx_print(text);
 	xbox_map_does_not_fit(necessary, memory_bytes);
+}
+
+/* (build 101) a zone set's pages for the GPU placed again, the geometry first (tag_resource_cache_paging.cpp) */
+void xbox_page_cache_placed_again(unsigned long unloaded_bytes, long unloaded, long textures_without,
+	unsigned long textures_without_bytes, long others_without)
+{
+	char text[260];
+
+	snprintf(text, sizeof(text), "halo3-xbox: page cache split: a page for the graphics chip had no room: %ld pages (%lu KB) "
+		"unloaded and all placed again, the geometry first; without room now: %ld textures (%lu KB), %ld others\n", unloaded,
+		unloaded_bytes / 1024, textures_without, textures_without_bytes / 1024, others_without);
+	nx_print(text);
 }
 
 /* PAGE INDEX FIT: the resource swap could not build its page index (the heap refused it): the converter's marks
@@ -1999,6 +2092,15 @@ unsigned long xbox_pager_tags_converted(void)
 			return (XBOX_WINDOW_END - tags_bytes) - (pool_window + pool_bytes - frames_bytes);
 		if (campaign && memory_bytes > frames_bytes)
 			memory_bytes = frames_bytes;
+		/* (720p on a real console: the frames and the tables in the pool's last single pages alone, so the split's memory
+		has the whole contiguous part for the GPU's pages; the single pages in front of it are lent to the pager instead) */
+		if (campaign && nx_video_low_memory_hd() && xbox_pool_single_pages_back() < pool_window + pool_bytes)
+		{
+			const unsigned long singles = pool_window + pool_bytes - xbox_pool_single_pages_back();
+
+			if (singles > split_tables + (block_frames << 12) + 0x400000UL && memory_bytes > singles - split_tables)
+				memory_bytes = (singles - split_tables) & ~0xFFFFUL;
+		}
 	}
 	if (pager_mode == 0 || (pager_mode == 1 && strstr(pager_map, "mainmenu")) ||
 		(memory_bytes >= frames_bytes && !campaign))

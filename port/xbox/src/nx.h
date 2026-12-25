@@ -351,7 +351,11 @@ double buffered, without pbkit's depth buffer, a 10 MB texture cache and
 the sound cache in ordinary memory */
 int nx_video_low_memory_hd(void);
 /* the texture cache at 720p in the low 64 MB */
-unsigned long nx_video_hd_texture_cache_bytes(void);
+/* 720p's side of the memory (nx_kernel.c): whether this console and this program have the room; its two frame buffers set
+aside before the pool, and given back right before pbkit asks for them */
+int nx_hd_room(void);
+int nx_hd_frames_reserve(void);
+void nx_hd_frames_release(void);
 /* more for the screen's line under the frame rate */
 void nx_video_append_notice(const char *text);
 /* the GPU (nx_gpu.c): a finished frame still waits for the vertical blank */

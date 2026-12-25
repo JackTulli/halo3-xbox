@@ -94,6 +94,9 @@ static const char *const console_defaults[][2] =
 	renderer squeezes into the same 640x480 frame buffer) when its video settings say widescreen; not the Xbox 360's
 	1152x640. A WxH here is taken as it is. */
 	{ "HALO3_RESOLUTION", "auto" },
+	/* 720p (nx_video.c nx_video_upgrade_hd): 1 = 1280x720 progressive, on a console with 128 MB, the component cable and
+	720p on in the dashboard's video settings; three times the pixels of 480, so the frame rate is lower. 0 = 480 lines */
+	{ "HALO3_XBOX_720P", "0" },
 	/* saves, profiles and the console's identity file go to the title's
 	folder on the hard disk; beside the executable is the disc */
 	/* (the folder chooser of xbox_storage.c is not wired in yet: without this the settings code takes the

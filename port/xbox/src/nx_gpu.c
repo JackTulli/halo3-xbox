@@ -98,6 +98,8 @@ int nx_gpu_start(unsigned long push_buffer_size)
 	/* none of pbkit's depth buffer: the device has its own
 	(nx_gpu_depth_buffer), and nothing addressed pbkit's (1.3 MB at 480) */
 	pb_set_depth_buffer(0);
+	/* (720p: the room its frame buffers were promised at the start) */
+	nx_hd_frames_release();
 	status = pb_init();
 	if (status != 0)
 	{
