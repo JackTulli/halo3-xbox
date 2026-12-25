@@ -12,7 +12,6 @@
 --raise=levels\multi\deadlock\bitmaps\deadlock_concrete_wall_c_dif=256
 --raise=levels\multi\deadlock\bitmaps\deadlock_metal_panels_dif=256
 # the first-person arms and the Spartan's body (every map)
---raise=objects\characters\masterchief\bitmaps\masterchief=128
 --raise=objects\characters\masterchief\fp\bitmaps\efp_arms_x=128
 --raise=objects\characters\masterchief\fp\bitmaps\efp_mp_arms_x=128
 # raises that cost nothing on 4 KB pages

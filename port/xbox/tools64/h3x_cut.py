@@ -28,6 +28,7 @@ import struct
 from collections import Counter, defaultdict
 
 import h3x_native
+import h3x_relief
 import h3x_pixels as pixels
 import h3x_policy
 import h3x_textures
@@ -200,6 +201,10 @@ def allowances(textures, options, classes, sizes):
                     cls, limit, by_area = "terrain undrawn", "none", False
                 else:
                     cls, limit, by_area = h3x_policy.allowance((classes[t.tag] - {"terrain"}) or {"other"}, sizes, options)
+        # (mpvis: h3_albedo.py) a map only baked albedos read (h3x_albedo.py): drawn by nothing any more
+        if classes is not None and cls != "--side" and "blend" not in classes[t.tag] and \
+                t.tag in (getattr(options, "albedo_undrawn", None) or ()) and t.tag not in grain:
+            cls, limit, by_area = "albedo undrawn", "none", False
         # --raise GLOB=N: a larger side for the colour maps (the classes the console draws on a 3D surface: base and
         # other) of the tags that match: a family of models by its path, without giving anything to its bump,
         # specular and other maps as --side would (--side takes a tag whatever its class). The first match counts.
@@ -542,7 +547,7 @@ def build(cut, primary, secondary):
                 part, address = source.level_source(level, t.split)
                 if parts[part] is None:
                     raise MapError(f"{t.tag_name}: level {level} is in a part the map does not have")
-                return read_level(source, level, 0, parts[part], address)
+                return h3x_relief.lit(t, level, read_level(source, level, 0, parts[part], address))     # (build 98)
             if shape.power2:
                 data, name, count, word = h3x_native.build_power2(t.d3d_format, t.width, t.height, t.levels, read,
                                                                   shape.width, shape.height, dxt1=shape.dxt1,

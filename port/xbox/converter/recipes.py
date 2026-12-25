@@ -108,6 +108,10 @@ _RAISES = {
 _MB64_MASKS = {"guardian", "salvation"}
 
 
+# (build 98) the ground's grass, dirt and cliff in their own repeating textures, 256 texels and less, within half a MB
+_VALHALLA_GRASS = ["--terrain-colour-entry=bump", "--terrain-layer-side=256", "--terrain-layer-budget=0.5"]
+
+
 def _look64(name):
     """(build 89) the 128 MB game's look on a 64 MB console: the lightmap at the camera's exposure (but Valhalla and
     Epitaph), Guardian's, High Ground's and Sandtrap's own (builds 85, 87 and 96), Isolation's terrain colours; the
@@ -126,11 +130,33 @@ def _look64(name):
     return options
 
 
+def _look98(console, name):
+    """(build 98) after the recipe: the lightmap 0.56 times as bright, the colour maps being in the display's terms
+    (Guardian, High Ground and Sandtrap have their own figures); on 64 MB the shaders' baked colours in 32,768 texels,
+    Valhalla's ground with its layers' own textures again (its grass), and the lightmap 1024 texels a side with one
+    level, as the retail map's (480 KB more than the 256 it had, where small walls took their neighbours' colour), or
+    512 (128 KB more) on Snowbound, which has the most to page."""
+    if name not in dict(MULTIPLAYER):
+        return []
+    options = [] if name in ("guardian", "deadlock", "shrine") else ["--lightmap-k-scale=0.56"]
+    if console == 64 and options:
+        options.insert(0, "--albedo-texels=32768")
+    if console == 64:
+        options += ["--lightmap-side=512", "--lightmap-levels=3"] if name == "snowbound" else \
+            ["--lightmap-side=1024", "--lightmap-levels=1"]
+    if console == 64 and name == "riverworld":
+        options += _VALHALLA_GRASS
+    return options
+
+
 def map_options(console, name):
-    """h3x_resources.py's options for a map on a console of 128 or 64 MB: the texture raises first, then the
-    recipe."""
+    """h3x_resources.py's options for a map on a console of 128 or 64 MB: build 98's look, the texture raises, then the
+    recipe, then the options given once that build 98 changed (the last one counts)."""
+    look = [f"@look/b98/{name}.{console}.args"] if name in dict(MULTIPLAYER) else []
     raises = [f"@look/raises/{name}.{console}.args"] if name in _RAISES.get(console, ()) else []
-    return raises + _recipe(console, name)
+    # (build 99) the multiplayer Spartan's body on 64 MB
+    spartan = ["@look/mb64/spartan99.args"] if console == 64 and name in dict(MULTIPLAYER) else []
+    return spartan + look + raises + _recipe(console, name) + _look98(console, name)
 
 
 def _recipe(console, name):

@@ -1,0 +1,17 @@
+# cyberdyne, 64 MB: build 98's colours in the display's terms, glow masks, the particles' larger pictures and what pays for them
+--linear-colours=display
+--side=levels\solo\040_voi\bitmaps\metals\metal_doodad_a_illum=64
+--side=fx\particles\atmospheric\_bitmaps\rolling_smoke_plate=128
+--side=fx\particles\flare\_bitmaps\muzzle_flash_long_fiery=128
+--side=fx\particles\flare\_bitmaps\muzzle_flash_long_gaseous=128
+--side=fx\particles\atmospheric\_bitmaps\smoke_fiery_large=128
+--side=fx\particles\atmospheric\_bitmaps\soft_smoke_large=128
+--side=fx\particles\energy\_bitmaps\fire_large=128
+--side=objects\weapons\support_high\spartan_laser\bitmaps\spartan_laser_decal=64
+--weapon-side=objects\weapons\support_high\spartan_laser\bitmaps\spartan_laser_decal=64
+--side=objects\weapons\support_high\rocket_launcher\bitmaps\rocket_launcher_decal=64
+--weapon-side=objects\weapons\support_high\rocket_launcher\bitmaps\rocket_launcher_decal=64
+--side=objects\weapons\turret\plasma_cannon\bitmaps\plasma_cannon=64
+--weapon-side=objects\weapons\turret\plasma_cannon\bitmaps\plasma_cannon=64
+--side=objects\weapons\turret\machinegun_turret\bitmaps\machinegun_turret_diffuse=64
+--weapon-side=objects\weapons\turret\machinegun_turret\bitmaps\machinegun_turret_diffuse=64

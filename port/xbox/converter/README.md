@@ -104,16 +104,16 @@ certificate, as [xbe_flags.py](../tools/xbe_flags.py) writes it at link time), a
 
 The pages are compressed with zlib 1.3 ([port/xbox/tools/zlib](../tools/zlib), zlib licence) on every system,
 so every copy of the converter writes the same files. The converted maps and banks are byte for byte those of
-the build 97 discs (build 91's multiplayer maps with build 96's Sandtrap, build 88's main menu and, on 128 MB, its
-campaign), except the 128 MB main menu, where a newer tool keeps one first-person
+the build 100 discs (128 MB: build 98's multiplayer maps, build 88's main menu and campaign; 64 MB: build 99's
+multiplayer maps, build 88's main menu), except the 128 MB main menu, where a newer tool keeps one first-person
 plasma rifle texture a little larger (20 KB).
 
 ## Building the packages
 
 The converter runs from this folder as it is: `python3 converter_main.py`. The packages add the console
-programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.7.2
-build 97's; since 1.5.0 the programs read the packed animations, older ones cannot; Sandtrap's map of 1.7.2 and the
-programs of 1.7.2 go together) and the two
+programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.8.0
+build 100's; since 1.5.0 the programs read the packed animations, older ones cannot; the multiplayer maps of 1.8.0 and
+the programs of 1.8.0 go together: either with an older one gives the wrong light and colours) and the two
 libraries (`port/xbox/lib`: `h3x_sound_dsp` from [h3x_sound_dsp.c](../tools/h3x_sound_dsp.c) with
 `port/sdk/audio/xma_decoder.c`, and `h3x_deflate` from [h3x_deflate.c](../tools/h3x_deflate.c) with the zlib
 sources). The Windows package is a PyInstaller folder (`--windowed --collect-all tkinterdnd2 --collect-data

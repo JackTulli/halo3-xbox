@@ -12,7 +12,6 @@
 --raise=levels\multi\chill\bitmaps\chill_wall07_dif=256
 --raise=levels\multi\chill\bitmaps\panel_generic_simple_dif=256
 # the first-person arms and the Spartan's body (every map)
---raise=objects\characters\masterchief\bitmaps\masterchief=128
 --raise=objects\characters\masterchief\fp\bitmaps\efp_arms_x=128
 --raise=objects\characters\masterchief\fp\bitmaps\efp_mp_arms_x=128
 # raises that cost nothing on 4 KB pages

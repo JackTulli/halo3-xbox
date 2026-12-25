@@ -1,0 +1,19 @@
+# spartan99.args (build 99): the multiplayer Spartan on every 64 MB map, before all other options (the first --side
+# that matches wins). Its body at 256 and its change colour mask, which keeps the armour's colour off the black suit
+# between the plates, at 128: they were 64 and 32, for builds 68 to 98 raised the campaign's body (masterchief) in
+# its place, which no multiplayer map draws. That one goes to 32 and pays, with the nine helmets nothing draws since
+# --one-permutation (base64.args) points every helmet at the Mark VI (who.py: no mesh in use has their materials).
+--side=objects\characters\masterchief\bitmaps\mp_masterchief=256
+--side=objects\characters\masterchief\bitmaps\mp_masterchief_cc=128
+--side=objects\characters\masterchief\fp\bitmaps\efp_arms_cc=64
+--side=objects\characters\masterchief\bitmaps\masterchief=32
+--side=objects\characters\masterchief\bitmaps\flashlight_gel=32
+--drop=objects\characters\masterchief\bitmaps\mp_intruder*
+--drop=objects\characters\masterchief\bitmaps\mp_marathon*
+--drop=objects\characters\masterchief\bitmaps\mp_markv*
+--drop=objects\characters\masterchief\bitmaps\mp_ninja*
+--drop=objects\characters\masterchief\bitmaps\mp_odst*
+--drop=objects\characters\masterchief\bitmaps\mp_regulator*
+--drop=objects\characters\masterchief\bitmaps\mp_rogue*
+--drop=objects\characters\masterchief\bitmaps\mp_ryu*
+--drop=objects\characters\masterchief\bitmaps\mp_scout*

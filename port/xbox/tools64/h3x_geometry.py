@@ -92,6 +92,7 @@ DECLARATION_NAMES = {1: "world", 2: "rigid", 3: "skinned", 4: "lightmap coordina
 VECTORLESS = {1: (32, (0, 1, 2, 3, 4), 0), 2: (24, (0, 1, 2), 1), 3: (32, (0, 1, 2, 6, 7), 2)}
 PRT_STRIDES = {9: 4, 10: 4, 11: 12}
 LIGHT_DECLARATION, LIGHT_STRIDE = 6, 20
+DECORATOR_COPIES = 20                # (--drop-decorator-copies)
 PRT_STREAM = 3                       # s_mesh.vertex_buffer_indices[3]
 
 
@@ -151,6 +152,10 @@ def add_arguments(parser):
                              "every permutation points at the meshes of its region's 'base' permutation (else the "
                              "first), and the buffers only the other meshes use lose their bytes (h3x_trim.py). For "
                              "mp_masterchief: every Spartan in the default armour (may be repeated)")
+    parser.add_argument("--drop-decorator-copies", action="store_true",
+                        help="the level's list of where its decorators (grass, flowers, small stones) stand loses its "
+                             "bytes: for a console that draws none (HALO3_XBOX_DECORATORS=0). Their models and "
+                             "pictures go with --drop=levels\\shared\\decorators\\*")
 
 
 # ---- reading ----
@@ -471,6 +476,11 @@ def plan(m, geometries, options=None):
         empty, more, lines = h3x_trim.permutation_plan(m, geometries, globs)
         PERMUTATION_PATCHES.extend(more)
         PERMUTATION_LINES.extend(lines)
+    if getattr(options, "drop_decorator_copies", False):
+        for g in geometries:
+            copies = {(b.kind, b.index) for b in g.vertex_buffers if b.declaration == DECORATOR_COPIES}
+            if copies and g.group in LEVEL_GROUPS:
+                empty[g.resource] = set(empty.get(g.resource, ())) | copies
     if not classes and not empty:
         return strips
     blocked = _shared_tables(m, geometries)

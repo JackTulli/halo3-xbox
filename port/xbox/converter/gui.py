@@ -13,7 +13,7 @@ import engine
 import recipes
 
 TITLE = "Halo 3 for the original Xbox - disc converter"
-VERSION = "1.7.2"
+VERSION = "1.8.0"
 
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD

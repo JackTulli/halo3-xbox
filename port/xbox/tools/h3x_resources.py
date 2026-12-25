@@ -47,6 +47,7 @@ import h3x_hash  # noqa: E402
 import h3x_lightmap  # noqa: E402
 import h3x_policy  # noqa: E402
 import h3x_terrain  # noqa: E402
+import h3x_relief  # noqa: E402
 import h3x_display  # noqa: E402
 import h3x_tint  # noqa: E402
 import h3x_albedo  # noqa: E402  (mpvis: h3_albedo.py)
@@ -380,6 +381,7 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
     # (build 87, h3x_display.py) linear colour textures to the display's terms, before the bakes read them
     h3x_display.mark(m, textures, options, log)
     h3x_display.mark_fades(textures, options, log)
+    h3x_relief.prepare(m, textures, parts, retail, options, log)     # (build 98)
     h3x_terrain.prepare(m, textures, parts, retail, options, log)
     h3x_albedo.prepare(m, textures, parts, retail, options, log)    # (mpvis: h3_albedo.py)
     cuts = h3x_cut.plan(m, textures, options, fixups)
@@ -956,6 +958,7 @@ def main():
                         help="linear colour textures (diffuse and detail maps with the curve 'linear'): as the retail "
                              "map has them (default), or taken to the display's terms and marked xRGB (h3x_display.py)")
     h3x_terrain.add_arguments(parser)
+    h3x_relief.add_arguments(parser)
     h3x_albedo.add_arguments(parser)    # (mpvis: h3_albedo.py)
     h3x_tint.add_arguments(parser)
     parser.add_argument("--ui-halve", type=int, default=0, metavar="N",

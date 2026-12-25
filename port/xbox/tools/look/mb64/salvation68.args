@@ -11,7 +11,6 @@
 --raise=levels\multi\salvation\bitmaps\panel_tech_trim_dif=256
 --raise=levels\multi\salvation\bitmaps\waste_wall_wedge_diffuse=256
 # the first-person arms and the Spartan's body (every map)
---raise=objects\characters\masterchief\bitmaps\masterchief=128
 --raise=objects\characters\masterchief\fp\bitmaps\efp_arms_x=128
 --raise=objects\characters\masterchief\fp\bitmaps\efp_mp_arms_x=128
 # to 128 while the budget lasts (the map's own folder, floors and walls, larger authored first)
