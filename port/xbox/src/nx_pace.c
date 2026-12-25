@@ -170,6 +170,21 @@ long xbox_pace_frame_ticks(void)
 	return limit;
 }
 
+/* (build 102) the most ticks a pass may run in a cutscene: as many as fit in HALO3_XBOX_CUTSCENE_BUDGET_MS (120), at
+least three; 0: Halo's own rule, all that real time asks for (game_time.cpp) */
+long xbox_pace_cutscene_ticks(void)
+{
+	static long cutscene_us = -1;
+	long fit;
+
+	if (cutscene_us < 0)
+		cutscene_us = setting_number("HALO3_XBOX_CUTSCENE_BUDGET_MS", 120) * 1000L;
+	if (cutscene_us <= 0)
+		return 0;
+	fit = tick_average_us > 0 ? cutscene_us / tick_average_us : PACE_MAXIMUM_TICKS;
+	return fit < 3 ? 3 : fit > PACE_MAXIMUM_TICKS ? PACE_MAXIMUM_TICKS : fit;
+}
+
 /* ---------- the render thread below the main thread */
 
 static PKTHREAD main_thread, render_thread;
@@ -184,12 +199,70 @@ static long render_floor_us(void)
 
 static void frame_drawn(void);
 
+/* (build 102) HALO3_XBOX_GOVERNOR=1 (the default): how hard pressed the processor is, from the frames' average time: 0
+(under about 45 ms a frame), 1, 2 (over about 60 ms) or 3 (over about 75 ms: under 13 frames a second). In the campaign the levels of detail nobody watches come and go
+take shorter steps while it lasts: far bipeds' and vehicles' poses (objects.cpp) and far actors' thoughts (actors.cpp).
+It moves one step at most once a second, and back only when the frames are clearly faster. 0: it stays at 0 */
+int nx_pace_strain;
+
+/* (build 102) and the drawing with it: how far away the models' full detail, the level's small pieces and the grass
+reach, 1 (all of it) down to 0.7. It moves a hundredth a frame, so that they go one by one. 1 outside the campaign and
+in its cinematics (nx_pace_eases, set each tick by objects.cpp) */
+float nx_draw_ease = 1.0f;
+int nx_pace_eases;
+
+/* (build 102) the ticks still to run before the next frame is drawn (game.cpp's game_update_ticks) */
+int nx_ticks_left;
+
+static void strain_update(unsigned long long now)
+{
+	static long average_us, wanted = -1;
+	static unsigned long long moved;
+	const unsigned long long frame = now - render_last;
+
+	if (wanted < 0)
+		wanted = setting_number("HALO3_XBOX_GOVERNOR", 1) != 0;
+	if (!wanted || !render_last || frame > 400000ULL)   /* (a load, a hitch) */
+		return;
+	average_us = average_us ? average_us + ((long)frame - average_us) / 16 : (long)frame;
+	{
+		static const float reach[4] = { 1.0f, 0.92f, 0.8f, 0.7f };
+		const float target = reach[nx_pace_strain];
+
+		if (!nx_pace_eases)
+			nx_draw_ease = 1.0f;
+		else if (nx_draw_ease < target - 0.01f)
+			nx_draw_ease += 0.01f;
+		else if (nx_draw_ease > target + 0.01f)
+			nx_draw_ease -= 0.01f;
+	}
+	if (now - moved < 1000000ULL)
+		return;
+	{
+		/* (up past the step's own limit, down only when clearly under the one below) */
+		static const long up[3] = { 45000, 60000, 75000 }, down[3] = { 37000, 50000, 62000 };
+
+		if (nx_pace_strain < 3 && average_us > up[nx_pace_strain])
+			nx_pace_strain++;
+		else if (nx_pace_strain > 0 && average_us < down[nx_pace_strain - 1])
+			nx_pace_strain--;
+		else
+			return;
+	}
+	moved = now;
+}
+
 /* each frame the render thread finishes (main_render, after it is presented) */
 void xbox_pace_render_frame(void)
 {
 	if (!render_thread)
 		render_thread = KeGetCurrentThread();
-	render_last = nx_microseconds();
+	{
+		const unsigned long long now = nx_microseconds();
+
+		strain_update(now);
+		render_last = now;
+	}
 	frame_drawn();
 	xbox_stall_frame();
 	/* (AUDIT 72: not when the main thread draws the frames itself) */
@@ -441,11 +514,20 @@ static void window_pass(struct pace_window *window, unsigned long long now, long
 /* each pass of the main loop that measured game time (game_time_update, on the main thread): the game's tick count
 before the pass's ticks (they run after this), whether time ran, the ticks the pass runs, whether the limit cut it,
 the ticks of real time it dropped (hundredths), and the blank clock's microseconds */
+static unsigned long ticks_run; /* the ticks the passes ran since the start (nx_profile.c's reports) */
+
+unsigned long nx_pace_ticks(void)
+{
+	return ticks_run;
+}
+
 void xbox_pace_frame(long game_time, int running, long ticks, int limited, long dropped_hundredths,
 	long blank_microseconds)
 {
 	unsigned long long now;
 
+	if (running && ticks > 0)
+		ticks_run += (unsigned long)ticks;
 	read_settings();
 	passes++;
 	xbox_cold_start();

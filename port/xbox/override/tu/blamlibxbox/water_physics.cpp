@@ -661,6 +661,20 @@ static __forceinline c_flags_no_init<long, unsigned long, 19> water_physics_upda
 {
     return *(const c_flags_no_init<long, unsigned long, 19> *)&object->physics_flags;
 }
+// (build 102) whether any water may touch the object: one sphere round all the spheres water_physics_model_new would make
+// (a rigid body's box lies in the object's bounding sphere, its spheres reach at most the box's longest side from the
+// box's middle), against the same water. An object that no water is near needs no model: its shapes' masses and boxes
+// were worked out five times a second for every moving object, on maps without water too. The same result
+extern "C" int nx_ab_phase;
+static bool water_physics_may_touch(const object_datum *object)
+{
+    if (!nx_ab_phase)
+        return true;
+    s_water_physics_test_sphere_result result;
+    result.material_type.m_index = -1;
+    return water_physics_test_sphere(true, &object->bounding_center, object->bounding_radius * 4.0f + 1.0f, &result);
+}
+
 // @address 0xde760 ?water_physics_update@@YA_NJ@Z
 bool water_physics_update(long object_index)
 {
@@ -704,7 +718,7 @@ bool water_physics_update(long object_index)
             {
             real_point3d effect_position;
             water_physics_update_set_flag(&object->physics_flags, 10, false);
-            if (water_physics_model_new(object_index, &model))
+            if ((was_in_water || water_physics_may_touch(object)) && water_physics_model_new(object_index, &model))
             {
                 for (long rigid_body_index = 0; rigid_body_index < model.rigid_bodies.count(); rigid_body_index++)
                 {

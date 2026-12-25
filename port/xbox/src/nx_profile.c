@@ -70,6 +70,8 @@ struct profile_pair
 	unsigned long count;
 };
 
+static unsigned long code_low = 0x00010000UL, code_high = 0x01000000UL;
+
 #define PAIR_TABLE_SIZE 8192
 #define REPORT_PAIRS 240
 
@@ -98,11 +100,98 @@ static void count_pair(unsigned long key, unsigned long caller)
 	}
 }
 
+/* HALO3_XBOX_PROFILE_STACK=1 (build 102): inclusive counts too: the share of the time spent under each call, however
+deep (port/xbox/tools/h3x_stacks.py sums them). The program keeps no frame pointers, so the stack's words are walked: a
+return address counts when the call before it goes to a function that begins at most STACK_FUNCTION bytes before the
+address below it in the chain (the interrupted one first). A call through a pointer says nothing of where it went: it
+counts once a call to the function it stands in is found above it. */
+#define STACK_TABLE_SIZE 16384
+#define STACK_REPORT 900
+#define STACK_DEPTH_WORDS 6144
+
+static struct profile_entry *stacks;
+int nx_profile_detail; /* the game's own counts by object type (objects.cpp) go with the stacks */
+
+#define STACK_FUNCTION 0x6000
+#define STACK_PENDING 24
+
+static int pointer_call_before(unsigned long address)
+{
+	const unsigned char *code = (const unsigned char *)address;
+	int back;
+
+	for (back = 2; back <= 7; back++)
+		if (code[-back] == 0xFF && ((code[1 - back] >> 3) & 7) == 2)
+			return 1;
+	return 0;
+}
+
+static void count_stack(int index, unsigned long at, const unsigned long *cursor, const unsigned long *end)
+{
+	unsigned long seen[96], pending[STACK_PENDING];
+	int seen_count = 0, pending_count = 0, look;
+
+	if (end - cursor > STACK_DEPTH_WORDS)
+		end = cursor + STACK_DEPTH_WORDS;
+	for (; cursor < end; cursor++)
+	{
+		const unsigned long value = *cursor;
+		unsigned long keep[2], key, slot, probe;
+		int kept = 0, one;
+
+		if (value < code_low + 16 || value >= code_high)
+			continue;
+		if (((const unsigned char *)value)[-5] == 0xE8)
+		{
+			const unsigned long target = value + *(const unsigned long *)(value - 4);
+
+			if (at - target < STACK_FUNCTION)
+				;
+			else
+			{
+				for (look = pending_count - 1; look >= 0 && pending[look] - target >= STACK_FUNCTION; look--)
+					;
+				if (look < 0)
+					continue;
+				keep[kept++] = pending[look];
+			}
+			keep[kept++] = value;
+			at = value;
+			pending_count = 0;
+		}
+		else
+		{
+			if (pointer_call_before(value) && pending_count < STACK_PENDING)
+				pending[pending_count++] = value;
+			continue;
+		}
+		for (one = 0; one < kept; one++)
+		{
+			for (look = 0; look < seen_count && seen[look] != keep[one]; look++)
+				;
+			if (look < seen_count || seen_count == 96)
+				continue;
+			seen[seen_count++] = keep[one];
+			key = ((unsigned long)index << 24) | keep[one];
+			slot = (key * 2654435761UL) >> 18;
+			for (probe = 0; probe < 64; probe++)
+			{
+				struct profile_entry *entry = &stacks[(slot + probe) & (STACK_TABLE_SIZE - 1)];
+
+				if (entry->key && entry->key != key)
+					continue;
+				entry->key = key;
+				entry->count++;
+				break;
+			}
+		}
+	}
+}
+
 static struct profile_thread threads[THREAD_MAXIMUM];
 static volatile long thread_count;
 static struct profile_entry *table;
 static unsigned long table_used, table_dropped, ticks;
-static unsigned long code_low = 0x00010000UL, code_high = 0x01000000UL;
 static unsigned long period_seconds;
 
 void nx_profile_code_range(unsigned long low, unsigned long high)
@@ -167,7 +256,8 @@ static void sample(int index)
 	}
 	cursor = (const unsigned long *)thread->KernelStack;
 	end = (const unsigned long *)thread->StackBase;
-	if ((unsigned long)cursor < (unsigned long)thread->StackLimit || cursor >= end)
+	/* (a thread stopped with its stack pointer off a word, seen once: its words would be read past the stack's end) */
+	if ((unsigned long)cursor < (unsigned long)thread->StackLimit || cursor >= end || ((unsigned long)cursor & 3))
 		return;
 	for (words = 0; words < STACK_WORDS && cursor + 2 < end; words++, cursor++)
 	{
@@ -183,6 +273,8 @@ static void sample(int index)
 
 			entry->samples++;
 			count(((unsigned long)index << 24) | value);
+			if (stacks)
+				count_stack(index, value, cursor + 3, end);
 			for (above = 3; above < 3 + 40 && cursor + above < end; above++)
 			{
 				const unsigned long caller = cursor[above];
@@ -229,11 +321,13 @@ static unsigned long long system_clock_before;
 static unsigned long system_frames_before;
 
 unsigned long xr_frame_count(void); /* port/xbox/render/xr_core.c */
+unsigned long nx_pace_ticks(void); /* nx_pace.c: the game's ticks since the start */
+static unsigned long system_ticks_before;
 
 /* An A/B run (HALO3_XBOX_AB=1, with the profiler on): the code under test reads nx_ab_phase and takes the old way
 in phase A (0), the new in phase B (1); the phase changes at each report, so that the two ways alternate through
 one run and share its conditions (the emulator's speed swings with what else the computer runs). */
-int nx_ab_phase;
+int nx_ab_phase = 1; /* (1 as well when no A/B run is on: a cut's code reads it as "on") */
 static int ab_enabled;
 
 static unsigned long processor_field(unsigned long offset)
@@ -254,12 +348,12 @@ static void report_system(void)
 	char text[900];
 	int index, walked = 0;
 
-	const unsigned long frames = xr_frame_count();
+	const unsigned long frames = xr_frame_count(), game_ticks = nx_pace_ticks();
 
 	/* (the frames the renderer finished in the period: with the elapsed time, the period's frame rate; and, for an
 	A/B run, which of the two ways the period ran) */
-	snprintf(text, sizeof(text), "halo3-xbox: profile: system: %lu ms elapsed, %lu frames%s; idle %lu ms, deferred calls %lu ms, interrupt handlers %lu ms, %lu interrupts; threads by start address:",
-		(unsigned long)((now - system_clock_before) / 1000), frames - system_frames_before,
+	snprintf(text, sizeof(text), "halo3-xbox: profile: system: %lu ms elapsed, %lu frames, %lu game ticks%s; idle %lu ms, deferred calls %lu ms, interrupt handlers %lu ms, %lu interrupts; threads by start address:",
+		(unsigned long)((now - system_clock_before) / 1000), frames - system_frames_before, game_ticks - system_ticks_before,
 		!ab_enabled ? "" : nx_ab_phase ? ", phase B" : ", phase A", counts[0] - system_before[0],
 		counts[2] - system_before[2], counts[3] - system_before[3], counts[1] - system_before[1]);
 	{
@@ -277,6 +371,7 @@ static void report_system(void)
 	if (ab_enabled)
 		nx_ab_phase ^= 1;
 	system_frames_before = frames;
+	system_ticks_before = game_ticks;
 	memcpy(system_before, counts, sizeof(system_before));
 	system_clock_before = now;
 	for (index = 0; index < SYSTEM_THREAD_MAXIMUM; index++)
@@ -324,6 +419,18 @@ static int by_count(const void *a, const void *b)
 	return x->count < y->count ? 1 : x->count > y->count ? -1 : 0;
 }
 
+/* (a report with the stacks is longer than the log's ring: its sender gets time after each line) */
+static void say(const char *text)
+{
+	LARGE_INTEGER interval;
+
+	nx_log_quiet(text);
+	if (!stacks)
+		return;
+	interval.QuadPart = -30000;
+	KeDelayExecutionThread(KernelMode, FALSE, &interval);
+}
+
 static void report(void)
 {
 	static struct profile_entry sorted[TABLE_SIZE];
@@ -351,7 +458,7 @@ static void report(void)
 		threads[thread].switches_before = switches_now;
 	}
 	strcat(text, "\n");
-	nx_log_quiet(text);
+	say(text);
 	shown = used < REPORT_ADDRESSES ? used : REPORT_ADDRESSES;
 	for (index = 0; index < shown; )
 	{
@@ -361,9 +468,10 @@ static void report(void)
 		for (in_line = 0; in_line < 16 && index < shown; in_line++, index++)
 			snprintf(text + strlen(text), sizeof(text) - strlen(text), " %08lx=%lu", sorted[index].key, sorted[index].count);
 		strcat(text, "\n");
-		nx_log_quiet(text);
+		say(text);
 	}
 	/* the pairs: the most frequent, unsorted beyond a threshold found by halving */
+	if (!stacks)
 	{
 		unsigned long threshold = 1, above, pair_index;
 
@@ -392,10 +500,30 @@ static void report(void)
 			if (in_line)
 			{
 				strcat(text, "\n");
-				nx_log_quiet(text);
+				say(text);
 			}
 		}
 		memset(pairs, 0, PAIR_TABLE_SIZE * sizeof(pairs[0]));
+	}
+	if (stacks)
+	{
+		used = 0;
+		for (index = 0; index < STACK_TABLE_SIZE; index++)
+			if (stacks[index].key)
+				sorted[used++] = stacks[index];
+		qsort(sorted, used, sizeof(sorted[0]), by_count);
+		shown = used < STACK_REPORT ? used : STACK_REPORT;
+		for (index = 0; index < shown; )
+		{
+			int in_line;
+
+			strcpy(text, "halo3-xbox: profile: stack:");
+			for (in_line = 0; in_line < 16 && index < shown; in_line++, index++)
+				snprintf(text + strlen(text), sizeof(text) - strlen(text), " %08lx=%lu", sorted[index].key, sorted[index].count);
+			strcat(text, "\n");
+			say(text);
+		}
+		memset(stacks, 0, STACK_TABLE_SIZE * sizeof(stacks[0]));
 	}
 	report_system();
 	memset(table, 0, TABLE_SIZE * sizeof(table[0]));
@@ -440,6 +568,8 @@ void nx_profile_start(void)
 		return;
 	setting = port_xbox_getenv("HALO3_XBOX_AB");
 	ab_enabled = setting && setting[0] == '1';
+	if (ab_enabled)
+		nx_ab_phase = 0;
 	table = calloc(TABLE_SIZE, sizeof(table[0]));
 	pairs = calloc(PAIR_TABLE_SIZE, sizeof(pairs[0]));
 	if (!table || !pairs)
@@ -447,6 +577,10 @@ void nx_profile_start(void)
 		period_seconds = 0;
 		return;
 	}
+	setting = port_xbox_getenv("HALO3_XBOX_PROFILE_STACK");
+	if (setting && setting[0] == '1')
+		stacks = calloc(STACK_TABLE_SIZE, sizeof(stacks[0]));
+	nx_profile_detail = stacks != NULL;
 	nx_profile_register("main");
 	thread = nx_create_thread(32 * 1024, profile_thread_main, NULL, 0, NULL);
 	if (thread)

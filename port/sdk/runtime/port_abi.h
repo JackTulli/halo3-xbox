@@ -12,4 +12,15 @@
 #define PORT_SYSV_ABI
 #endif
 
+// (build 102) The console has one processor. A busy wait of a thread above the lock holder's priority keeps the holder
+// from ever running again: the game stopped for good in The Covenant (xex_crypt.c). So these waits sleep (nx_kernel.c).
+#ifdef PORT_XBOX
+#ifdef __cplusplus
+extern "C" void nx_spin_wait(unsigned long every);
+#else
+extern void nx_spin_wait(unsigned long every);
+#endif
+#define __builtin_ia32_pause() nx_spin_wait(8)
+#endif
+
 #endif

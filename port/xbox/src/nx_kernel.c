@@ -970,6 +970,23 @@ static int window_entry_free(unsigned long address)
 
 /* the window's page tables, empty: its page directory entries must be
 unused */
+/* (build 102) What a busy wait does between its looks (port_abi.h): on one processor the thread that holds the lock has to
+run, and one of a lower priority does so only while this one sleeps. Every so many calls: a wait that ends at once stays
+short. (Above APC level nothing may sleep.) */
+void nx_spin_wait(unsigned long every)
+{
+	static volatile unsigned long calls;
+	LARGE_INTEGER pause;
+
+	if (++calls % every != 0 || KeGetCurrentIrql() > APC_LEVEL)
+	{
+		__asm__ __volatile__("pause");
+		return;
+	}
+	pause.QuadPart = -10000LL;
+	KeDelayExecutionThread(KernelMode, FALSE, &pause);
+}
+
 static int prepare_window(unsigned long window_begin, unsigned long size)
 {
 	unsigned long address;

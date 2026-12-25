@@ -54,6 +54,7 @@
 #include "multithreading/thread_tls.h"
 #include "render/render_structure_globals_types.h"
 #include "scenario/scenario_tag.h"
+#include "scenario/scenario_definitions.h"
 #include "memory/data_types.h"
 #include "memory/datum_index.h"
 #include "render_methods/render_method_definitions.h"
@@ -461,6 +462,56 @@ void calculate_dominant_light_from_lightprobe(const float *key_light, const floa
 
 
 typedef char geometry_sampling_volume_samples_offset[(offsetof(render_model_definition, volume_samples) == 0x1b4) ? 1 : -1];
+
+// (build 102, port/xbox/tools/h3x_sky.py) the bitmap tag that holds the picture of a sky object's model: the converter
+// writes its handle where a cache file's tag reference keeps its name's length, which is 0 there
+extern "C" long port_xbox_sky_picture_bitmap(long object_index, unsigned long *colors)
+{
+    *colors = 0;
+    object_datum *object = (object_datum *)object_get(object_index);
+    s_object_definition *object_definition = object ? (s_object_definition *)tag_get('obje', object->definition_index) : 0;
+    if (!object_definition || object_definition->model.index == -1)
+        return -1;
+    s_model_definition *model = (s_model_definition *)tag_get('hlmt', object_definition->model.index);
+    if (model->render_model_index == -1)
+        return -1;
+    render_model_definition *render_model = (render_model_definition *)tag_get('mode', model->render_model_index);
+    if (render_model->materials.count <= 0)
+        return -1;
+    long bitmap = ((const s_tag_reference *)render_model->materials.address)->name_length;
+    // (the second material's: the gradient's colours for this sky)
+    *colors = render_model->materials.count > 1 ?
+        (unsigned long)((const s_tag_reference *)((const char *)render_model->materials.address + 0x24))->name_length : 0;
+    return bitmap != 0 ? bitmap : -1;
+}
+
+// (build 102) the bitmap tags that hold the level's skies' pictures (their names are other textures'), for the page
+// cache's order of placing (tag_resource_cache_paging.cpp): how many
+extern "C" long port_xbox_sky_picture_tags(long *tags, long maximum)
+{
+    long found = 0;
+    if (!global_scenario)
+        return 0;
+    for (long index = 0; index < global_scenario->skies.count && found < maximum; index++)
+    {
+        const long object = ((const scenario_sky_reference *)global_scenario->skies.address)[index].object.index;
+        if (object == NONE)
+            continue;
+        const s_object_definition *definition = (const s_object_definition *)tag_get('obje', object);
+        if (!definition || definition->model.index == NONE)
+            continue;
+        const s_model_definition *model = (const s_model_definition *)tag_get('hlmt', definition->model.index);
+        if (!model || model->render_model_index == NONE)
+            continue;
+        const render_model_definition *render_model = (const render_model_definition *)tag_get('mode', model->render_model_index);
+        if (!render_model || render_model->materials.count <= 0)
+            continue;
+        const long bitmap = ((const s_tag_reference *)render_model->materials.address)->name_length;
+        if (bitmap != 0 && bitmap != NONE)
+            tags[found++] = bitmap;
+    }
+    return found;
+}
 
 // @address 0x2b7b28 ?object_has_lighting_samples@@YA_NJ@Z
 inline bool object_has_lighting_samples(long object_index)

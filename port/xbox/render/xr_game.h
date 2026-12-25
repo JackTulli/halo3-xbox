@@ -159,7 +159,9 @@ struct xr_game_mesh
 	float change_transform[4];     /* the change colour map's scale (u, v) and offset (u, v) */
 	/* a surface that only glows (a common shader with a constant albedo and self-illumination, such as the weapons'
 	screens): texture_header is its self-illumination map, color its colour times its intensity; 1 the map's colour,
-	2 the map's colour times its alpha, 3 a meter (texture_header its map, color its "on" colour) */
+	2 the map's colour times its alpha, 3 a meter (texture_header its map, color its "on" colour), (build 102) 4 an
+	object's glow over its own surface: only from a map of 64 texels or more (the converter keeps the small ones at 32,
+	a blur over a whole model) */
 	long illum_kind;
 	float illum_off_color[3];      /* a meter's "off" colour */
 	float illum_meter_value;       /* and its value, 0 to 1 */
@@ -209,12 +211,17 @@ struct xr_game_mesh
 	const void *detail2_texture_header;
 	float detail2_transform[4];
 	long detail2_address_mode;
+	/* (build 102) with illum_kind: a glow of three channels (Halo's "3 channel self illumination"): what the map's red,
+	green and blue each add, in the display's terms */
+	long channel_set;
+	float channel_colors[3][3];
 };
 
 void xr_game_draw_mesh(const struct xr_game_mesh *mesh);
 /* (build 87) the map now loaded (its header's name: deadlock, guardian, ...), for the sky dome's colours */
 void xr_game_set_map(const char *name);
 float xr_game_level_fog_light(int channel);
+float xr_game_level_fog_density(void);
 int xr_game_level_fog_toward_sun(void);
 void xr_game_sky_colors(unsigned long *zenith, unsigned long *horizon);
 unsigned long xr_game_sky_changes(void);
@@ -391,6 +398,13 @@ the view; forward_up is the camera's forward vector's vertical part (-1 looking 
 which moves the horizon on the screen. Colours: HALO3_XBOX_SKY_ZENITH and HALO3_XBOX_SKY_HORIZON, RRGGBB. */
 int xr_game_sky_is_gradient(void);
 void xr_game_sky_gradient(float forward_up);
+/* (build 102) the level's sky model as one picture (h3x_sky.py: all the way round, 8 degrees under the horizon to 56 over
+it, premultiplied by its alpha) over the gradient; its texture header, or NULL for none. HALO3_XBOX_SKY_PICTURE=0: never;
+HALO3_XBOX_SKY_HAZE: how much of the air lies before it (1: all of it) */
+void xr_game_sky_panorama(const void *texture_header);
+/* the gradient's colours for the sky object in view, before xr_game_sky_gradient: the zenith's in the high 16 bits, the
+horizon's in the low (5, 6 and 5 bits), 0 for the level's (the converter's --sky-dome: a level's skies differ) */
+void xr_game_sky_object_colors(unsigned long colors);
 
 /* (build 84) The view's atmosphere (xr_fog.c), before its sky and meshes: the game's weighted atmosphere
 (populate_atmosphere_parameters) as 24 floats: the sun's colour (3), the sun light's direction (3), the distance's
@@ -404,8 +418,9 @@ void xr_game_atmosphere(const float *values, int valid, const float *eye, const 
 void xr_game_sky_camera(const float *forward, const float *up, float vertical_field_of_view, float aspect);
 /* (build 98) the view's dynamic lights (after xr_game_atmosphere, before its meshes): count simple_light structures of
 twenty floats (render_simple_lights.h) and the view's exposure. HALO3_XBOX_DYNAMIC_LIGHTS: how many are drawn (3; 0
-none, at most 4). */
-void xr_game_lights(const float *lights, long count, float exposure);
+none, at most 4). (build 102) objects_only: in a cutscene, the first of the list's lights that are for people and things alone, as many as
+eight with the others; -1 otherwise. */
+void xr_game_lights(const float *lights, long count, float exposure, long objects_only);
 /* (build 98) the view's opaque meshes are all drawn: its optional shadows over them (HALO3_XBOX_SHADOWS=stencil), and
 nothing after them casts one */
 void xr_game_shadows(void);

@@ -480,6 +480,7 @@ static const struct sky_dome
 	float light;
 	int toward_sun;
 	float gloss;                  /* (build 98) the level's metal with its polish: how much (0 none: 1 as worked out) */
+	float fog_density;            /* (build 102) the air's extinction, times this (0: 1): a snowstorm's, which was sheets of mist */
 } sky_domes[] =
 {
 	{ "chill", 0xC8D2DCUL, 0xB4C0CEUL, { 0.39f, 0.48f, 0.58f }, 0.65f, 1 },
@@ -493,6 +494,17 @@ static const struct sky_dome
 	{ "shrine", 0xB9AF8DUL, 0xB9AF8DUL, { 4.5f, 4.35f, 4.1f }, 0.82f, 1 },
 	{ "snowbound", 0x26305CUL, 0x3C487DUL, { 4.0f, 4.0f, 4.0f }, 0.45f, 1, 1.0f },
 	{ "zanzibar", 0x325791UL, 0xA4C7FDUL, { 4.0f, 4.0f, 4.0f }, 0.76f, 1 },
+	/* (build 102) the campaign's levels; a level's several skies bring their own gradients (the converter's --sky-dome) */
+	{ "005_intro", 0x6F7F92UL, 0xB4BCC2UL, { 1.0f, 1.0f, 1.0f }, 0.60f, 1 },
+	{ "010_jungle", 0x7F90A4UL, 0xC0C8CEUL, { 1.0f, 1.0f, 1.0f }, 0.72f, 1 },
+	{ "020_base", 0x7A98BCUL, 0xD8DCD8UL, { 1.0f, 1.0f, 1.0f }, 0.40f, 1 },
+	{ "030_outskirts", 0x7890AEUL, 0xB1BAD0UL, { 1.0f, 1.0f, 1.0f }, 0.80f, 1 },
+	{ "040_voi", 0x4C5270UL, 0x9293AEUL, { 1.0f, 1.0f, 1.0f }, 0.65f, 1 },
+	{ "050_floodvoi", 0x26254CUL, 0x6E5F60UL, { 1.0f, 1.0f, 1.0f }, 0.55f, 1 },
+	{ "070_waste", 0x56607DUL, 0xA8B4C8UL, { 1.1f, 1.2f, 1.45f }, 0.80f, 1 },
+	{ "100_citadel", 0x5C78A8UL, 0x90A8D0UL, { 1.0f, 1.0f, 1.0f }, 0.75f, 1 },
+	{ "110_hc", 0x0C0A10UL, 0x2A2030UL, { 1.0f, 1.0f, 1.0f }, 0.80f, 1 },
+	{ "120_halo", 0x6A6E80UL, 0x7A7C86UL, { 0.25f, 0.26f, 0.29f }, 0.85f, 1, 0.0f, 4.0f },
 };
 static const struct sky_dome *sky_dome_now;
 static unsigned long sky_map_changes;
@@ -508,6 +520,8 @@ static const struct
 {
 	{ "chill", 0.56f }, { "construct", 0.56f }, { "cyberdyne", 0.56f }, { "deadlock", 0.58f }, { "isolation", 0.56f }, { "riverworld", 0.56f },
 	{ "salvation", 0.56f }, { "shrine", 0.55f }, { "snowbound", 0.56f }, { "zanzibar", 0.56f },
+	{ "005_intro", 0.56f }, { "010_jungle", 0.56f }, { "020_base", 0.56f }, { "030_outskirts", 0.56f }, { "040_voi", 0.56f },
+	{ "050_floodvoi", 0.56f }, { "070_waste", 0.56f }, { "100_citadel", 0.56f }, { "110_hc", 0.56f }, { "120_halo", 0.56f },
 };
 static float lightmap_level_now = 1.0f;
 
@@ -516,13 +530,13 @@ float xr_game_lightmap_level(void)
 	return lightmap_level_now;
 }
 
-/* (build 98) HALO3_XBOX_LOOK=zenith,horizon,red,green,blue,light,toward_sun (the colours in hexadecimal): a look in
+/* (build 98) HALO3_XBOX_LOOK=zenith,horizon,red,green,blue,light,toward_sun,fog_density (the colours in hexadecimal): a look in
 place of the table's, for fitting one against the original's pictures without building the program again */
 static const struct sky_dome *look_setting(void)
 {
 	static struct sky_dome look;
 	const char *text = port_xbox_getenv("HALO3_XBOX_LOOK");
-	double values[5] = { 1.0, 1.0, 1.0, 1.0, 1.0 };
+	double values[6] = { 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 };
 	char *end;
 	int index;
 
@@ -531,13 +545,22 @@ static const struct sky_dome *look_setting(void)
 	look.map = "HALO3_XBOX_LOOK";
 	look.zenith = strtoul(text, &end, 16) & 0xFFFFFFUL;
 	look.horizon = *end == ',' ? strtoul(end + 1, &end, 16) & 0xFFFFFFUL : look.zenith;
-	for (index = 0; index < 5 && *end == ','; index++)
+	for (index = 0; index < 6 && *end == ','; index++)
 		values[index] = strtod(end + 1, &end);
 	for (index = 0; index < 3; index++)
 		look.fog_light[index] = (float)values[index];
 	look.light = (float)values[3];
 	look.toward_sun = values[4] >= 0.5;
+	look.fog_density = (float)values[5];
 	return &look;
+}
+
+/* (build 102) the most light one light for a whole instance (a probe's, a small plant's own) gives, to the display's
+gamma: the opening's night is baked with stage lamps a hundred times its moonlight where the marines will stand, and the
+bushes and the ivy beside them, lit alike all over, stood out in the night's shots as if they glowed */
+static float instance_light_cap(void)
+{
+	return sky_dome_now && !strcmp(sky_dome_now->map, "005_intro") ? 0.36f : 1.0f;
 }
 
 /* ---------- (build 98) the level's polish and the dynamic lights (xr_mesh_passes.h) */
@@ -567,25 +590,33 @@ under an exposure, to the lightmap's; here the display's terms add: the colour t
 the distance at which the falling off, so taken, is down to exp(-1): where it is 0.111. A cone (angle_scale not 0) is
 drawn as a smaller ball in front of its light. */
 static void own_light_view(void);
-void xr_game_lights(const float *lights, long count, float exposure)
+/* (build 102) whether the lamps are a cutscene's (xr_game_lights) */
+static int lamps_cutscene;
+
+void xr_game_lights(const float *lights, long count, float exposure, long objects_only)
 {
-	static int most = -1, debug;
+	static int level_most = -1, debug;
+	int most;
 	static long logged;
 	float scores[XR_LAMP_MAXIMUM];
 	const float *eye = xr_view_eye();
 	long index;
+	int level = 0;
 
-	if (most < 0)
+	if (level_most < 0)
 	{
 		const char *text = port_xbox_getenv("HALO3_XBOX_DYNAMIC_LIGHTS");
 
-		most = text && text[0] >= '0' && text[0] <= '9' ? (int)strtol(text, NULL, 10) : 3;
-		most = most > XR_LAMP_MAXIMUM ? XR_LAMP_MAXIMUM : most;
+		level_most = text && text[0] >= '0' && text[0] <= '9' ? (int)strtol(text, NULL, 10) : 3;
+		level_most = level_most > XR_LAMP_LEVEL_MAXIMUM ? XR_LAMP_LEVEL_MAXIMUM : level_most;
 		text = port_xbox_getenv("HALO3_XBOX_LIGHTS_DEBUG");
 		debug = text && text[0] >= '1' && text[0] <= '2' ? text[0] - '0' : 0;
-		xr_log("lights: at most %d dynamic lights at a time (HALO3_XBOX_DYNAMIC_LIGHTS)", most);
+		xr_log("lights: at most %d dynamic lights at a time (HALO3_XBOX_DYNAMIC_LIGHTS)", level_most);
 	}
+	most = objects_only >= 0 && level_most > 0 ? XR_LAMP_MAXIMUM : level_most;
+	lamps_cutscene = objects_only >= 0;
 	xr_lamp_count = 0;
+	xr_lamp_level_count = 0;
 	/* (the view begins here for the optional shadows too: none in the menu's shell, which has no lights to give) */
 	xr_shadows_view(lights != NULL);
 	if (xr_shadow_marking)
@@ -640,6 +671,14 @@ void xr_game_lights(const float *lights, long count, float exposure)
 		}
 		if (score < 0.0004f)
 			continue;
+		/* (build 102) in a cutscene the level's own lights first, so that the first few are the level's */
+		if (objects_only >= 0 && index < objects_only)
+		{
+			if (level >= level_most)
+				continue;
+			level++;
+			score += 1.0e6f;
+		}
 		for (place = xr_lamp_count < most ? xr_lamp_count : most; place > 0 && scores[place - 1] < score; place--)
 		{
 			if (place < most)
@@ -655,6 +694,7 @@ void xr_game_lights(const float *lights, long count, float exposure)
 		if (xr_lamp_count < most)
 			xr_lamp_count++;
 	}
+	xr_lamp_level_count = objects_only >= 0 ? level : xr_lamp_count < level_most ? xr_lamp_count : level_most;
 	/* (HALO3_XBOX_LIGHTS_DEBUG=2: an explosion's light stays for 90 frames, for a picture of it) */
 	if (debug == 2)
 	{
@@ -671,6 +711,7 @@ void xr_game_lights(const float *lights, long count, float exposure)
 			left--;
 			xr_lamps[0] = held;
 			xr_lamp_count = 1;
+			xr_lamp_level_count = 1;
 		}
 	}
 }
@@ -771,7 +812,7 @@ static void shadow_light_shading(float constants[XR_MESH_SHADE_CONSTANTS][4], co
 	}
 }
 
-/* what the dynamic lights add to the light of an object at a place */
+/* what the dynamic lights add to the light of an object at a place; a cutscene's: the sum of their squares (lamps_on_person) */
 static void lamps_at(const float *place, float light[3])
 {
 	int index, channel;
@@ -785,7 +826,35 @@ static void lamps_at(const float *place, float light[3])
 		if (away >= 4.0f)
 			continue;
 		for (channel = 0; channel < 3; channel++)
-			light[channel] += 1.2f * lamp->color[channel] * (float)xr_exp(-away);
+		{
+			const float value = 1.2f * lamp->color[channel] * (float)xr_exp(-away);
+
+			light[channel] += lamps_cutscene ? value * value : value;
+		}
+	}
+}
+
+/* (build 102) a cutscene lights a person with as many as eight lamps over a light of their own that it has turned down.
+Added as the display's numbers they went far past white (the marines round the Chief in the opening): here they add up
+as light does (its squares, near enough the display's curve), and no further than LAMPS_MOST, or the person's own light
+where that is more, with the hue kept. In: the squares' sum and the person's own light; out: what the lamps add to it */
+#define LAMPS_MOST 1.05f
+static void lamps_on_person(float lamps[3], const float own[3])
+{
+	float most = 0.0f, limit = LAMPS_MOST;
+	int channel;
+
+	for (channel = 0; channel < 3; channel++)
+	{
+		lamps[channel] = xr_sqrtf(own[channel] * own[channel] + lamps[channel]);
+		most = lamps[channel] > most ? lamps[channel] : most;
+		limit = own[channel] > limit ? own[channel] : limit;
+	}
+	for (channel = 0; channel < 3; channel++)
+	{
+		const float value = most > limit ? lamps[channel] * limit / most : lamps[channel];
+
+		lamps[channel] = value > own[channel] ? value - own[channel] : 0.0f;
 	}
 }
 
@@ -823,6 +892,26 @@ void xr_game_set_map(const char *name)
 that changes with the map, for whoever keeps them */
 static unsigned long zenith_setting = 0xFFFFFFFFUL, horizon_setting = 0xFFFFFFFFUL;
 
+/* (build 102) the gradient of the sky object in view (xr_game.h), 0 for none of its own */
+static unsigned long sky_object_colors;
+
+void xr_game_sky_object_colors(unsigned long colors)
+{
+	if (colors != sky_object_colors)
+	{
+		sky_object_colors = colors;
+		sky_map_changes++;
+	}
+}
+
+/* 5, 6 and 5 bits of red, green and blue as 0xRRGGBB */
+static unsigned long sky_color_of_565(unsigned long color)
+{
+	const unsigned long red = color >> 11 & 31UL, green = color >> 5 & 63UL, blue = color & 31UL;
+
+	return (red << 3 | red >> 2) << 16 | (green << 2 | green >> 4) << 8 | (blue << 3 | blue >> 2);
+}
+
 void xr_game_sky_colors(unsigned long *zenith, unsigned long *horizon)
 {
 	static int settings_read;
@@ -835,6 +924,13 @@ void xr_game_sky_colors(unsigned long *zenith, unsigned long *horizon)
 	}
 	*zenith = zenith_setting != 0xFFFFFFFFUL ? zenith_setting : sky_dome_now ? sky_dome_now->zenith : 0x2F5FA8UL;
 	*horizon = horizon_setting != 0xFFFFFFFFUL ? horizon_setting : sky_dome_now ? sky_dome_now->horizon : 0xB9D2ECUL;
+	if (sky_object_colors && !(sky_dome_now && !strcmp(sky_dome_now->map, "HALO3_XBOX_LOOK")))
+	{
+		if (zenith_setting == 0xFFFFFFFFUL)
+			*zenith = sky_color_of_565(sky_object_colors >> 16 & 0xFFFFUL);
+		if (horizon_setting == 0xFFFFFFFFUL)
+			*horizon = sky_color_of_565(sky_object_colors & 0xFFFFUL);
+	}
 }
 
 unsigned long xr_game_sky_changes(void)
@@ -847,6 +943,12 @@ float xr_game_level_fog_light(int channel)
 {
 	return sky_dome_now && channel >= 0 && channel < 3 && sky_dome_now->fog_light[channel] > 0.0f ?
 		sky_dome_now->fog_light[channel] : 1.0f;
+}
+
+/* (build 102) how much thicker than its own settings the level's air is (xr_fog.c) */
+float xr_game_level_fog_density(void)
+{
+	return sky_dome_now && sky_dome_now->fog_density > 0.0f ? sky_dome_now->fog_density : 1.0f;
 }
 
 /* (build 96) whether the level's haze is brightest toward its sun (xr_fog.c), as the original's */
@@ -1022,6 +1124,110 @@ void xr_game_sky_gradient(float forward_up)
 	game.frame_draws++;
 }
 
+/* (build 102) the sky model's picture (xr_game.h). A grid over the view: each vertex takes the picture's place from its
+direction's azimuth and elevation (across a cell the two run straight to within a texel), and lets the sky through as
+the air does (xr_fog.c). The azimuth is measured from the view's middle, so no cell crosses the picture's seam; the
+texture wraps there. */
+#define PANORAMA_COLUMNS 13
+#define PANORAMA_ROWS 9
+#define PANORAMA_LOW (-8.0f)
+#define PANORAMA_HIGH 56.0f
+
+void xr_game_sky_panorama(const void *texture_header)
+{
+	static int enabled = -1;
+	static float haze = 1.0f;
+	static unsigned long logged_change;
+	const float two_pi = 6.2831853f, degrees = 57.2957795f;
+	const struct xr_viewport *viewport = xr_viewport();
+	struct xr_2d_state state;
+	struct xr_screen_vertex grid[PANORAMA_ROWS][PANORAMA_COLUMNS], strip[2 * PANORAMA_COLUMNS];
+	float left, top, width, height, ahead;
+	int row, column;
+
+	if (enabled < 0)
+	{
+		const char *text = port_xbox_getenv("HALO3_XBOX_SKY_PICTURE");
+
+		enabled = !(text && text[0] == '0');
+		text = port_xbox_getenv("HALO3_XBOX_SKY_HAZE");
+		haze = text && *text ? (float)strtod(text, NULL) : 1.0f;
+	}
+	if (!enabled || !texture_header || !sky_camera.set || !xr_in_frame() || viewport->right <= viewport->left ||
+		viewport->bottom <= viewport->top)
+		return;
+	xr_2d_state_default(&state);
+	state.space = XR_SPACE_PIXELS;
+	state.blend = XR_BLEND_PREMULTIPLIED_ALPHA;
+	state.address_u = XR_ADDRESS_WRAP;
+	state.texture = xr_bitmap_texture_capped(texture_header, 2048);
+	if (!state.texture)
+		return; /* (not there yet: the pager has been asked) */
+	if (logged_change != sky_map_changes + 1)
+	{
+		logged_change = sky_map_changes + 1;
+		xr_log("game: the sky's picture: %lux%lu", (unsigned long)state.texture->width, (unsigned long)state.texture->height);
+	}
+	left = (float)viewport->left;
+	top = (float)viewport->top;
+	width = (float)(viewport->right - viewport->left);
+	height = (float)(viewport->bottom - viewport->top);
+	ahead = (float)xr_atan2((double)sky_camera.forward[1], (double)sky_camera.forward[0]);
+	for (row = 0; row < PANORAMA_ROWS; row++)
+	{
+		const float across = (float)row / (float)(PANORAMA_ROWS - 1);
+
+		for (column = 0; column < PANORAMA_COLUMNS; column++)
+		{
+			const float along = (float)column / (float)(PANORAMA_COLUMNS - 1);
+			const float sx = (2.0f * along - 1.0f) * sky_camera.tan_x, sy = (1.0f - 2.0f * across) * sky_camera.tan_y;
+			struct xr_screen_vertex *vertex = &grid[row][column];
+			float direction[3], flat, length, turn, elevation, through;
+			unsigned long share;
+			int axis;
+
+			for (axis = 0; axis < 3; axis++)
+				direction[axis] = sky_camera.forward[axis] + sx * sky_camera.right[axis] + sy * sky_camera.up[axis];
+			flat = direction[0] * direction[0] + direction[1] * direction[1];
+			length = xr_sqrtf((flat + direction[2] * direction[2]));
+			flat = xr_sqrtf(flat);
+			turn = (float)xr_atan2((double)direction[1], (double)direction[0]) - ahead;
+			if (turn > 0.5f * two_pi)
+				turn -= two_pi;
+			else if (turn < -0.5f * two_pi)
+				turn += two_pi;
+			elevation = (float)xr_atan2((double)direction[2], (double)flat) * degrees;
+			for (axis = 0; axis < 3; axis++)
+				direction[axis] /= length;
+			through = 1.0f - haze * (1.0f - xr_fog_sky_through(direction));
+			through = through < 0.0f ? 0.0f : through > 1.0f ? 1.0f : through;
+			share = (unsigned long)(through * 255.0f + 0.5f);
+			vertex->x = left + width * along;
+			vertex->y = top + height * across;
+			vertex->u = 0.5f - (ahead + turn) / two_pi;
+			vertex->v = (PANORAMA_HIGH - elevation) / (PANORAMA_HIGH - PANORAMA_LOW);
+			vertex->color = share << 24 | share << 16 | share << 8 | share;
+		}
+	}
+	for (row = 0; row + 1 < PANORAMA_ROWS; row++)
+	{
+		/* (a row wholly above the picture or behind solid air) */
+		int seen = 0;
+
+		for (column = 0; column < PANORAMA_COLUMNS; column++)
+		{
+			strip[2 * column] = grid[row][column];
+			strip[2 * column + 1] = grid[row + 1][column];
+			seen |= (grid[row][column].v > 0.0f || grid[row + 1][column].v > 0.0f) &&
+				((grid[row][column].color | grid[row + 1][column].color) & 0xFFUL) > 1;
+		}
+		if (!seen)
+			continue;
+		xr_2d_draw(&state, XR_TRIANGLE_STRIP, &strip[0], 2 * PANORAMA_COLUMNS);
+		game.frame_draws++;
+	}
+}
+
 /* ---------- the screen effect */
 
 void xr_game_screen_filter(const float *channels, const float *filter, const float *floor)
@@ -1056,6 +1262,21 @@ void xr_game_screen_filter(const float *channels, const float *filter, const flo
 			boost = channels[0] < -4.0f ? 0.0625f : 1.0f / (1.0f - channels[0] * 0.75f);
 		else if (step < 4)
 			boost *= 1.0f + part * (0.414f + 0.586f * part) * (part > 0.0f ? 1.0f : 0.0f) * (part < 1.0f ? 1.0f : 0.0f);
+	}
+	/* (build 102) The campaign's levels carry their own exposure in their lightmaps, and the picture here is a display's
+	(light to the 1 / 2.2): so many stops are that many divided by 2.2 there. The boost above made the opening's night,
+	three stops up, white. (Names of campaign levels begin with their number.) */
+	if (sky_dome_now && sky_dome_now->map[0] >= '0' && sky_dome_now->map[0] <= '9')
+	{
+		float stops = channels[0] / 2.2f;
+
+		boost = 1.0f;
+		stops = stops < -4.0f ? -4.0f : stops > 2.0f ? 2.0f : stops;
+		for (; stops >= 1.0f; stops -= 1.0f)
+			boost *= 2.0f;
+		for (; stops < 0.0f; stops += 1.0f)
+			boost *= 0.5f;
+		boost *= 1.0f + stops * (0.6565f + 0.3435f * stops);
 	}
 	/* A STAND-IN, until the renderer has the levels' baked lighting and an exposure: a filter that darkens (the
 	main menu's is 0.06, 0.10, 0.24) was made for a view lit and exposed well above one; the view here is its
@@ -2029,6 +2250,9 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 		mesh.blend = XR_BLEND_OPAQUE;
 	if (source->texture_header && source->texture_header != (const void *)-1)
 		mesh.texture = xr_bitmap_texture_capped(source->texture_header, xr_game_sky_layer_now() >= 0.0f ? 512 : mesh_texture_side());
+	/* (build 102) an object's glow from a map too small to draw it with */
+	if (source->illum_kind == 4 && (!mesh.texture || (mesh.texture->width < 64 && mesh.texture->height < 64)))
+		return;
 	/* a glow's own map times its alpha (a screen's "simple with alpha mask" self-illumination): its alpha weighs
 	what is added */
 	if (source->illum_kind == 2 && mesh.blend == XR_BLEND_ADDITIVE)
@@ -2172,18 +2396,21 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 	{
 		/* an instance's own light: a colour a vertex (from the converter: the lightmap's colour in the light
 		buffer's second word), or one colour for all of it */
+		const float light_cap = instance_light_cap();
 		int channel;
 
 		for (channel = 0; channel < 3; channel++)
 		{
 			const float value = mesh.color[channel] * (source->light_scale > 0.0f ? source->light_scale : 1.0f) *
-				light_gain() * (source->light_kind == 3 ? source->light_color[channel] : 1.0f);
+				light_gain() * (source->light_kind != 3 ? 1.0f : source->light_color[channel] > light_cap ? light_cap :
+				source->light_color[channel]);
 
 			mesh.color[channel] = (value > 1.0f ? 1.0f : value) * (source->gloss_set ? polished_tint[channel] : 1.0f);
 		}
-		if (source->light_kind == 2 && source->light_vertices && source->light_stride >= 8)
+		if (source->light_kind == 2 && source->light_vertices && source->light_stride >= 4)
 		{
-			mesh.vertex_colors = (const unsigned char *)source->light_vertices + 4;
+			/* (the colour is the second word, or the only one: h3x_geometry.py, --geometry-light-words) */
+			mesh.vertex_colors = (const unsigned char *)source->light_vertices + (source->light_stride >= 8 ? 4 : 0);
 			mesh.vertex_color_stride = (unsigned long)source->light_stride;
 		}
 		game.mesh_lit++;
@@ -2206,6 +2433,15 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 			const float at[3] = { mesh.nodes[3], mesh.nodes[7], mesh.nodes[11] };
 
 			lamps_at(source->first_person ? xr_view_eye() : at, lamp_light);
+			if (lamps_cutscene && (lamp_light[0] > 0.0f || lamp_light[1] > 0.0f || lamp_light[2] > 0.0f))
+			{
+				float own_light_now[3];
+
+				for (channel = 0; channel < 3; channel++)
+					own_light_now[channel] = light_gain() * (!own ? 0.8f : source->object_light[channel] < OBJECT_LIGHT_FLOOR ?
+						OBJECT_LIGHT_FLOOR : source->object_light[channel]);
+				lamps_on_person(lamp_light, own_light_now);
+			}
 		}
 
 		/* (build 98) the optional shadows: a solid part of an object casts one */
@@ -2472,6 +2708,16 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 		}
 	}
 
+	if (source->channel_set && source->illum_kind && mesh.texture && mesh.combine == XR_COMBINE_MODULATE_2X)
+	{
+		/* (build 102) a glow of three channels (half of each colour is in mesh.color already: the combiners double) */
+		int part, channel;
+
+		for (part = 0; part < 3; part++)
+			for (channel = 0; channel < 3; channel++)
+				mesh.channel_colors[part][channel] = mesh.color[channel] * source->channel_colors[part][channel];
+		mesh.combine = XR_COMBINE_THREE_CHANNEL;
+	}
 	if (source->illum_kind == 3 && mesh.texture && mesh.combine == XR_COMBINE_MODULATE_2X)
 	{
 		/* a meter: the "on" colour where the map's alpha is at most the value (the inverted alpha at least one less
@@ -2547,7 +2793,7 @@ void xr_game_draw_decorators(const struct xr_game_decorators *group)
 	static unsigned long serial;
 	static int logged;
 	struct xr_mesh mesh;
-	float node[3][4], base[3], scale, shade;
+	float node[3][4], base[3], scale, shade, light_cap;
 	long instance, variants;
 	int drawn = 0, channel, lit;
 
@@ -2627,6 +2873,11 @@ void xr_game_draw_decorators(const struct xr_game_decorators *group)
 			shade = 1.0f;
 	}
 	lit = lightmaps_enabled() && group->light_scale0 > 0.0f && group->light_scale1 > 0.0f;
+	light_cap = instance_light_cap();
+	/* (the opening's second shot shows its light 6.5 times over: the area's second scale, 3.27, and an exposure of 2; there
+	the cap itself was full light, and the ivy, whose picture is a bright yellow-green, stood out in the night) */
+	if (light_cap < 1.0f && lit && scale * group->light_scale1 * light_cap > 0.35f)
+		light_cap = 0.35f / (scale * group->light_scale1);
 	for (channel = 0; channel < 3; channel++)
 		base[channel] = scale * 0.5f * light_gain() * shade * (lit ? group->light_scale1 : 0.8f);
 
@@ -2689,6 +2940,7 @@ void xr_game_draw_decorators(const struct xr_game_decorators *group)
 
 					value = index >= 256 ? gamma_table[256] :
 						gamma_table[index] + (gamma_table[index + 1] - gamma_table[index]) * part;
+					value = value > light_cap ? light_cap : value;
 				}
 			}
 			value *= base[channel];

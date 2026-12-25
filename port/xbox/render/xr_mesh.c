@@ -1429,6 +1429,12 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 		xr_state_texture(1, mesh->change_texture, XR_FILTER_LINEAR, mesh->address_u, mesh->address_v);
 		xr_state_combine_change_colors(mesh->change_count, mesh->change_colors);
 	}
+	/* (build 102) a glow of three channels: its colours */
+	else if (combine == XR_COMBINE_THREE_CHANNEL)
+	{
+		xr_state_texture(1, NULL, 0, 0, 0);
+		xr_state_combine_channels(mesh->channel_colors);
+	}
 	/* (mpvis: h3_particle_alpha.py) the alpha map */
 	else if (combine >= XR_COMBINE_ALPHA_MAP && combine <= XR_COMBINE_ALPHA_MAP_PRODUCT_ADD)
 	{
@@ -1553,7 +1559,7 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	/* (build 98) polished metal's mirror, and the dynamic lights that reach the part */
 	if (mesh->gloss_set && mesh->texture && !mesh->texture->linear && mesh->kind != XR_MESH_SKINNED && !shade)
 		gloss_pass(mesh, formats, offsets, lit, fog != XR_FOG_NONE);
-	if (mesh->lamps && xr_lamp_count && mesh->texture && !mesh->texture->linear && mesh->kind != XR_MESH_SKINNED && !shade)
+	if (mesh->lamps && xr_lamp_level_count && mesh->texture && !mesh->texture->linear && mesh->kind != XR_MESH_SKINNED && !shade)
 		lamp_passes(mesh, formats, offsets);
 	if (mesh->caster && xr_shadow_marking)
 		xr_shadows_note(mesh);

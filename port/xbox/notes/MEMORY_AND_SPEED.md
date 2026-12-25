@@ -1,4 +1,4 @@
-# Memory and speed: builds 98 to 100
+# Memory and speed: builds 98 to 102
 
 What the console's programs do to need less memory and less processor time, for whoever changes them next. Everything
 here gives the same game and the same picture as before, unless a line says otherwise. The figures are from the
@@ -122,6 +122,45 @@ load everything is copied.
 - `render/xr_maths.h`: the powers, exponentials and sines of the fog, water and particles use the processor's
   own instructions (F2XM1, FYL2X, FSINCOS). The C library works them out in software, some thousand cycles a call.
   They answer to the last bit or two of a double, and the colours made of them are the same bytes.
+
+## The campaign's big fights (build 102, the 128 MB game) - `nx_pace.c`, `objects.cpp`, `actors.cpp`, `hkPoweredChainSolverUtil.cpp`
+
+A frame costs its game steps (30 a second) and one drawing. At 15 frames a second nearly all the time goes into the steps,
+so that is where most of this is. It works in campaign levels only, and a line in `halo3-xbox.txt` turns each part off.
+
+- Vehicles farther than about 40 m move their wings, wheels and turrets in small steps (`HALO3_XBOX_VEHICLE_POSES=0`: every
+  step). Hands far off are not fitted to the weapon at every step (`HALO3_XBOX_FAR_HANDS=0`).
+- Pilots and drivers farther than about 40 m, and scripted people farther than 60 m, decide every second step
+  (`HALO3_XBOX_AI_DRIVERS=1`, `HALO3_XBOX_AI_SCRIPTED=0`).
+- Limp and carried bodies: Halo lets one joint motor past its strength go at a time and factors the whole chain again for
+  each. Now all of them go at once, with one look a pass (`HALO3_XBOX_CHAIN_PASSES=0`: Halo's way). Their 6x6 matrices
+  are worked out in SSE, with the same bits.
+- The governor (`HALO3_XBOX_GOVERNOR=0`: off): while the game stays under about 22 frames a second, first people farther away
+  think less often, then the distances above shrink, then small plants, props and detailed models give way nearer to the
+  viewer, by up to 30%. It goes back when the game is fast again, and does nothing in cinematics.
+- Cutscenes: Halo runs up to 150 steps in one go to catch up with the sound. When a step takes nearly as long as the time it
+  stands for, that never ends, and the picture stood still for seconds. Now it runs what fits in 120 ms
+  (`HALO3_XBOX_CUTSCENE_BUDGET_MS`), at least 3 steps, and draws.
+
+Measured in the emulator, at the same place in the same fight, against build 101: a step takes 6 to 32% less, a whole frame
+5 to 24% less. Nothing has been measured on a console.
+
+## Waiting for another thread (build 102, the 128 MB game) - `port_abi.h`, `ppc_intrinsics.c`, `resource_swap.cpp`
+
+The console has one processor. A thread that waits in a loop (`pause`, `YieldProcessor`) for a lock that a thread of lower
+priority holds never ends, because the other one never runs: the game stood still, with no exception. All those waits
+sleep now (`nx_spin_wait`). It was met when the network's update and the page reader wanted the same lock. The 64 MB branch
+still has it.
+
+## The campaign's light and skies (build 102, the 128 MB game) - `xr_game.c`, `render_mesh.cpp`, `render_objects.cpp`
+
+- Every part of a level has its own exposure, and an object's light is relative to that of the part it stands in
+  (`port_xbox_object_bsp`). An object that was moved to another place took the old place's light along.
+- The skies are pictures: the converter paints each sky's model as seen from the level (`tools/h3x_skybake.py`), and one
+  quad draws it over the sky's two colours. The models themselves, dozens of blended surfaces, are not in the maps.
+- Self-lit surfaces of Halo's kinds "3 channel" and "from diffuse", and the lamps on weapons, are drawn
+  (`HALO3_XBOX_OBJECT_GLOW`: how far the second go, in units of 3 m; 0: not at all).
+- In cutscenes the lamps that cast shadows light the people too, without the shadows (`HALO3_XBOX_CUTSCENE_LAMPS=0`: off).
 
 ## Two options to try on a real console: the depth buffer
 

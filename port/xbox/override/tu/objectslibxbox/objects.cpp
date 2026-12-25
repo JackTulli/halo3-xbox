@@ -2394,6 +2394,27 @@ void object_compute_origin_matrix(long object_index, const real_point3d *positio
     real_matrix4x3 parent_copy;
     real_matrix4x3 combined_matrix;
     const real_matrix4x3 *left_matrix;
+    if (!parent_matrix && scale == 1.0f && !negate_left)
+    {
+        // (build 102: nearly every object) a move times a turn: the turn with the place in it. The product added 0 to
+        // each number (which makes a -0 a 0), so this does too: the same bits
+        matrix4x3_rotation_from_vectors(&rotation_matrix, forward, up);
+        const real_point3d place = *position;
+        matrix->forward.i = rotation_matrix.forward.i + 0.0f;
+        matrix->forward.j = rotation_matrix.forward.j + 0.0f;
+        matrix->forward.k = rotation_matrix.forward.k + 0.0f;
+        matrix->left.i = rotation_matrix.left.i + 0.0f;
+        matrix->left.j = rotation_matrix.left.j + 0.0f;
+        matrix->left.k = rotation_matrix.left.k + 0.0f;
+        matrix->up.i = rotation_matrix.up.i + 0.0f;
+        matrix->up.j = rotation_matrix.up.j + 0.0f;
+        matrix->up.k = rotation_matrix.up.k + 0.0f;
+        matrix->position.x = place.x + 0.0f;
+        matrix->position.y = place.y + 0.0f;
+        matrix->position.z = place.z + 0.0f;
+        matrix->scale = 1.0f;
+        return;
+    }
     objects_matrix4x3_translation(&translation_matrix, position);
     matrix4x3_rotation_from_vectors(&rotation_matrix, forward, up);
     if (negate_left)
@@ -5899,15 +5920,32 @@ static __forceinline void objects_object_type_move(long object_index)
             part->move(object_index);
     }
 }
-// @address 0x31d560 ?object_move@@YAXJ@Z
+extern "C" int nx_profile_detail;
+static long port_xbox_charge(long type, long part);
+#define PORT_XBOX_PART(part) do { if (nx_profile_detail) port_xbox_charge(-1, part); } while (0)
+static void object_move_body(long object_index);
 void object_move(long object_index)
+{
+    if (!nx_profile_detail)
+        return object_move_body(object_index);
+    const long before = port_xbox_charge(object_header_get(object_index)->object_type & 15, 7);
+    object_move_body(object_index);
+    port_xbox_charge(before >> 8, before & 255);
+}
+// @address 0x31d560 ?object_move@@YAXJ@Z
+static long s_port_xbox_carried = -1;       // (build 102) the biped whose matrices were just carried along (HALO3_XBOX_POSE_CARRY)
+static void object_move_body(long object_index)
 {
     s_object_header *header = object_header_get(object_index);
     object_datum *object = header->datum;
+    bool carried = false;
     if (object->havok_component_index != -1)
         object_respond_to_physics(object_index);
+    PORT_XBOX_PART(8);
     if (!((1 << header->object_type) & 0x1080)) {
         object_compute_node_matrices_non_recursive(object_index);
+        carried = s_port_xbox_carried == object_index;
+        s_port_xbox_carried = -1;
     } else if (object->havok_component_index != -1 && objects_physics_flags_test(object, 7)) {
         c_havok_component *component = objects_havok_component_get(object->havok_component_index);
         if (objects_havok_has_dynamic_bodies(component)) {
@@ -5916,7 +5954,9 @@ void object_move(long object_index)
             component->body_slam_object_node_matrices(&simulation_controlled_nodes, 0.0f);
         }
     }
+    PORT_XBOX_PART(9);
     objects_object_type_move(object_index);
+    PORT_XBOX_PART(10);
     objects_physics_flags_set(&object->physics_flags, 1, objects_physics_flags_test(object, 2));
     objects_physics_flags_set(&object->physics_flags, 2, false);
     if (objects_havok_last_state_reset_time_get() != game_time_get()) {
@@ -5928,7 +5968,10 @@ void object_move(long object_index)
         object_connect_lights_recursive(object_index, true, true, false, false);
     for (long child_index = object->first_child_object_index; child_index != -1; child_index = object_get(child_index)->next_object_index)
         object_move(child_index);
-    object_postprocess_node_matrices(object_index);
+    PORT_XBOX_PART(11);
+    // (build 102: matrices carried along hold what this set in them with the pose: the hands on the weapon)
+    if (!carried)
+        object_postprocess_node_matrices(object_index);
 }
 
 // 0x31d8d0
@@ -6014,6 +6057,7 @@ static __forceinline void objects_postprocess_biped_node_matrices(long object_in
 extern "C" char *port_xbox_getenv(const char *name);
 extern "C" void nx_print(const char *text);
 extern "C" int snprintf(char *buffer, size_t count, const char *format, ...);
+extern "C" int nx_ab_phase;     // (port/xbox/src/nx.h: 1, or the phase of an A/B run)
 
 #define PORT_XBOX_POSE_SLOTS 2048
 
@@ -6035,7 +6079,25 @@ static struct
     long pose_tick[PORT_XBOX_POSE_SLOTS];    // ... and on which tick
     long report_tick;
     unsigned long steps, skipped, vehicle_steps, poses_built, poses_kept;
+    // (build 102)
+    float vehicle_near;         // HALO3_XBOX_VEHICLE_POSES: vehicles past it work out their pose less often too; 0: never
+    bool mixing;                // HALO3_XBOX_POSE_MIXING
+    long player_roots[4];       // what the players ride in
+    bool unseen;                // HALO3_XBOX_UNSEEN_TICKS: a tick no frame shows works out no pose
+    bool far_from_players;      // what port_xbox_pose_every found last
+    unsigned long riders_late;
+    float near_now, step_now, vehicle_near_now;     // the distances this tick (nx_pace_strain: closer when the frames are slow)
+    long most_now;
+    unsigned long vehicles_built, vehicles_kept;
 } s_port_xbox_lod;
+
+static unsigned long s_port_xbox_held_carried, s_port_xbox_held_built;      // (build 102: port_xbox_held_matrices)
+static unsigned long s_port_xbox_rides;     // (build 102: port_xbox_ride_matrices)
+extern "C" int nx_pace_strain;      // (nx_pace.c, HALO3_XBOX_GOVERNOR: 0 to 3, how slow the frames are)
+extern "C" int nx_ticks_left;       // (nx_pace.c: the ticks still to run before the next frame is drawn)
+extern "C" int nx_pace_eases;       // (nx_pace.c: whether slow frames may ease the drawing)
+extern "C" unsigned long port_xbox_aims[3];     // (units.cpp)
+extern "C" unsigned long port_xbox_sphere_tests[3];     // (hkGskBaseAgent.cpp)
 
 static long port_xbox_lod_setting(const char *name, long fallback)
 {
@@ -6046,6 +6108,19 @@ static long port_xbox_lod_setting(const char *name, long fallback)
     for (; *text >= '0' && *text <= '9' && value < 100000; text++)
         value = value * 10 + (*text - '0');
     return value;
+}
+
+// (build 102) the object at the top of what this one rides on or is held by
+static long port_xbox_lod_root(long object_index)
+{
+    for (long guard = 0; guard < 16; guard++)
+    {
+        const long parent = ((object_datum *)object_get_and_verify_type(object_index, -1))->parent_object_index;
+        if (parent == -1)
+            break;
+        object_index = parent;
+    }
+    return object_index;
 }
 
 // the tick's players (where their bodies are, whether one sits in a vehicle), once a tick
@@ -6071,6 +6146,9 @@ static void port_xbox_lod_snapshot()
             s_port_xbox_lod.animation_most = 2;
         if (s_port_xbox_lod.animation_most > 15)
             s_port_xbox_lod.animation_most = 15;
+        s_port_xbox_lod.vehicle_near = (float)port_xbox_lod_setting("HALO3_XBOX_VEHICLE_POSES", 12);
+        s_port_xbox_lod.unseen = port_xbox_lod_setting("HALO3_XBOX_UNSEEN_TICKS", 1) != 0;
+        s_port_xbox_lod.mixing = port_xbox_lod_setting("HALO3_XBOX_POSE_MIXING", 1) != 0;
         s_port_xbox_lod.report_tick = tick;
         s_port_xbox_lod.read = true;
         char line[300];
@@ -6082,8 +6160,16 @@ static void port_xbox_lod_snapshot()
         nx_print(line);
     }
     s_port_xbox_lod.tick = tick;
+    {
+        const long strain = nx_ab_phase ? nx_pace_strain : 0;
+        s_port_xbox_lod.near_now = s_port_xbox_lod.animation_near * (strain > 2 ? 0.8f : 1.0f);
+        s_port_xbox_lod.vehicle_near_now = s_port_xbox_lod.vehicle_near * (1.0f - 0.15f * (float)strain);
+        s_port_xbox_lod.step_now = s_port_xbox_lod.animation_step * (strain > 2 ? 0.4f : 1.0f - 0.25f * (float)strain);
+        s_port_xbox_lod.most_now = s_port_xbox_lod.animation_most + strain;
+    }
     s_port_xbox_lod.campaign = game_is_campaign();
     s_port_xbox_lod.cinematic = cinematic_in_progress();
+    nx_pace_eases = s_port_xbox_lod.campaign && !s_port_xbox_lod.cinematic;
     s_port_xbox_lod.player_in_vehicle = false;
     s_port_xbox_lod.player_count = 0;
     for (long player_index = ::data_next_index(player_data, -1); player_index != -1;
@@ -6096,6 +6182,7 @@ static void port_xbox_lod_snapshot()
         if (unit->parent_object_index != -1)
             s_port_xbox_lod.player_in_vehicle = true;
         s_port_xbox_lod.player_units[s_port_xbox_lod.player_count] = player->unit_index;
+        s_port_xbox_lod.player_roots[s_port_xbox_lod.player_count] = port_xbox_lod_root(player->unit_index);
         object_get_origin(player->unit_index, &s_port_xbox_lod.players[s_port_xbox_lod.player_count]);
         s_port_xbox_lod.player_count++;
     }
@@ -6103,15 +6190,25 @@ static void port_xbox_lod_snapshot()
     {
         if (s_port_xbox_lod.steps + s_port_xbox_lod.skipped + s_port_xbox_lod.poses_built + s_port_xbox_lod.poses_kept)
         {
-            char line[300];
+            char line[700];
             snprintf(line, sizeof(line), "halo3-xbox: campaign level of detail: physics stepped on %lu ticks, put off on "
-                "%lu (%lu steps at full rate with a player in a vehicle); biped poses worked out %lu times, kept %lu\n",
+                "%lu (%lu steps at full rate with a player in a vehicle); biped poses worked out %lu times, kept %lu; what they "
+                "hold worked out %lu times, carried %lu; vehicles' poses %lu, kept %lu; units' aims worked out %lu times, at rest %lu, "
+                "put off %lu; far riders a tick late %lu, moved with their seats (and what they hold) %lu; "
+                "wheels against %lu surfaces, %lu out of reach (%lu wrongly)\n",
                 s_port_xbox_lod.steps, s_port_xbox_lod.skipped, s_port_xbox_lod.vehicle_steps,
-                s_port_xbox_lod.poses_built, s_port_xbox_lod.poses_kept);
+                s_port_xbox_lod.poses_built, s_port_xbox_lod.poses_kept, s_port_xbox_held_built, s_port_xbox_held_carried,
+                s_port_xbox_lod.vehicles_built, s_port_xbox_lod.vehicles_kept, port_xbox_aims[0], port_xbox_aims[1],
+                port_xbox_aims[2], s_port_xbox_lod.riders_late, s_port_xbox_rides,
+                port_xbox_sphere_tests[0], port_xbox_sphere_tests[1], port_xbox_sphere_tests[2]);
             nx_print(line);
         }
         s_port_xbox_lod.steps = s_port_xbox_lod.skipped = s_port_xbox_lod.vehicle_steps = 0;
         s_port_xbox_lod.poses_built = s_port_xbox_lod.poses_kept = 0;
+        s_port_xbox_held_built = s_port_xbox_held_carried = s_port_xbox_rides = 0;
+        port_xbox_sphere_tests[0] = port_xbox_sphere_tests[1] = port_xbox_sphere_tests[2] = 0;
+        s_port_xbox_lod.vehicles_built = s_port_xbox_lod.vehicles_kept = 0;
+        port_xbox_aims[0] = port_xbox_aims[1] = port_xbox_aims[2] = s_port_xbox_lod.riders_late = 0;
         s_port_xbox_lod.report_tick = tick;
     }
 }
@@ -6142,12 +6239,123 @@ extern "C" float port_xbox_physics_step_length(float tick_length)
     return length;
 }
 
+static bool port_xbox_lod_is_player(long object_index)
+{
+    for (short index = 0; index < s_port_xbox_lod.player_count; index++)
+        if (s_port_xbox_lod.player_units[index] == object_index)
+            return true;
+    return false;
+}
+
+// (build 102) every how many ticks this biped or vehicle works out its pose, by its distance from the players: 1 near
+// them. Vehicles: HALO3_XBOX_VEHICLE_POSES (0: every tick, as build 101), and never one that carries a player
+static long port_xbox_pose_every(long object_index, long object_type, const object_datum *object)
+{
+    if (object_type == 1 && (s_port_xbox_lod.vehicle_near <= 0.0f || !nx_ab_phase))
+        return 1;
+    const long root = object_type == 1 ? port_xbox_lod_root(object_index) : -1;
+    real_point3d place = object->position;
+    if (object_type == 1)
+        place = object->bounding_center;
+    else if (object->parent_object_index != -1)     // (a rider's position is its place in the seat)
+        place = ((const real_matrix4x3 *)((const char *)object + object->node_matrices.offset))->position;
+    s_port_xbox_lod.far_from_players = false;
+    float nearest = 1.0e30f;
+    for (short index = 0; index < s_port_xbox_lod.player_count; index++)
+    {
+        if (s_port_xbox_lod.player_units[index] == object_index || (root != -1 && s_port_xbox_lod.player_roots[index] == root))
+            return 1;
+        float dx = place.x - s_port_xbox_lod.players[index].x;
+        float dy = place.y - s_port_xbox_lod.players[index].y;
+        float dz = place.z - s_port_xbox_lod.players[index].z;
+        float distance = dx * dx + dy * dy + dz * dz;
+        if (distance < nearest)
+            nearest = distance;
+    }
+    // (HALO3_XBOX_UNSEEN_TICKS=1, the default) below 30 frames a second two ticks run before each frame, and nobody sees what
+    // the first one leaves: a pose waits for the tick that is drawn
+    const long wait = nx_ticks_left > 0 && s_port_xbox_lod.unseen && nx_ab_phase ? 1 : 0;
+    float reach = object_type == 1 ? s_port_xbox_lod.vehicle_near_now + object->bounding_radius : s_port_xbox_lod.near_now;
+    if (!(nearest > reach * reach))
+        return 1 + wait;
+    s_port_xbox_lod.far_from_players = true;
+    // every second tick past NEAR, one tick less often each STEP farther (squared distances: no square root)
+    long every = 2;
+    reach += s_port_xbox_lod.step_now;
+    while (every < s_port_xbox_lod.most_now && nearest > reach * reach)
+    {
+        every++;
+        reach += s_port_xbox_lod.step_now;
+    }
+    return every + wait;
+}
+
+// (build 102) how far this object is from the nearest player (squared world units), for what need not be exact far away:
+// 0 outside the campaign, with no player there, and for what a player rides
+extern "C" float port_xbox_player_distance_squared(long object_index)
+{
+    port_xbox_lod_snapshot();
+    if (!s_port_xbox_lod.campaign || s_port_xbox_lod.player_count == 0)
+        return 0.0f;
+    const object_datum *object = (const object_datum *)object_get_and_verify_type(object_index, -1);
+    const long root = port_xbox_lod_root(object_index);
+    float nearest = 1.0e30f;
+    for (short index = 0; index < s_port_xbox_lod.player_count; index++)
+    {
+        if (s_port_xbox_lod.player_roots[index] == root)
+            return 0.0f;
+        float dx = object->bounding_center.x - s_port_xbox_lod.players[index].x;
+        float dy = object->bounding_center.y - s_port_xbox_lod.players[index].y;
+        float dz = object->bounding_center.z - s_port_xbox_lod.players[index].z;
+        float distance = dx * dx + dy * dy + dz * dz;
+        if (distance < nearest)
+            nearest = distance;
+    }
+    return nearest;
+}
+
+// (build 102) whether this unit's pose is not worked out this tick, asked before it would be: what only its next pose
+// shows (unit_post_update: the weights and the aim of its overlays) waits with it. HALO3_XBOX_POSE_MIXING=0: it does not
+extern "C" bool port_xbox_pose_waits(long object_index)
+{
+    if (!nx_ab_phase)
+        return false;
+    port_xbox_lod_snapshot();
+    if (!s_port_xbox_lod.mixing || !s_port_xbox_lod.animation_lod || !s_port_xbox_lod.campaign || s_port_xbox_lod.cinematic ||
+        s_port_xbox_lod.player_count == 0)
+        return false;
+    const long type = object_header_get(object_index)->object_type;
+    const long slot = (object_index & 0xFFFF) & (PORT_XBOX_POSE_SLOTS - 1);
+    if (type > 1 || s_port_xbox_lod.pose_object[slot] != object_index)
+        return false;
+    const long since = s_port_xbox_lod.tick - s_port_xbox_lod.pose_tick[slot];
+    return since > 0 && since < port_xbox_pose_every(object_index, type, (object_datum *)object_get_and_verify_type(object_index, -1));
+}
+
+// the same for a unit past HALO3_XBOX_ANIMATION_NEAR (a near one's pose waits only for the tick that is drawn)
+extern "C" bool port_xbox_far_pose_waits(long object_index)
+{
+    return port_xbox_pose_waits(object_index) && s_port_xbox_lod.far_from_players;
+}
+
+// (build 102, HALO3_XBOX_UNSEEN_TICKS) a far driver, gunner or passenger whose pose is kept stays where its seat was on the
+// last tick when no frame shows this one: its node matrices would follow the vehicle's, all fifty of them
+static bool port_xbox_rider_late(long object_index, long object_type, const object_datum *object)
+{
+    if (object_type != 0 || object->parent_object_index == -1 || nx_ticks_left <= 0 || !s_port_xbox_lod.unseen ||
+        !port_xbox_far_pose_waits(object_index))
+        return false;
+    s_port_xbox_lod.riders_late++;
+    return true;
+}
+
 // whether a biped keeps the pose it has this tick (object_compute_node_matrices_non_recursive); keeping it, its
 // render-only-nodes flag goes back to what the last pose left
 static bool port_xbox_object_keeps_pose(long object_index, long object_type, bool scratch_orientations, bool render_only_before)
 {
-    // (only a biped, and only one whose pose is kept in the object: without stored orientations there is nothing to keep)
-    if (scratch_orientations || object_type != 0)
+    // (only a biped or a vehicle, and only one whose pose is kept in the object: without stored orientations there is
+    // nothing to keep)
+    if (scratch_orientations || object_type > 1)
         return false;
     port_xbox_lod_snapshot();
     if (!s_port_xbox_lod.animation_lod || !s_port_xbox_lod.campaign || s_port_xbox_lod.cinematic ||
@@ -6162,44 +6370,257 @@ static bool port_xbox_object_keeps_pose(long object_index, long object_type, boo
     const c_model_animation *animation = objects_animation_manager_get_state_animation(manager);
     if (!animation || animation->animation_is_world_relative())
         return false;
-    float nearest = 1.0e30f;
-    for (short index = 0; index < s_port_xbox_lod.player_count; index++)
-    {
-        if (s_port_xbox_lod.player_units[index] == object_index)
-            return false;
-        float dx = object->position.x - s_port_xbox_lod.players[index].x;
-        float dy = object->position.y - s_port_xbox_lod.players[index].y;
-        float dz = object->position.z - s_port_xbox_lod.players[index].z;
-        float distance = dx * dx + dy * dy + dz * dz;
-        if (distance < nearest)
-            nearest = distance;
-    }
+    const long every = port_xbox_pose_every(object_index, object_type, object);
+    if (every == 1 && object_type == 0 && port_xbox_lod_is_player(object_index))
+        return false;
     long slot = (object_index & 0xFFFF) & (PORT_XBOX_POSE_SLOTS - 1);
     long tick = s_port_xbox_lod.tick;
-    bool known = s_port_xbox_lod.pose_object[slot] == object_index;
-    float reach = s_port_xbox_lod.animation_near;
-    if (known && nearest > reach * reach)
+    if (every > 1 && s_port_xbox_lod.pose_object[slot] == object_index)
     {
-        // every second tick past NEAR, one tick less often each STEP farther (squared distances: no square root)
-        long every = 2;
-        reach += s_port_xbox_lod.animation_step;
-        while (every < s_port_xbox_lod.animation_most && nearest > reach * reach)
-        {
-            every++;
-            reach += s_port_xbox_lod.animation_step;
-        }
         long since = tick - s_port_xbox_lod.pose_tick[slot];
         if (since >= 0 && since < every)
         {
             objects_flags_set(&object->flags, 30, render_only_before);
-            s_port_xbox_lod.poses_kept++;
+            if (object_type == 0)
+                s_port_xbox_lod.poses_kept++;
+            else
+                s_port_xbox_lod.vehicles_kept++;
             return true;
         }
     }
     s_port_xbox_lod.pose_object[slot] = object_index;
     s_port_xbox_lod.pose_tick[slot] = tick;
-    s_port_xbox_lod.poses_built++;
+    if (object_type == 0)
+        s_port_xbox_lod.poses_built++;
+    else
+        s_port_xbox_lod.vehicles_built++;
     return false;
+}
+
+// (build 102) HALO3_XBOX_POSE_CARRY=1 (default; 0: as build 101): a biped that keeps its pose keeps its node matrices as
+// well. Only its body moved since they were made, so they move with it: the same step for every node (a few additions
+// each instead of a turn worked out from its orientation and a matrix product), or, when the body turned by more than
+// about a degree and a half, one turn for all of them. The feet set on the ground (biped_adjust_node_matrices: four
+// markers found by name and two legs bent) go along and are set again with the next pose, at most
+// HALO3_XBOX_ANIMATION_MOST ticks later. Only matrices of this tick or the last one are carried (a checkpoint, a gap or
+// another object in the slot: worked out anew). In The Covenant 21 of 28 bipeds keep their pose on a tick.
+#define PORT_XBOX_CARRY_SLOTS 128
+
+static struct s_port_xbox_carry
+{
+    long object_index, tick;        // whose matrices these stand for, and the tick they were last right on
+    real_point3d position;          // where the body was, and which way it faced, when they were made or last carried
+    real_vector3d forward, up;
+    float scale;
+} s_port_xbox_carry[PORT_XBOX_CARRY_SLOTS];     // 6 KB
+
+static bool port_xbox_carry_on()
+{
+    static signed char on = -1;
+    if (on < 0)
+        on = port_xbox_lod_setting("HALO3_XBOX_POSE_CARRY", 1) != 0;
+    return on != 0 && nx_ab_phase != 0;
+}
+
+static void port_xbox_carry_set(struct s_port_xbox_carry *carry, long object_index, const object_datum *object)
+{
+    carry->object_index = object_index;
+    carry->tick = game_time_get();
+    carry->position = object->position;
+    carry->forward = object->forward;
+    carry->up = object->up;
+    carry->scale = object->scale;
+}
+
+// what a biped holds or wears goes along with it: the step its body last took, and for each such object the state of the
+// body its own matrices were right for
+static struct
+{
+    long object_index, tick;
+    bool turned;
+    real_point3d position;          // the body's state before the step (s_port_xbox_carry's)
+    real_vector3d forward, up;
+    real_vector3d move;             // the step: a move, or a turn
+    real_matrix4x3 turn;
+} s_port_xbox_step = { -1 };
+
+#define PORT_XBOX_HELD_SLOTS 128
+
+static struct s_port_xbox_held
+{
+    long object_index, tick, parent_object_index;
+    short parent_node_index;
+    real_point3d position;          // the object's own place on the body
+    real_vector3d forward, up;
+    float scale;
+    real_point3d body_position;     // the body's state its matrices are right for
+    real_vector3d body_forward, body_up;
+} s_port_xbox_held[PORT_XBOX_HELD_SLOTS];       // 12 KB
+
+static __forceinline bool port_xbox_same(const void *a, const void *b)      // three numbers, bit for bit
+{
+    const long *x = (const long *)a, *y = (const long *)b;
+    return ((x[0] ^ y[0]) | (x[1] ^ y[1]) | (x[2] ^ y[2])) == 0;
+}
+
+static void port_xbox_held_set(long object_index, const object_datum *object)
+{
+    const struct s_port_xbox_carry *body = &s_port_xbox_carry[(object->parent_object_index & 0xFFFF) % PORT_XBOX_CARRY_SLOTS];
+    struct s_port_xbox_held *held = &s_port_xbox_held[(object_index & 0xFFFF) % PORT_XBOX_HELD_SLOTS];
+    s_port_xbox_held_built++;
+    if (body->object_index != object->parent_object_index || body->tick != game_time_get())
+    {
+        if (held->object_index == object_index)
+            held->object_index = -1;
+        return;
+    }
+    held->object_index = object_index;
+    held->tick = body->tick;
+    held->parent_object_index = object->parent_object_index;
+    held->parent_node_index = object->parent_node_index;
+    held->position = object->position;
+    held->forward = object->forward;
+    held->up = object->up;
+    held->scale = object->scale;
+    held->body_position = body->position;
+    held->body_forward = body->forward;
+    held->body_up = body->up;
+}
+
+static bool port_xbox_held_matrices(long object_index, const object_datum *object, real_matrix4x3 *matrices, long count)
+{
+    struct s_port_xbox_held *held = &s_port_xbox_held[(object_index & 0xFFFF) % PORT_XBOX_HELD_SLOTS];
+    const long tick = game_time_get();
+    if (s_port_xbox_step.object_index != object->parent_object_index || s_port_xbox_step.tick != tick ||
+        held->object_index != object_index || (unsigned long)(tick - held->tick) > 1 ||
+        held->parent_object_index != object->parent_object_index || held->parent_node_index != object->parent_node_index ||
+        held->scale != object->scale || !port_xbox_same(&held->position, &object->position) ||
+        !port_xbox_same(&held->forward, &object->forward) || !port_xbox_same(&held->up, &object->up) ||
+        !port_xbox_same(&held->body_position, &s_port_xbox_step.position) ||
+        !port_xbox_same(&held->body_forward, &s_port_xbox_step.forward) ||
+        !port_xbox_same(&held->body_up, &s_port_xbox_step.up))
+        return false;
+    if (s_port_xbox_step.turned)
+        for (long index = 0; index < count; index++)
+            matrix4x3_compute_product(&s_port_xbox_step.turn, &matrices[index], &matrices[index]);
+    else
+        for (long index = 0; index < count; index++)
+        {
+            matrices[index].position.x += s_port_xbox_step.move.i;
+            matrices[index].position.y += s_port_xbox_step.move.j;
+            matrices[index].position.z += s_port_xbox_step.move.k;
+        }
+    const struct s_port_xbox_carry *body = &s_port_xbox_carry[(object->parent_object_index & 0xFFFF) % PORT_XBOX_CARRY_SLOTS];
+    held->tick = tick;
+    held->body_position = body->position;
+    held->body_forward = body->forward;
+    held->body_up = body->up;
+    s_port_xbox_held_carried++;
+    return true;
+}
+
+// a rider (a driver, gunner or passenger) that keeps its pose goes along with its seat, and what it holds with its hand:
+// every node by the one turn from where the seat's (the hand's) node was to where it is now
+#define PORT_XBOX_RIDE_SLOTS 64
+
+static struct s_port_xbox_ride
+{
+    long object_index, tick, parent_object_index;
+    short parent_node_index;
+    real_point3d position;          // the object's own place on that node
+    real_vector3d forward, up;
+    float scale;
+    real_matrix4x3 parent;          // the node its matrices are right for
+} s_port_xbox_ride[PORT_XBOX_RIDE_SLOTS];       // 7 KB
+
+static struct { long object_index, tick; } s_port_xbox_rider = { -1 };      // the last rider that went along
+
+static void port_xbox_ride_set(long object_index, const object_datum *object, const real_matrix4x3 *parent)
+{
+    struct s_port_xbox_ride *ride = &s_port_xbox_ride[(object_index & 0xFFFF) % PORT_XBOX_RIDE_SLOTS];
+    ride->object_index = object_index;
+    ride->tick = game_time_get();
+    ride->parent_object_index = object->parent_object_index;
+    ride->parent_node_index = object->parent_node_index;
+    ride->position = object->position;
+    ride->forward = object->forward;
+    ride->up = object->up;
+    ride->scale = object->scale;
+    ride->parent = *parent;
+}
+
+static bool port_xbox_ride_matrices(long object_index, const object_datum *object, const real_matrix4x3 *parent,
+    real_matrix4x3 *matrices, long count)
+{
+    struct s_port_xbox_ride *ride = &s_port_xbox_ride[(object_index & 0xFFFF) % PORT_XBOX_RIDE_SLOTS];
+    const long tick = game_time_get();
+    if (!port_xbox_carry_on() || ride->object_index != object_index || (unsigned long)(tick - ride->tick) > 1 ||
+        ride->parent_object_index != object->parent_object_index || ride->parent_node_index != object->parent_node_index ||
+        ride->scale != object->scale || !port_xbox_same(&ride->position, &object->position) ||
+        !port_xbox_same(&ride->forward, &object->forward) || !port_xbox_same(&ride->up, &object->up))
+        return false;
+    ride->tick = tick;
+    if (memcmp(&ride->parent, parent, sizeof(ride->parent)) != 0)
+    {
+        real_matrix4x3 before, turn;
+        matrix4x3_inverse(&ride->parent, &before);
+        matrix4x3_compute_product(parent, &before, &turn);
+        for (long index = 0; index < count; index++)
+            matrix4x3_compute_product(&turn, &matrices[index], &matrices[index]);
+        ride->parent = *parent;
+    }
+    s_port_xbox_rides++;
+    return true;
+}
+
+static bool port_xbox_carry_matrices(long object_index, object_datum *object, real_matrix4x3 *matrices, long count)
+{
+    struct s_port_xbox_carry *carry = &s_port_xbox_carry[(object_index & 0xFFFF) % PORT_XBOX_CARRY_SLOTS];
+    if (!port_xbox_carry_on() || carry->object_index != object_index || object->parent_object_index != -1 ||
+        (unsigned long)(game_time_get() - carry->tick) > 1 || carry->scale != object->scale)
+        return false;
+    s_port_xbox_step.object_index = object_index;
+    s_port_xbox_step.tick = game_time_get();
+    s_port_xbox_step.position = carry->position;
+    s_port_xbox_step.forward = carry->forward;
+    s_port_xbox_step.up = carry->up;
+    const float still = 0.9997f;
+    if (dot_product3d(&carry->forward, &object->forward) < still || dot_product3d(&carry->up, &object->up) < still)
+    {
+        const bool mirrored = (bool)((object->flags >> 10) & 1);
+        real_matrix4x3 before, now, turn;
+        object_compute_origin_matrix(object_index, &carry->position, &carry->forward, &carry->up, object->scale, mirrored,
+            NULL, false, &before);
+        object_compute_origin_matrix(object_index, &object->position, &object->forward, &object->up, object->scale,
+            mirrored, NULL, false, &now);
+        matrix4x3_inverse(&before, &before);
+        matrix4x3_compute_product(&now, &before, &turn);
+        for (long index = 0; index < count; index++)
+            matrix4x3_compute_product(&turn, &matrices[index], &matrices[index]);
+        s_port_xbox_step.turned = true;
+        s_port_xbox_step.turn = turn;
+        port_xbox_carry_set(carry, object_index, object);
+        return true;
+    }
+    const float x = object->position.x - carry->position.x;
+    const float y = object->position.y - carry->position.y;
+    const float z = object->position.z - carry->position.z;
+    s_port_xbox_step.turned = false;
+    s_port_xbox_step.move.i = x;
+    s_port_xbox_step.move.j = y;
+    s_port_xbox_step.move.k = z;
+    if (x != 0.0f || y != 0.0f || z != 0.0f)
+    {
+        for (long index = 0; index < count; index++)
+        {
+            matrices[index].position.x += x;
+            matrices[index].position.y += y;
+            matrices[index].position.z += z;
+        }
+        carry->position = object->position;
+    }
+    carry->tick = game_time_get();
+    return true;
 }
 
 void object_compute_node_matrices_non_recursive(long object_index)
@@ -6234,6 +6655,7 @@ void object_compute_node_matrices_non_recursive(long object_index)
             bool parent_mirrored = false;
             bool world_relative = false;
             bool node_orientations_initialized = false;
+            bool pose_kept = false, root_changed = false;       // (build 102)
             real_orientation *node_orientations;
             if (object_can_interpolate(object_index)) {
                 node_orientations = (real_orientation *)((char *)object + object->node_orientations.offset);
@@ -6243,12 +6665,34 @@ void object_compute_node_matrices_non_recursive(long object_index)
                 use_render_only_node_flags = false;
             }
             if (object->parent_object_index != -1) {
+                if (simulation_controlled_nodes.is_clear() && port_xbox_rider_late(object_index, definition->object_type, object)) {
+                    objects_flags_set(&object->flags, 30, render_only_before);
+                    s_port_xbox_carried = object_index;
+                    struct s_port_xbox_ride *ride = &s_port_xbox_ride[(object_index & 0xFFFF) % PORT_XBOX_RIDE_SLOTS];
+                    if (ride->object_index == object_index && (unsigned long)(game_time_get() - ride->tick) <= 1)
+                        ride->tick = game_time_get();
+                    s_port_xbox_rider.object_index = object_index;
+                    s_port_xbox_rider.tick = game_time_get();
+                    return;
+                }
+                // (build 102) held by a biped that kept its pose: along with it
+                if (definition->object_type != 0 && simulation_controlled_nodes.is_clear() &&
+                    port_xbox_held_matrices(object_index, object, node_matrices, node_matrices_count)) {
+                    objects_flags_set(&object->flags, 30, render_only_before);
+                    return;
+                }
                 parent_matrix = objects_get_node_matrix(object->parent_object_index, object->parent_node_index);
                 parent_mirrored = (bool)((((object_datum *)object_get_and_verify_type(object->parent_object_index, -1))->flags >> 10) & 1);
+                if (definition->object_type != 0 && simulation_controlled_nodes.is_clear() &&
+                    s_port_xbox_rider.object_index == object->parent_object_index && s_port_xbox_rider.tick == game_time_get() &&
+                    port_xbox_ride_matrices(object_index, object, parent_matrix, node_matrices, node_matrices_count)) {
+                    objects_flags_set(&object->flags, 30, render_only_before);
+                    return;
+                }
             }
             if (!objects_node_orientations_frozen(object_index)
                 && !((1 << definition->object_type) & 1 && motor_system_is_relaxed(object_index) != 0 && !objects_biped_flags_test(object_index, 9))
-                && !port_xbox_object_keeps_pose(object_index, definition->object_type, node_orientations_initialized, render_only_before)) {
+                && !(pose_kept = port_xbox_object_keeps_pose(object_index, definition->object_type, node_orientations_initialized, render_only_before))) {
                 if (!node_orientations_initialized)
                     object_initialize_node_orientations((s_objects_element_array *)render_model, node_matrices_count, (char (*)[32])node_orientations);
                 if (objects_has_animation_manager(object_index)) {
@@ -6273,6 +6717,20 @@ void object_compute_node_matrices_non_recursive(long object_index)
                             world_relative = objects_animation_manager_get_state_animation(animation_manager)->animation_is_world_relative();
                     }
                 }
+            }
+            if (pose_kept && simulation_controlled_nodes.is_clear() &&
+                port_xbox_carry_matrices(object_index, object, node_matrices, node_matrices_count))
+            {
+                s_port_xbox_carried = object_index;
+                return;
+            }
+            if (pose_kept && definition->object_type == 0 && parent_matrix && simulation_controlled_nodes.is_clear() &&
+                port_xbox_ride_matrices(object_index, object, parent_matrix, node_matrices, node_matrices_count))
+            {
+                s_port_xbox_carried = object_index;
+                s_port_xbox_rider.object_index = object_index;
+                s_port_xbox_rider.tick = game_time_get();
+                return;
             }
             if (render_model->nodes.count == 0)
                 node_orientations[0] = *global_identity_orientation;
@@ -6299,7 +6757,9 @@ void object_compute_node_matrices_non_recursive(long object_index)
                         parent_matrix, parent_mirrored, &origin_matrix);
                     matrix4x3_multiply_by_orientation(&origin_matrix, &node_orientations[0], &node_matrices[0]);
                 }
+                const real_matrix4x3 root_before = node_matrices[0];
                 object_type_preprocess_root_node_matrix(object_index, &node_matrices[0]);
+                root_changed = memcmp(&root_before, &node_matrices[0], sizeof(root_before)) != 0;
             }
             if (render_model->nodes.count > 1) {
                 long prefetch_size = render_model->nodes.count * sizeof(real_matrix4x3);
@@ -6322,6 +6782,31 @@ void object_compute_node_matrices_non_recursive(long object_index)
                 }
             }
             objects_postprocess_biped_node_matrices(object_index, node_matrices_count, node_matrices);
+            if (definition->object_type == 0 && port_xbox_carry_on())
+            {
+                // (what port_xbox_carry_matrices may move along next tick: a body standing by itself, placed by the game
+                // alone)
+                struct s_port_xbox_carry *carry = &s_port_xbox_carry[(object_index & 0xFFFF) % PORT_XBOX_CARRY_SLOTS];
+                if (!world_relative && !root_changed && !parent_matrix && !(object->flags_d6 & 1) &&
+                    simulation_controlled_nodes.is_clear())
+                    port_xbox_carry_set(carry, object_index, object);
+                else if (carry->object_index == object_index)
+                    carry->object_index = -1;
+                struct s_port_xbox_ride *ride = &s_port_xbox_ride[(object_index & 0xFFFF) % PORT_XBOX_RIDE_SLOTS];
+                if (parent_matrix && !world_relative && !root_changed && !(object->flags_d6 & 1) &&
+                    simulation_controlled_nodes.is_clear())
+                    port_xbox_ride_set(object_index, object, parent_matrix);
+                else if (ride->object_index == object_index)
+                    ride->object_index = -1;
+            }
+            else if (parent_matrix && !world_relative && !root_changed && !(object->flags_d6 & 1) && port_xbox_carry_on() &&
+                simulation_controlled_nodes.is_clear())
+            {
+                port_xbox_held_set(object_index, object);
+                const s_object_header *holder = object_header_get(object->parent_object_index);
+                if (holder->object_type == 0 && holder->datum->parent_object_index != -1)
+                    port_xbox_ride_set(object_index, object, parent_matrix);
+            }
             success = true;
         }
     }
@@ -6662,6 +7147,7 @@ void objects_move()
 }
 
 
+static void port_xbox_types_report();
 // @address 0xd6028 ?objects_update@@YAXXZ
 void objects_update()
 {
@@ -6695,6 +7181,7 @@ void objects_update()
     }
     object_globals->current_object_update_absolute_index = -1;
     object_globals->objects_updating = false;
+    port_xbox_types_report();
 }
 
 // @address 0x1108a8 ?objects_post_update@@YAXXZ
@@ -6821,8 +7308,99 @@ void object_set_initial_change_colors(long object_index, unsigned long flags, co
     }
 }
 
-// @address 0x31cf70 ?object_update@@YA_NJ@Z
+// (build 102) with HALO3_XBOX_PROFILE_STACK=1: what each step of the objects' updates and moves costs, by the objects' type
+// (what one carries counts under its own type), in each phase of an A/B run (HALO3_XBOX_AB; without one all is B). The
+// last row is the rest of the main thread's loop with whatever ran in between
+extern "C" int nx_profile_detail;
+#define PORT_XBOX_PARTS 16
+static struct
+{
+    unsigned long long time[2][16][PORT_XBOX_PARTS], since;
+    unsigned long count[2][16], ticks[2];
+    long type, part, last;
+} s_port_xbox_types;
+
+static long port_xbox_charge(long type, long part)
+{
+    unsigned long long now;
+    __asm__ __volatile__("rdtsc" : "=A"(now));
+    const long before = s_port_xbox_types.type << 8 | s_port_xbox_types.part;
+    const long phase = nx_ab_phase ? 1 : 0;
+    s_port_xbox_types.time[phase][s_port_xbox_types.type][s_port_xbox_types.part] += now - s_port_xbox_types.since;
+    s_port_xbox_types.since = now;
+    if (type >= 0)
+        s_port_xbox_types.type = type;
+    s_port_xbox_types.part = part;
+    return before;
+}
+
+// a step of an update elsewhere (units.cpp and the like): the step it was in, to go back to
+extern "C" long port_xbox_part(long part)
+{
+    return nx_profile_detail ? port_xbox_charge(-1, part) & 255 : 0;
+}
+
+static void port_xbox_types_report()
+{
+    static const char *const names[16] = { "biped", "vehicle", "weapon", "equipment", "terminal", "projectile", "scenery", "machine",
+        "control", "sound", "crate", "creature", "giant", "effect", "type 14", "the rest" };
+    if (!nx_profile_detail)
+        return;
+    if (!s_port_xbox_types.since)
+        s_port_xbox_types.type = 15;
+    const long tick = game_time_get();
+    if (tick == s_port_xbox_types.last)
+        return;
+    s_port_xbox_types.last = tick;
+    s_port_xbox_types.ticks[nx_ab_phase ? 1 : 0]++;
+    if (s_port_xbox_types.ticks[0] + s_port_xbox_types.ticks[1] < 300)
+        return;
+    nx_print("halo3-xbox: objects: thousand clocks a tick: animation, type, damage, colours, water, havok, attachments, physics, "
+        "matrices, move, sphere, after, aiming, mixing, vehicle, other\n");
+    for (long phase = 0; phase < 2; phase++)
+    {
+        const unsigned long ticks = s_port_xbox_types.ticks[phase];
+        for (long type = 0; ticks && type < 16; type++)
+        {
+            unsigned long long all = 0;
+            char line[300];
+            for (long part = 0; part < PORT_XBOX_PARTS; part++)
+                all += s_port_xbox_types.time[phase][type][part];
+            if (all < (unsigned long long)ticks * 20000)
+                continue;
+            long used = snprintf(line, sizeof(line), "halo3-xbox: objects: %c %-10s %3lu a tick %6lu:", phase ? 'B' : 'A', names[type],
+                s_port_xbox_types.count[phase][type] / ticks, (unsigned long)(all / (ticks * 1000)));
+            for (long part = 0; part < PORT_XBOX_PARTS; part++)
+                used += snprintf(line + used, sizeof(line) - used, " %lu",
+                    (unsigned long)(s_port_xbox_types.time[phase][type][part] / (ticks * 1000)));
+            snprintf(line + used, sizeof(line) - used, "\n");
+            nx_print(line);
+        }
+    }
+    const unsigned long long since = s_port_xbox_types.since;
+    const long type = s_port_xbox_types.type, part = s_port_xbox_types.part;
+    memset(&s_port_xbox_types, 0, sizeof(s_port_xbox_types));
+    s_port_xbox_types.since = since;
+    s_port_xbox_types.type = type;
+    s_port_xbox_types.part = part;
+    s_port_xbox_types.last = tick;
+}
+
+static bool object_update_body(long object_index);
 bool object_update(long object_index)
+{
+    if (!nx_profile_detail)
+        return object_update_body(object_index);
+    const long type = object_header_get(object_index)->object_type & 15;
+    s_port_xbox_types.count[nx_ab_phase ? 1 : 0][type]++;
+    const long before = port_xbox_charge(type, 0);
+    const bool result = object_update_body(object_index);
+    port_xbox_charge(before >> 8, before & 255);
+    return result;
+}
+
+// @address 0x31cf70 ?object_update@@YA_NJ@Z
+static bool object_update_body(long object_index)
 {
     s_object_header *header = object_header_get(object_index);
     bool result = false;
@@ -6849,10 +7427,15 @@ bool object_update(long object_index)
                 if (manager->m_graph_tag_index != -1)
                     result = animation_manager_update_interpolator(manager);
             }
+            PORT_XBOX_PART(1);
             result |= object_type_update(object_index);
+            PORT_XBOX_PART(2);
             result |= object_damage_update(object_index);
+            PORT_XBOX_PART(3);
             result |= object_compute_change_colors(object_index);
+            PORT_XBOX_PART(4);
             result |= water_physics_update(object_index);
+            PORT_XBOX_PART(5);
             for (long child_index = object->first_child_object_index; child_index != -1;
                 child_index = ((object_datum *)object_get_and_verify_type(child_index, -1))->next_object_index)
                 result |= object_update(child_index);
@@ -6866,6 +7449,7 @@ bool object_update(long object_index)
             if (havok_crate_needs_physics_update(object_index))
                 simulation_action_object_update(object_index, 0x4000);
         }
+        PORT_XBOX_PART(6);
         attachments_update(object_index);
         if (!result && !(header->flags & 4))
             header->flags &= ~2;

@@ -1,4 +1,6 @@
 #include "math/real_constant_pool.h"
+#include "game/game_globals_inline.h"
+#include "game/game_time_access.h"
 // blamlibxbox/havok_component.obj: from the records 0x9ce30 0x9fde0 0xdf3f0 0xe2ec0 0xe8f68 0xe9ad8 0xeb010 0xeb078 0xec098 0xefac0 0xefba8 0xefbe8 0xf08c0 0xf1b10 0xfe330 0x104e40 0x104e90 0x104f30 0x1050d0 0x1051b8 0x105f00 0x106a50 0x106b50 0x106ef8 0x106f78 0x107060 0x107118 0x107888 0x108278 0x108328 0x109290 0x10c1d0 0x10f3f8 0x10f668 0x113e10 0x113f00 0x1ba760 0x1c1260 0x250438 0x2504e8 0x250618 0x250708 0x250980 0x250a20 0x250ac0 0x250c48 0x250d40 0x250ed0 0x250fd0 0x2510d0 0x251170 0x251388 0x251458 0x251568 0x2515d8 0x251648 0x251820 0x251958 0x251be0 0x251f00 0x252220 0x2522f0 0x2523e8 0x252550 0x252758 0x2528b8 0x2529d8 0x252c58 0x253a30 0x253c90 0x253d00 0x253e18 0x253e90 0x253fc8 0x254858 0x254928 0x254d30 0x254d48 0x255000 0x255318 0x2554f8 0x255b00 0x255d70 0x255e60 0x256388 0x2565d0 0x256920 0x256c90 0x257268 0x2575a8 0x257690 0x257ad0 0x257bd0 0x257cf8 0x257e80 0x258270 0x2583e8 0x258740 0x258890 0x258de0 0x259190 0x259678 0x259970 0x259b00 0x259b80 0x259ca8 0x259d38 0x36cb40 0x36d118 0x5f8090 0x5f8118 0x5f8258
 #include "math/random_math.h"
 #include "math/random_math_range.h"
@@ -911,6 +913,52 @@ static __forceinline c_global_material_type havok_component_structure_bsp_global
 #endif
   return collision_get_surface_material(structure_bsp_index, bsp, position, surface_index, -1);
 }
+// (build 102, the campaign) what the ground under a contact is made of, asked for every biped on every tick: on terrain the
+// answer reads the blend map of the ground's shader (the surface's place on the drawn mesh found, its texture coordinate
+// worked out, a texel decoded), 4% of a tick in Tsavo Highway, for the sound of a step. HALO3_XBOX_GROUND_MATERIAL=25: one
+// surface has one answer in a square of 25 hundredths of a world unit (0: every one worked out, as build 101)
+extern "C" int nx_ab_phase;
+extern "C" char *port_xbox_getenv(const char *name);
+#define PORT_XBOX_GROUND_SLOTS 64
+static struct s_port_xbox_ground
+{
+  long key, surface_index;
+  short x, y, z, material;
+} s_port_xbox_ground[PORT_XBOX_GROUND_SLOTS];    // 1 KB
+static long s_port_xbox_ground_tick;
+
+static struct s_port_xbox_ground *port_xbox_ground_find(unsigned long shape_key, long structure_bsp_index, long surface_index,
+    const real_point3d *position, bool *found)
+{
+  static float cells = -1.0f;                   // the squares a world unit holds
+  *found = false;
+  if (cells < 0.0f) {
+    const char *text = port_xbox_getenv("HALO3_XBOX_GROUND_MATERIAL");
+    const long size = text ? atol(text) : 25;
+    cells = size > 0 ? 100.0f / (float)size : 0.0f;
+  }
+  if (cells == 0.0f || !nx_ab_phase || !game_is_campaign())
+    return NULL;
+  // (another map, or a checkpoint: the clock went back)
+  const long tick = game_time_get();
+  if (tick < s_port_xbox_ground_tick)
+    memset(s_port_xbox_ground, 0, sizeof(s_port_xbox_ground));
+  s_port_xbox_ground_tick = tick;
+  const long key = (long)(shape_key ^ ((unsigned long)structure_bsp_index << 27)) | 1;   // never 0, an empty slot's
+  const short x = (short)(long)(position->x * cells), y = (short)(long)(position->y * cells), z = (short)(long)(position->z * cells);
+  struct s_port_xbox_ground *slot =
+    &s_port_xbox_ground[((unsigned long)(shape_key + x * 7 + y * 13 + z * 29)) % PORT_XBOX_GROUND_SLOTS];
+  *found = slot->key == key && slot->surface_index == surface_index && slot->x == x && slot->y == y && slot->z == z;
+  if (!*found) {
+    slot->key = key;
+    slot->surface_index = surface_index;
+    slot->x = x;
+    slot->y = y;
+    slot->z = z;
+  }
+  return slot;
+}
+
 // 0x106f78
 c_global_material_type c_havok_contact_point::calculate_global_material_type_b() const
 {
@@ -920,6 +968,12 @@ c_global_material_type c_havok_contact_point::calculate_global_material_type_b()
     long surface_index;
     long type;
     values_from_shape_key(&index, &surface_index, &type, m_environment_shape_key);
+    bool found = false;
+    struct s_port_xbox_ground *ground = type != 1 && type != 3 ? NULL :
+      port_xbox_ground_find(m_environment_shape_key, m_structure_bsp_index, type == 1 ? index : surface_index, &m_position, &found);
+    if (found)
+      material.m_index = ground->material;
+    else {
     switch (type) {
     case 1:
       material = havok_component_structure_bsp_global_material_type(m_structure_bsp_index, &m_position, index);
@@ -927,6 +981,9 @@ c_global_material_type c_havok_contact_point::calculate_global_material_type_b()
     case 3:
       material = collision_get_bsp_surface_material(m_structure_bsp_index, &m_position, surface_index, index);
       break;
+    }
+    if (ground)
+      ground->material = material.m_index;
     }
   }
   material = global_material_resolve_underwater_material_proxy(material, &m_position);

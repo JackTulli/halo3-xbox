@@ -2729,6 +2729,8 @@ static __forceinline bool tag_resource_cache_paging_has_pending_flags(const c_ta
 // renderer draws what lacks its texture in grey. The caller holds the resources' lock for writing, reads the pages again, waits for
 // them and publishes them, as after any other load.
 extern "C" const unsigned char *xbox_page_cache_texture_kinds(const void *header, unsigned int *tag_count);
+extern "C" long port_xbox_sky_picture_tags(long *tags, long maximum);     // geometry_sampling.cpp
+extern "C" void xbox_page_cache_texture_first(unsigned long tag_index);
 extern "C" unsigned int port_resource_page_least_kind(const s_port_resource_zone_view *view, unsigned int page_index,
     const unsigned char *kinds, unsigned int tag_count);
 namespace {
@@ -2824,6 +2826,14 @@ bool xbox_page_cache_place_again(c_tag_resource_page_table *table, bool include_
     // the textures: a page goes by the most needed of the pictures on it
     unsigned int tag_count = 0;
     const unsigned char *kinds = xbox_page_cache_texture_kinds(&g_cache_file_globals.header, &tag_count);
+    if (kinds)
+    {
+        // (build 102) the skies' pictures go by other textures' names
+        long pictures[8];
+        const long picture_count = port_xbox_sky_picture_tags(pictures, 8);
+        for (long index = 0; index < picture_count; index++)
+            xbox_page_cache_texture_first((unsigned long)pictures[index] & 0xFFFF);
+    }
     s_port_resource_zone_view view;
     const bool named = port_resource_zone_view_init(&g_cache_file_globals.header, g_cache_file_globals.tag_cache_base_address, &view) != 0;
     count = 0;

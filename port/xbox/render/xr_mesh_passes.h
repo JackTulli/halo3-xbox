@@ -29,7 +29,7 @@ static struct
 } passes;
 
 struct xr_lamp xr_lamps[XR_LAMP_MAXIMUM];
-int xr_lamp_count;
+int xr_lamp_count, xr_lamp_level_count;
 
 static const unsigned long program_mesh_gloss[] =
 {
@@ -499,7 +499,7 @@ static void lamp_passes(const struct xr_mesh *mesh, const unsigned long *base_fo
 	if (!range || !texture)
 		return;
 	part_ball(mesh, range, centre, &radius);
-	for (index = 0; index < xr_lamp_count; index++)
+	for (index = 0; index < xr_lamp_level_count; index++)
 	{
 		const struct xr_lamp *lamp = &xr_lamps[index];
 		const float x = lamp->position[0] - centre[0], y = lamp->position[1] - centre[1], z = lamp->position[2] - centre[2];

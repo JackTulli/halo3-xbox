@@ -1197,6 +1197,9 @@ uint64_t page_content_hash(const void *data, uint32_t size)
 void host_order_lock()
 {
     while (__atomic_exchange_n(&g_host_order_pages.lock, 1, __ATOMIC_ACQUIRE) != 0) {
+#ifdef PORT_XBOX
+        nx_spin_wait(8);   // (port_abi.h)
+#endif
     }
 }
 

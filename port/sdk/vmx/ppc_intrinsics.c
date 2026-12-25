@@ -19,7 +19,11 @@ void PORT_MS_ABI __emit(unsigned int opcode)
         __atomic_signal_fence(__ATOMIC_SEQ_CST);
         return;
     case 0x7ffffb78: // or r31,r31,r31: YieldProcessor(), a low-priority hint
+#ifdef PORT_XBOX
+        nx_spin_wait(4096);   // (a hint in most places: it sleeps only where it goes on and on)
+#else
         __builtin_ia32_pause();
+#endif
         return;
     default:
         port_write_error("port: __emit of an unknown PowerPC instruction\n");

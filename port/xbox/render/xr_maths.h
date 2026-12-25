@@ -45,6 +45,15 @@ static inline double xr_pow(double base, double power)
 	return xr_exp2(result);
 }
 
+/* (build 102) the angle of (x, y), in radians */
+static inline double xr_atan2(double y, double x)
+{
+	double result;
+
+	__asm__("fpatan" : "=t"(result) : "0"(x), "u"(y) : "st(1)");
+	return result;
+}
+
 /* (turns under 2^63) */
 static inline void xr_sine_cosine(double turn, double *sine, double *cosine)
 {

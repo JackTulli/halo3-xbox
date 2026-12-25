@@ -135,6 +135,9 @@ extern "C" { long port_xbox_drawing_bsp = -1; }
 #include "visibility/visibility_globals.h"
 #include "visibility/visibility_projections_and_volumes.h"
 #include "visibility/visibility_region_types.h"
+
+// (port/xbox, build 102: nx_pace.c) 1, down to 0.7 while the campaign's frames are slow
+extern "C" float nx_draw_ease;
 #endif
 
 struct s_render_cluster
@@ -1755,11 +1758,13 @@ struct port_xbox_instance_light_data
 port_xbox_instance_light_data port_xbox_instance_light;
 }
 
+extern "C" { extern long port_xbox_unlit_instance; }
 static void port_xbox_instance_light_set(const s_scenario_lightmap_bsp_data *structure_lighting, const s_render_geometry *object_lighting,
     long instance_index, const structure_instanced_geometry_instance *instance)
 {
     port_xbox_instance_light_data *light = &port_xbox_instance_light;
     light->kind = 0;
+    port_xbox_unlit_instance = instance_index;
     if (!structure_lighting || instance_index < 0 || instance_index >= structure_lighting->instanced_geometry_lighting.count)
         return;
     light->scale0 = structure_lighting->coefficients_map_scale[0].scale;
@@ -1809,6 +1814,42 @@ static void port_xbox_instance_light_set(const s_scenario_lightmap_bsp_data *str
     }
 }
 
+extern "C" bool port_xbox_material_draws(const geometry_material *materials, long material_index, long mode);   // render_mesh.cpp
+
+// (build 102) HALO3_XBOX_UNLIT_LOG=1 (a test setting): the instances drawn without a light of their own, each once, and
+// why: the three places a light may be (a buffer of light a vertex, a probe, lightmap coordinates) and the counts
+extern "C" void xr_log(const char *format, ...);
+extern "C" { long port_xbox_unlit_instance = -1; }
+extern "C" void port_xbox_unlit_log(long vertex_count)
+{
+    static int wanted = -1;
+    static long seen[64], seen_count = 0;
+    if (wanted < 0)
+    {
+        const char *text = port_xbox_getenv("HALO3_XBOX_UNLIT_LOG");
+        wanted = text && text[0] == '1';
+    }
+    if (!wanted || port_xbox_unlit_instance < 0)
+        return;
+    const long key = port_xbox_drawing_bsp << 16 | port_xbox_unlit_instance;
+    for (long index = 0; index < seen_count; index++)
+        if (seen[index] == key)
+            return;
+    if (seen_count >= 64)
+        return;
+    seen[seen_count++] = key;
+    const s_scenario_lightmap_bsp_data *data = scenario_lightmap_find_bsp(global_scenario->lightmap.index, port_xbox_drawing_bsp);
+    const s_structure_lighting_cluster *cluster = data && port_xbox_unlit_instance < data->instanced_geometry_lighting.count ?
+        &((const s_structure_lighting_cluster *)data->instanced_geometry_lighting.address)[port_xbox_unlit_instance] : 0;
+    const structure_bsp *bsp = get_structure_bsp_for_rendering(port_xbox_drawing_bsp);
+    const structure_instanced_geometry_instance *instance = bsp ?
+        &((const structure_instanced_geometry_instance *)bsp->instanced_geometry_instances.address)[port_xbox_unlit_instance] : 0;
+    xr_log("unlit: BSP %ld instance %ld: kind %ld, a vertex %ld, probe %ld, coordinates %ld; the light's %ld vertices, the mesh's %ld",
+        port_xbox_drawing_bsp, port_xbox_unlit_instance, port_xbox_instance_light.kind, cluster ? (long)cluster->primary : -9L,
+        cluster ? (long)cluster->secondary : -9L, instance ? (long)instance->lightmap_texcoords_index : -9L,
+        port_xbox_instance_light.kind ? port_xbox_instance_light.count : 0L, vertex_count);
+}
+
 namespace {
 void render_structure_draw_instance_part(s_render_structure_instance_part_context &context, long part_index, long mode, long count)
 {
@@ -1847,6 +1888,14 @@ void render_structure_draw_instance_part(s_render_structure_instance_part_contex
         const structure_instanced_geometry_instance *instance = context.instance;
         const structure_instanced_geometry_definition *definition = context.definition;
         long definition_index = context.definition_index;
+        // PORT_XBOX (build 102): nothing is drawn of this material at this entry point (render_mesh.cpp): its matrix,
+        // lighting and state need not be set. (Glass that breaks keeps its cracks' pass.)
+        {
+            long material_index = ((const s_render_part *)context.mesh->parts.address)[instance_part->part_index].render_method_index;
+            if (material_index != -1 && materials[material_index].breakable_surface_index == 255 &&
+                !port_xbox_material_draws(materials, material_index, mode))
+                return;
+        }
         if (bsp_index != g_render_structure_globals.stack_b[5])
         {
             g_render_structure_globals.stack_b[5] = bsp_index;
@@ -1901,6 +1950,7 @@ void render_structure_draw_instance_part(s_render_structure_instance_part_contex
         port_xbox_instance_light_set(context.lightmap, geometry, instance_index, instance);
         render_method_submit_draw_mesh_part(key, geometry, mesh, (const s_part *)part, mode, selection, materials);
         port_xbox_instance_light.kind = 0;
+        port_xbox_unlit_instance = -1;
         if (materials[part->render_method_index].breakable_surface_index != 255 && (instance->flags & 2) == 0)
         {
             rasterizer_set_stencil_mode_with_ref(c_rasterizer::_stencil_mode_decal_read, g_breakable_surface_stencil_ref);
@@ -2202,6 +2252,9 @@ void c_structure_renderer::render_cluster_mesh_part(long mesh_part, e_entry_poin
         {
             unsigned long *selection = 0;
             const geometry_material *material = &materials[part->render_method_index];
+            // PORT_XBOX (build 102): as for the instances above
+            if (material->breakable_surface_index == 255 && !port_xbox_material_draws(materials, part->render_method_index, entry_point))
+                return;
             if (material->breakable_surface_index != 255)
             {
                 s_breakable_surface_set *sets = breakable_surface_get_first_set(bsp_index, -1);
@@ -2292,7 +2345,7 @@ void c_structure_renderer::render_decorators()
     const float distance_scale = g_player_render_tuning.decorator_distance_scale;
     if (distance_scale == 0.0f)
         return;
-    const float draw_distance_scale = port_config_draw_distance();
+    const float draw_distance_scale = port_config_draw_distance() * nx_draw_ease;    // (build 102)
 
     const real_point3d camera_position = c_player_view::get_current()->render_camera_state.position;
     const s_cluster_reference camera_cluster = scenario_cluster_reference_from_point(&camera_position);

@@ -184,6 +184,8 @@ enum xr_combine
 	highlight * blue, the three colours the stages' own constants (xr_state_combine_chud_colors); alpha the texture's
 	times the colour's */
 	XR_COMBINE_CHUD_SIMPLE,
+	/* (build 102) 2 * (red * colour 0 + green * colour 1 + blue * colour 2) of the texture (xr_state_combine_channels) */
+	XR_COMBINE_THREE_CHANNEL,
 	XR_COMBINE_COUNT
 };
 

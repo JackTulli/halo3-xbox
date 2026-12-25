@@ -1017,6 +1017,13 @@ const unsigned char *xbox_page_cache_texture_kinds(const void *map_header, unsig
 	return texture_kinds;
 }
 
+/* one more tag whose texture is among the first (a sky's picture: tag_resource_cache_paging.cpp) */
+void xbox_page_cache_texture_first(unsigned long tag_index)
+{
+	if (tag_index < KIND_TAGS)
+		texture_kinds[tag_index >> 2] &= (unsigned char)~(3 << ((tag_index & 3) * 2));
+}
+
 /* HALO3_XBOX_SPLIT_LIST=1: after each load, a line for each of the page cache's blocks (where, how large, its tag), to
 tell which page the pager's busiest addresses belong to */
 int xbox_pager_split_list(void)

@@ -470,6 +470,9 @@ void c_visibility_collection::generate_instance_visible_parts(s_visible_instance
 }
 
 // @address 0x156ed0 ?compute_instance_alpha@c_visibility_collection@@KAMPAUstructure_instanced_geometry_instance@@J@Z
+// (port/xbox, build 102) nx_draw_ease (nx_pace.c): while the campaign's frames are slow the small pieces fade a little nearer
+extern "C" float nx_draw_ease;
+extern "C" int nx_ab_phase;
 float c_visibility_collection::compute_instance_alpha(structure_instanced_geometry_instance *geometry,long bsp_index){
  c_player_view *view=c_player_view::get_current();
  long fade_start=instance_default_fade_start_pixels;
@@ -481,6 +484,7 @@ float c_visibility_collection::compute_instance_alpha(structure_instanced_geomet
  if(geometry->fade_start>0 && geometry->fade_start>=geometry->fade_end){fade_start=geometry->fade_start;fade_end=geometry->fade_end;}
  if(fade_start>0 && fade_start>=fade_end){
   float scale=PIN(g_player_render_tuning.instance_fade_scale,0.001f,1.0f);
+  if(nx_ab_phase) scale*=nx_draw_ease;
   if(view){
    float fade_range=(float)(fade_start-fade_end);
    long diameter=(long)render_camera_compute_projected_diameter(view->get_render_projection(),
