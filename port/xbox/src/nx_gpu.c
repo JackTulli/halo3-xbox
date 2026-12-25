@@ -280,6 +280,54 @@ so a depth surface's offset is a physical address, and the game can use
 the depth buffer's memory as a colour surface (its screen effects copy the
 frame there). pbkit's own depth buffer sits behind a window of its own at
 offset 0 and cannot be named that way, so the device gets one here. */
+/* (build 100) HALO3_XBOX_DEPTH_TILE=1: the depth buffer as the GPU's tile 1, its depth and stencil compressed, as the
+console's own library had it and pbkit has for its own; HALO3_XBOX_DEPTH_CULL=1: blocks of pixels behind what is drawn
+rejected before they are shaded. No emulator does either, so neither has been seen to work: off unless asked for, and
+the depth buffer is then where it always was. The tile needs a buffer of its own on 16 KB boundaries: not where the
+text screen is the depth buffer (64 MB), whose crash text the processor writes. */
+extern void pb_assign_tile(int index, uint32_t address, uint32_t size, uint32_t pitch, uint32_t start_tag,
+	uint32_t offset, uint32_t flags);
+static int depth_tiled;
+
+int nx_gpu_depth_tiled(void)
+{
+	return depth_tiled;
+}
+
+int nx_gpu_depth_cull(void)
+{
+	static int asked, answer;
+
+	if (!asked)
+	{
+		answer = setting_or("HALO3_XBOX_DEPTH_CULL", 0);
+		asked = 1;
+	}
+	return answer;
+}
+
+static void *depth_tile(unsigned long bytes)
+{
+	unsigned long pitch = pb_back_buffer_pitch(), size = (bytes + 0x3fffUL) & ~0x3fffUL;
+	void *tile;
+
+	if (!setting_or("HALO3_XBOX_DEPTH_TILE", 0) || !pitch)
+		return NULL;
+	tile = nx_physical_alloc(size, 0xffffffffUL, 0x4000, PAGE_READWRITE | PAGE_WRITECOMBINE);
+	if (!tile)
+		return NULL;
+	if ((unsigned long)tile & 0x3fffUL)
+	{
+		MmFreeContiguousMemory(tile);
+		return NULL;
+	}
+	memset(tile, 0, size);
+	__asm__ __volatile__("sfence");
+	pb_assign_tile(1, (unsigned long)tile & 0x07FFFFFFUL, size, pitch, 0, 0, 0x84000001UL);
+	depth_tiled = 1;
+	return tile;
+}
+
 unsigned long nx_gpu_depth_buffer(unsigned long bytes)
 {
 	static void *buffer;
@@ -309,11 +357,13 @@ unsigned long nx_gpu_depth_buffer(unsigned long bytes)
 				shared = 1;
 			}
 		}
+		if (!buffer && !depth_tiled)
+			buffer = depth_tile(bytes);
 		/* (at 720p in the top 64 MB, like the game's other surfaces) */
 		if (!buffer)
 			buffer = nx_physical_alloc(bytes, 0xffffffffUL, 4096, PAGE_READWRITE | PAGE_WRITECOMBINE);
 		size = buffer ? bytes : 0;
-		if (buffer)
+		if (buffer && !depth_tiled)
 			memset(buffer, 0, bytes);
 	}
 	return buffer ? (unsigned long)buffer & 0x7FFFFFFF : 0;

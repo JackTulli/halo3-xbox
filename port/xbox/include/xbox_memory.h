@@ -46,6 +46,12 @@ fight on Last Resort, and some more (HALO3_XBOX_DEMAND_KB); the kernel has over 
 pager's: 1.2 MB more frames there when this was 6 MB, and in the emulator's fight 3 to 18 of about 38 seconds spent
 reading, where it was 20 to 28. */
 #define XBOX_DEMAND_AGAIN 0x00580000UL
+/* the same on a console of 128 MB (build 99) */
+#define XBOX_DEMAND_AGAIN_LARGE 0x00800000UL
+/* The pool of a console of 64 MB without that growth: what the converted maps are fitted to, to the last 64 KB (Last
+Resort's textures and meshes). The growth is the pager's, and the rest is never less than this: a program 36 KB larger
+made it 64 KB less (build 100, before its release), and Last Resort did not fit. */
+#define XBOX_POOL_SMALL_BASE 0x02180000UL
 /* smaller than this and the game cannot start */
 #define XBOX_POOL_MINIMUM 0x01000000UL
 /* the game's stages round to 64 KB; the pool's size is tried in 1 MB steps */

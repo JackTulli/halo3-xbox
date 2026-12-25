@@ -409,6 +409,10 @@ int port_profile_user(unsigned long user_index, port_profile_user_info *info)
     __builtin_memset(info, 0, sizeof(*info));
     if (user_index >= PORT_PROFILE_USERS)
         return 0;
+    // Nobody signed in there, as most of the calls find: one word read whole, as the lock would show it.
+    if (__atomic_load_n(&g_profiles.ready, __ATOMIC_ACQUIRE) == 2 &&
+        __atomic_load_n(&g_profiles.users[user_index].kind, __ATOMIC_ACQUIRE) == PORT_SIGNIN_NONE)
+        return 0;
     profiles_enter();
     user_info_locked(user_index, info);
     profiles_leave();

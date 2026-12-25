@@ -198,6 +198,15 @@ link() {
 link "$out/trial.exe" /force:unresolved /errorlimit:0 > "$out/trial.log" 2>&1 || true
 grep -o 'undefined symbol: .*' "$out/trial.log" | sed 's/undefined symbol: //' | sort -u > "$out/undefined.txt"
 echo "link-xbox: $(wc -l < "$out/undefined.txt") undefined symbols"
+# (build 99) the functions nobody has are known, and nothing calls them; a new one is a call into nothing at run time (an
+# inline function defined in one unit only, which a build with a profile no longer emits there): the build stops
+if ! LC_ALL=C comm -23 <(LC_ALL=C sort -u "$out/undefined.txt") <(LC_ALL=C sort -u "$repo/port/xbox/build/undefined-known.txt") > "$out/undefined-new.txt" \
+  || [ -s "$out/undefined-new.txt" ]; then
+  echo "link-xbox: FAILED: called, but defined nowhere (known ones: port/xbox/build/undefined-known.txt):"
+  cat "$out/undefined-new.txt"
+  rm -f "$here/default.xbe"
+  exit 1
+fi
 xargs -a "$objects" llvm-objdump -r > "$out/relocs.txt"
 xargs -a "$objects" llvm-nm --defined-only --extern-only --format=just-symbols 2>/dev/null | sort -u > "$out/defined.txt"
 owners=$repo/metadata/matching/data-owners.tsv
@@ -216,7 +225,8 @@ kept=(@"$out/imported.rsp")
 echo "link-xbox: $(wc -l < "$out/imported.txt") functions kept for their import pointers"
 link "$here/halo3.exe" "$out/stubs.obj" /map:"$out/halo3.map" > "$out/link.log" 2>&1 || { tail -30 "$out/link.log"; exit 1; }
 # (build 98) the game's zeroed data that is committed only as it is touched: its ranges into the program (nx_demand.c)
-python3 "$repo/port/xbox/tools/xbe_demand_table.py" "$here/halo3.exe" "$out/halo3.map" "$objects" || exit 1
+python3 "$repo/port/xbox/tools/xbe_demand_table.py" "$here/halo3.exe" "$out/halo3.map" "$objects" \
+  "$repo/port/xbox/build/function-order.txt" || exit 1
 # Aligned SSE accesses (movaps, mulps ...) to globals off a 16-byte boundary: a general protection fault on the console
 # wherever the data's layout happens to put such a global, so the build stops here with the variables' names
 # (port/xbox/tools/xbe_sse_alignment_check.py; the fix is 16-byte alignment on the variable's declaration)

@@ -448,6 +448,7 @@ void xbox_pace_frame(long game_time, int running, long ticks, int limited, long 
 
 	read_settings();
 	passes++;
+	xbox_cold_start();
 	xbox_stall_game_time(game_time);
 	if (!main_thread)
 		main_thread = KeGetCurrentThread();

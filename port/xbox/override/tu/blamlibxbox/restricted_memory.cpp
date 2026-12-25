@@ -18,6 +18,10 @@
 // The original Xbox: the copy to a mirror by pages (port/xbox/src/nx_kernel.c)
 extern "C" void xbox_mirror_copy(void *mirror, const void *primary, unsigned long size, unsigned long mirror_index);
 extern "C" void xbox_mirror_all_stale(void);
+// (build 100) set while the single-threaded frame gives the primary up only to draw from the mirror it has just
+// copied (graphicslibxbox/rasterizer_main.cpp, c_rasterizer::dispose): nothing is loaded meanwhile, and the copies
+// stay good. Without it every frame on a console of 64 MB copied the whole 3.3 MB again.
+extern "C" int xbox_mirror_drawing = 0;
 
 // @address 0x846a8 ?internal_critical_section_enter@@YAXJ@Z
 
@@ -253,7 +257,7 @@ void restricted_region_unlock_primary(long index)
     // The original Xbox: a region with mirrors gives its primary up only when the game halts the render thread (a
     // level's start, a saved state's load, which the disc's driver writes without the page tables seeing it): every
     // mirror is copied whole the next time.
-    if (region->m_mirror_count > 0)
+    if (region->m_mirror_count > 0 && !xbox_mirror_drawing)
         xbox_mirror_all_stale();
     g_restricted_address[index] = 0;
     region->clear_user_addresses_internal();

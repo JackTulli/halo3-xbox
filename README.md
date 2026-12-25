@@ -32,8 +32,13 @@ This is a work in progress. The builds are tested in [xemu](https://xemu.app) an
   [port/xbox/SMALL_CONSOLE.md](port/xbox/SMALL_CONSOLE.md) has the details. This build lives on the
   [`xbox-64mb`](https://github.com/JackTulli/halo3-xbox/tree/xbox-64mb) branch.
 - **Rendering**: the renderer in [port/xbox/render](port/xbox/render) is an NV2A renderer fed from the game's own
-  data. It uses baked lightmaps, simplified shaders, Halo CE-sized textures, particles, water and skies. It renders
-  at 640x480 with 480p and 16:9, and has a field-of-view setting.
+  data. It uses baked lightmaps, simplified shaders, Halo CE-sized textures, particles, effects that light up what is
+  around them, water and skies, with every multiplayer map's colours fitted to the original's. Sharp stencil shadows
+  are an option (`HALO3_XBOX_SHADOWS=stencil`). It renders at 640x480 with 480p and 16:9, and has a field-of-view
+  setting.
+- **Memory and speed**: the program and its data are in memory only where something uses them, and campaign levels are
+  paged from the hard disk. [port/xbox/notes/MEMORY_AND_SPEED.md](port/xbox/notes/MEMORY_AND_SPEED.md) describes how,
+  and two options for the graphics chip's depth buffer that need trying on real consoles.
 - **Sound**: XMA is transcoded offline into sound banks (`.h3s`) that the console streams.
 - **Network**: System Link, also with the PC port on the same network. A SlopBox Live account screen opens with
   BACK+START. It is off unless `HALO3_LIVE_SERVER` names a server.

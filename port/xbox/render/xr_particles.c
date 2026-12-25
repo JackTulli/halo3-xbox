@@ -38,6 +38,7 @@ blending between frames, collisions of GPU particles.
 #include <windows.h>
 
 #include "xr_internal.h"
+#include "xr_maths.h"
 #include "xr_game.h"
 
 #define PARTICLES_MAXIMUM 512
@@ -1010,7 +1011,12 @@ static void draw_look(int look_index, int first, const short *next, const float 
 		}
 		else
 		{
-			const float turn_cos = (float)cos((double)particle->rotation), turn_sin = (float)sin((double)particle->rotation);
+			double sine, cosine;
+			float turn_cos, turn_sin;
+
+			xr_sine_cosine((double)particle->rotation, &sine, &cosine);
+			turn_cos = (float)cosine;
+			turn_sin = (float)sine;
 
 			if (look->billboard == 5 || look->billboard == 7)
 			{

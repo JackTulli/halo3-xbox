@@ -2232,6 +2232,7 @@ static unsigned long __stdcall pager_report_thread(void *parameter)
 			cache_faults, reading / 1000, longest, ahead, writes, reads, written, written_pages_total, zeros, hot[0], hot_count[0], hot[1], hot_count[1],
 			hot[2], hot_count[2], hot[3], hot_count[3]);
 		nx_log_quiet(text);
+		xbox_demand_report();
 	}
 	return 0;
 }

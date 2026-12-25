@@ -45,6 +45,7 @@ colours (16 bytes each) in memory of this unit's own.
 
 #include "xr_internal.h"
 #include "xr_game.h"
+#include "xr_maths.h"
 
 extern int xr_texture_cache_written;   /* xr_texture.c */
 
@@ -476,8 +477,8 @@ static void sky_at(const float direction[3], float color[3], float *sun_share)
 	toward = direction[0] * sun[0] + direction[1] * sun[1] + direction[2] * sun[2];
 	toward = toward < 0.0f ? 0.0f : toward;
 	/* a wide glow round the sun and the sun itself */
-	glow = (float)pow((double)toward, 24.0) * 0.30f;
-	disc = (float)pow((double)toward, 420.0);
+	glow = (float)xr_pow((double)toward, 24.0) * 0.30f;
+	disc = (float)xr_pow((double)toward, 420.0);
 	for (channel = 0; channel < 3; channel++)
 	{
 		const float value = color[channel] + sun_color[channel] * (glow + disc * 1.5f);
@@ -856,7 +857,7 @@ static int mesh_fill(struct water_mesh *mesh, const struct xr_game_water *source
 		depth = depth > 0.0f ? depth : 0.0f;
 		bank = mesh->bank_depth > 0.0f ? depth / mesh->bank_depth : 1.0f;
 		bank = bank > 1.0f ? 1.0f : bank;
-		cover = bank * (1.0f - (float)exp(-(double)(mesh->murkiness * depth)));
+		cover = bank * (1.0f - (float)xr_exp(-(double)(mesh->murkiness * depth)));
 		cover = cover < 0.0f ? 0.0f : cover > 1.0f ? 1.0f : cover;
 		out->color = ((unsigned long)(cover * 255.0f + 0.5f) << 24) | 0x00FFFFFFUL;
 		mesh->indices[index] = (unsigned short)water_vertex;
