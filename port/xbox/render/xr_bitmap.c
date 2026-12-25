@@ -1626,6 +1626,26 @@ int xr_bitmap_console_texel(const void *header, float u, float v, unsigned long 
 	return 1;
 }
 
+/* (build 98) the sides of such a texture (a particle's palette); 0: not one xr_bitmap_console_texel reads */
+int xr_bitmap_console_size(const void *header, unsigned long *width, unsigned long *height)
+{
+	struct s_port_d3d_texture_source described;
+	struct source source;
+
+	if (!header || header == (const void *)-1 || !xr_texture_source_get(header, &described))
+		return 0;
+	memset(&source, 0, sizeof(source));
+	source.desc = described.desc;
+	source.base = described.base;
+	source.mip = described.mip;
+	if ((!described.base && !described.mip) || !describe_source(&source, 0) || !console_layout(&source) ||
+		direct_format(&source) < 0 || !source.desc.width || !source.desc.height)
+		return 0;
+	*width = source.desc.width;
+	*height = source.desc.height;
+	return 1;
+}
+
 /* ---------- what the game tells us */
 
 void xr_game_host_texture(const void *texture_header)

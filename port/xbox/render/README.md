@@ -338,6 +338,28 @@ What it rests on in the game, from a research pass over the compiled units
 - **Other views that submit the scene**: a texture camera's view (`render_texture_camera_view.cpp`, flagged by
   `g_texture_camera_render_active`): not drawn. The lightmap shadows' views use `shadow_generate`: not drawn.
 
+## Build 98: polish, dynamic lights, stencil shadows
+
+`xr_mesh_passes.h` and `xr_shadows.h`, both included by `xr_mesh.c`. Each draws parts of the frame again where they
+stand, added to it (or taken from it), the depth tested and not written.
+
+- Polish (`sky_domes[]`'s gloss, `HALO3_XBOX_GLOSS`): a level's metal whose shader reflects its surroundings
+  (environment options 1 and 2) gets a second pass: a small mirror cube the renderer works out itself (a bright sky, a
+  horizon, a dark ground; nothing of the game's), looked up by the way the eye's ray leaves the surface, times the
+  shader's reflection colours and the first map's alpha as the mask. Snowbound's Covenant metal is why.
+- Dynamic lights (`HALO3_XBOX_DYNAMIC_LIGHTS`, 3 unless told, 0 none, 4 at most): the game's own list of lights (muzzle flashes, plasma,
+  explosions, flares), the brightest at the eye first; each adds to the level's and the objects' surfaces in its reach,
+  by the angle to the surface and its falling off. Of a level's part only the triangles in the light's box are drawn.
+- Stencil shadows (`HALO3_XBOX_SHADOWS=stencil`, off without it): the objects within 20 world units throw closed
+  volumes a short way along the light of where they stand; the stencil counts them on the level's surfaces and one
+  rectangle darkens those. The player's own body is not submitted in first person, so it throws none.
+
+## A level's look
+
+`sky_domes[]` in `xr_game.c`: the sky's gradient, the haze's light, the light's gain, the side of the sun the haze is
+bright on, and the polish, for all eleven multiplayer levels, fitted against pictures of the original at the same places.
+`HALO3_XBOX_LOOK=zenith,horizon,red,green,blue,light,toward_sun` tries one without a build.
+
 ## Textures: what `xr_bitmap.c` does with each Xbox 360 format
 
 | Xbox 360 format | Direct (sides powers of two, within the size limit) | Otherwise |

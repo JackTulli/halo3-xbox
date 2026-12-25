@@ -73,6 +73,13 @@ void xbox_mirror_note_read(const void *buffer, unsigned long bytes, int pending)
 /* IO GUARD (nx_pager.c): around a file transfer whose bytes may be the pager's: begin (nonzero: pages kept),
 the wait for an overlapped one's status, end (only after a nonzero begin) */
 int xbox_pager_io_begin(const void *buffer, unsigned long bytes, int read);
+/* memory on demand (nx_demand.c, build 98): the game's zeroed data given back at start-up, each page committed again at
+its first touch; absent: such a page now, which a look at it would commit */
+unsigned long xbox_demand_give_back(void);
+unsigned long xbox_demand_pool_growth(void); /* nx_kernel.c: how much larger the pool is for it */
+int xbox_demand_absent(unsigned long address);
+void xbox_demand_touch(const void *buffer, unsigned long bytes);
+void xbox_demand_report(void);
 void xbox_pager_io_wait(volatile long *status);
 void xbox_pager_io_end(const void *buffer, unsigned long bytes, int read);
 /* the copies' statistics line since the last (the profiler calls it at each report) */

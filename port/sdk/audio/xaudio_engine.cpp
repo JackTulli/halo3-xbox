@@ -246,6 +246,8 @@ unsigned long g_xs_bands[5];
 // the voice budget (xbox_sound_voice_budget): the loudness (gain x volume) of each voice the last frame would have
 // mixed, and the loudness a voice needs in this one to be mixed -- the budget-th loudest of the last frame's
 float g_xs_levels[64], g_xs_threshold;
+unsigned long long g_xs_loop_total; // (build 98) g_xs_loop_cycles, never set back (xs_voices_allowed)
+extern DWORD g_xs_voices_allowed, g_xs_voices_now;
 DWORD g_xs_level_count;
 extern "C" void xaudio_xs_statistics(unsigned long long *loop_cycles, unsigned long long *window_cycles,
     unsigned long *samples, unsigned long *skipped_samples, unsigned long *skipped, unsigned long *over_budget,
@@ -1241,10 +1243,11 @@ DWORD pull(s_voice *voice, float *out, DWORD count)
 
 // Source voices a light engine makes, by channel count: enough for what the console's sound banks hold (mono and
 // stereo sounds) and few, since every voice is processed every frame and costs memory (a console of 64 MB, whose
-// small set is footsteps, gunfire and clicks, has about a third as many)
+// small set is footsteps, gunfire and clicks, has about a third as many)  (build 98: 40 and 16 were 24 and 12, 12 and 6
+// were 6 and 4)
 bool xs_source_allowed(DWORD channels)
 {
-    static const DWORD full[9] = {0, 24, 12, 2, 2, 2, 2, 2, 2}, small[9] = {0, 6, 4, 1, 1, 1, 1, 1, 1};
+    static const DWORD full[9] = {0, 40, 16, 2, 2, 2, 2, 2, 2}, small[9] = {0, 12, 6, 1, 1, 1, 1, 1, 1};
     const DWORD *caps = xbox_sound_small() ? small : full;
     if (channels > 8 || g_xs_sources[channels] >= caps[channels])
         return false;
@@ -1509,7 +1512,9 @@ void xs_mix(s_voice *voice, const s_packet &packet, double position, double step
         mix += 2 * run;
     }
     g_xs_samples += j - j_first;
-    g_xs_loop_cycles += __builtin_ia32_rdtsc() - loop_started;
+    const unsigned long long loop_took = __builtin_ia32_rdtsc() - loop_started;
+    g_xs_loop_cycles += loop_took;
+    g_xs_loop_total += loop_took;
 }
 
 // One frame of a source voice of the light engine: its packets move on as they would play (callbacks and all, as
@@ -1569,8 +1574,10 @@ void xs_render(s_voice *voice, float fade)
     }
     voice->position = fraction;
     voice->applied_volume = volume_to;
-    if (mixed)
+    if (mixed) {
         g_xs_mixed++;
+        g_xs_voices_now++;
+    }
 }
 
 void process_frame();
@@ -1708,9 +1715,46 @@ void process_source(s_voice *voice)
 #if defined(PORT_XBOX)
 // The voice budget for this frame from the last one's levels: with more voices than the budget, the loudness of the
 // budget-th loudest (a voice quieter than that is not mixed in this frame: xs_mix); else none.
+//
+// (build 98) By default the budget follows the voices' own cost: every 64 frames (a third of a second), what a voice
+// cost a frame (g_xs_loop_cycles over the voices mixed) and how long the frames took give the number of voices whose
+// mix takes XS_SHARE of the processor, 8 (what it always was) to 32 (16 on a console of 64 MB). A console mixes them
+// all; an emulator, for which each voice costs several times as much, fewer.
+#define XS_SHARE 0.07f
+DWORD g_xs_voices_allowed = 8, g_xs_voices_now;
+
+DWORD xs_voices_allowed()
+{
+    static unsigned long long clock_from, cost_from;
+    static DWORD frames, voices;
+    const int setting = xbox_sound_voice_budget();
+    if (setting >= 0)
+        return (DWORD)setting;
+    voices += g_xs_voices_now;
+    g_xs_voices_now = 0;
+    if (++frames < 64)
+        return g_xs_voices_allowed;
+    const unsigned long long clock = __builtin_ia32_rdtsc(), cost = g_xs_loop_total;
+    if (clock_from != 0 && voices >= 64) {
+        const DWORD most = xbox_sound_small() ? 16 : 32;
+        const float each = (float)(DWORD)((cost - cost_from) >> 4) / (float)voices;
+        const float frame = (float)(DWORD)((clock - clock_from) >> 4) / 64.0f;
+        const float fits = each > 1.0f ? XS_SHARE * frame / each : (float)most;
+        // (a step at a time: the voices are not cut off by one busy moment)
+        if (fits > (float)g_xs_voices_allowed + 1.0f && g_xs_voices_allowed < most)
+            g_xs_voices_allowed += g_xs_voices_allowed + 2 <= most ? 2 : 1;
+        else if (fits < (float)g_xs_voices_allowed && g_xs_voices_allowed > 8)
+            g_xs_voices_allowed--;
+    }
+    clock_from = clock;
+    cost_from = cost;
+    frames = voices = 0;
+    return g_xs_voices_allowed;
+}
+
 void xs_budget()
 {
-    const DWORD budget = (DWORD)xbox_sound_voice_budget(), count = g_xs_level_count;
+    const DWORD budget = xs_voices_allowed(), count = g_xs_level_count;
     g_xs_threshold = 0.0f;
     if (budget != 0 && count > budget) {
         float levels[sizeof(g_xs_levels) / sizeof(g_xs_levels[0])];

@@ -186,6 +186,8 @@ extern "C" void xr_game_sky_gradient(float forward_up);
 // (build 84) the view's atmosphere and the camera the sky is painted for (port/xbox/render/xr_game.h)
 extern "C" void xr_game_atmosphere(const float *values, int valid, const float *eye, const float *forward, float exposure);
 extern "C" void xr_game_sky_camera(const float *forward, const float *up, float vertical_field_of_view, float aspect);
+extern "C" void xr_game_lights(const float *lights, long count, float exposure);
+extern "C" void xr_game_shadows(void);
 extern "C" void port_xbox_render_water();   // (render_water.cpp's hook)
 extern "C" void xr_game_particles_draw(const float *eye, const float *forward, const float *left, const float *up, float seconds);
 
@@ -2649,6 +2651,18 @@ void c_player_view::render()
             : 4.0f / 3.0f;
         xr_game_atmosphere(values, atmosphere.valid && !shell, eye, forward, port_xbox_view_exposure());
         xr_game_sky_camera(forward, up, rasterizer_camera.vertical_field_of_view, aspect);
+        // (build 98) KEPT: the list of the dynamic lights near the view (explosions, muzzle flashes, plasma), which the
+        // renderer adds to the level and the objects itself (port/xbox/render/xr_mesh_passes.h); the shader constants
+        // that took it are the Xbox 360's, so the list is empty again after it
+        if (!shell)
+        {
+            const float whole = 1.0f;
+            lights->build_simple_light_draw_list(user_index, whole);
+            xr_game_lights(lights->simple_light_data, lights->simple_light_count, port_xbox_view_exposure());
+            lights->clear_simple_light_draw_list();
+        }
+        else
+            xr_game_lights(0, 0, 1.0f);
     }
 #endif
     rasterizer_set_default_render_targets();
@@ -2704,6 +2718,8 @@ void c_player_view::render()
         // NV2A renderer leaves out for the surfaces it drew at their albedo; what has no albedo shader is drawn here.
         // (Its particles and decals go to the shadow device.)
         render_static_lighting();
+        // (build 98) the optional stencil shadows of the objects (HALO3_XBOX_SHADOWS=stencil), over the opaque level
+        xr_game_shadows();
 #ifndef PORT_XBOX_RENDER
         // DROPPED: the lightmap shadows (NO SHADOWS for now), and the dynamic lights' passes over the lit buffers
         player_view_render_lightmap_shadows(this);

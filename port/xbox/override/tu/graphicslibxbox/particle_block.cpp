@@ -1766,6 +1766,11 @@ struct xr_game_particle_look
     const void *alpha_header;
     long alpha_product;
     long alpha_billboard;
+    // (build 98, the struct's copy)
+    const void *palette_header;
+    float palette_row[XR_GAME_PARTICLE_SAMPLES];
+    float black_point[XR_GAME_PARTICLE_SAMPLES];
+    long soft, fogged, distortion;
 };
 struct xr_game_particle
 {
@@ -1806,7 +1811,8 @@ enum
     k_port_xbox_particle_size = 3,
     k_port_xbox_particle_scale = 4,
     k_port_xbox_particle_tint = 5,
-    k_port_xbox_particle_alpha = 6
+    k_port_xbox_particle_alpha = 6,
+    k_port_xbox_particle_black_point = 7
 };
 
 static const c_function_definition *port_xbox_particle_function(const c_editable_property_base *property)
@@ -1864,6 +1870,7 @@ static void port_xbox_particle_look(xr_game_particle_look *look, const c_particl
     look->particle_tag = definition_index;
     look->bitmap_tag = NONE;
     look->blend_mode = 3;   // (alpha blended, until the material says)
+    bool black_point = false;
     // the material: its first texture (a particle's base map), with the bitmap of its group the material names
     const s_render_method_postprocess_definition *postprocess = definition->m_render_method_postprocess.count > 0 ?
         (const s_render_method_postprocess_definition *)definition->m_render_method_postprocess.address : 0;
@@ -1918,6 +1925,17 @@ static void port_xbox_particle_look(xr_game_particle_look *look, const c_particl
             look->alpha_product = albedo == 3 || albedo == 5;
             look->alpha_billboard = albedo == 1 || albedo == 3;
         }
+        // (build 98) a palettized albedo's palette, its second texture (xr_particles.c looks the sheet's numbers up in
+        // it); and the material's options in the template's order: albedo, blend, specialized rendering (1 and 2 bend
+        // the frame behind), lighting, render targets, depth fade, black point, fog
+        if (albedo == 2 || albedo == 3 || albedo == 5)
+            look->palette_header = port_xbox_particle_entry_header(postprocess, 1);
+        const short *options = (const short *)definition->m_render_method_options.address;
+        const long option_count = definition->m_render_method_options.count;
+        look->distortion = option_count > 2 && options[2] != 0;
+        look->soft = option_count > 5 && options[5] != 0;
+        look->fogged = option_count > 7 && options[7] != 0;
+        black_point = option_count > 6 && options[6] != 0;
     }
     look->billboard = definition->count;
     // the sprite's rectangle in units of the particle's size (a corner and the size: the tag's run-time table), and
@@ -1968,6 +1986,9 @@ static void port_xbox_particle_look(xr_game_particle_look *look, const c_particl
             port_xbox_particle_value(&definition->m_alpha, &states);
         look->frame[sample] = port_xbox_particle_value(&definition->m_frame_index, &states);
         look->aspect[sample] = port_xbox_particle_value(&definition->m_aspect_ratio, &states);
+        look->palette_row[sample] = look->palette_header ? port_xbox_particle_value(&definition->m_palette_animation, &states) : 0.0f;
+        look->black_point[sample] = black_point ?
+            port_xbox_particle_value(port_xbox_particle_property(emitter_definition, k_port_xbox_particle_black_point), &states) : 0.0f;
     }
 }
 

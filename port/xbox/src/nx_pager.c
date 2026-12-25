@@ -536,7 +536,7 @@ addresses up (the hole starts the frames' size below them). */
 
 #define PAGER_EXTRA 0x01800000UL       /* 24 MB of addresses for the tags: more than any map's */
 #define PAGER_EXTRA_SPLIT 0x02800000UL /* 40 MB with the split: the tags and the page cache's processor part */
-#define PAGER_FRAMES_MAXIMUM 0x00800000UL /* the frames' most with the split (the hole starts that far below) */
+#define PAGER_FRAMES_MAXIMUM 0x00E00000UL /* the frames' most with the split (the hole starts that far below) */
 #define PAGER_SPLIT_TABLES_DEFAULT_KB 1024UL /* the tables touched 776 KB (Epitaph), 712 (Valhalla) */
 #define PAGER_BLOCKS 0x00C00000UL      /* 12 MB of addresses for blocks, below the window (8 held the 128 MB console's
                                           runtime state, network heap and shared world, 4.4 MB, but not its 4 MB
@@ -609,6 +609,13 @@ contiguous memory, then copied to their frames */
 #define PAGER_READ_MAXIMUM_PAGES 16
 static unsigned long read_pages = 8;
 static void *read_buffer;
+/* PAGER WRITE RUNS (build 98): a page the clock takes out that was written goes to the swap file with the written pages
+beside it, in one write of up to HALO3_XBOX_TAG_WRITE_KB (32): a disk's cost is the write, not its bytes, and pages are
+written in runs (a resource decompressed into the page cache; a match on Valhalla wrote 1,667 pages in as many writes).
+The others stay in their frames, no longer marked as written: the clock takes them later for nothing. */
+#define PAGER_WRITE_MAXIMUM_PAGES 16
+static unsigned long write_pages = 8, written_pages_total;
+static unsigned char *write_buffer;
 /* IO GUARD: the frames a file transfer keeps (a count each; the clock passes over them), all of them, and counters
 for the lines: transfers kept, their pages, transfers left as they were (too large, or a page that could not be
 kept), frames passed over because the kernel's own entry for them was not writable (a transfer of the kernel's still
@@ -1316,6 +1323,13 @@ void xbox_pager_pool(unsigned long window, unsigned long physical, unsigned long
 	/* (the large paging reads only through it: a frame may be a page the kernel's map does not reach) */
 	if (read_pages > 1 || large_paging)
 		read_buffer = MmAllocateContiguousMemoryEx(read_pages << 12, 0, XBOX_PHYSICAL_HIGHEST, 4096, PAGE_READWRITE);
+	setting = port_xbox_getenv("HALO3_XBOX_TAG_WRITE_KB");
+	if (setting && setting[0] >= '0' && setting[0] <= '9')
+		write_pages = strtoul(setting, NULL, 10) / 4;
+	if (write_pages > PAGER_WRITE_MAXIMUM_PAGES)
+		write_pages = PAGER_WRITE_MAXIMUM_PAGES;
+	if (write_pages > 1)
+		write_buffer = MmAllocateContiguousMemoryEx(write_pages << 12, 0, XBOX_PHYSICAL_HIGHEST, 4096, PAGE_READWRITE);
 	/* the frames: on a console of 64 MB the pool's last pages, the blocks' own for good; on a larger one (no extra
 	addresses: the blocks alone) a block of their own in the low 64 MB, 1 MB by default */
 	setting = port_xbox_getenv("HALO3_XBOX_BLOCK_MEMORY_KB");
@@ -1484,6 +1498,63 @@ unsigned long xbox_pager_room(void)
 	return pager_room_kept;
 }
 
+/* PAGER WRITE RUNS: a neighbour of the page being written back that may go with it: in a frame of its own, written since
+the swap file had it, and not held by a transfer */
+static int page_joins_write(unsigned long id, unsigned long address)
+{
+	unsigned long entry, frame;
+
+	if (id < 1 || id > PAGER_PAGES || page_address(id) != address || (!pager_paged && page_is_tag(id)))
+		return 0;
+	entry = *pager_pte(address);
+	if ((entry & (PAGER_PRESENT | PAGER_DIRTY)) != (PAGER_PRESENT | PAGER_DIRTY))
+		return 0;
+	frame = frame_of_physical(entry & 0xFFFFF000UL);
+	return frame < frame_count && frame_owner[frame] == id && !frame_kept(frame);
+}
+
+/* the page (already out of its address, in this frame) and its neighbours into the swap file; under pager_lock */
+static int pages_write(unsigned long frame, unsigned long id, unsigned long address)
+{
+	unsigned long before = 0, after = 0, index;
+	int written;
+
+	while (before + 1 < write_pages && id > before + 1 && page_joins_write(id - before - 1, address - ((before + 1) << 12)))
+		before++;
+	while (before + after + 1 < write_pages && page_joins_write(id + after + 1, address + ((after + 1) << 12)))
+		after++;
+	for (index = 0; index <= before + after; index++)
+	{
+		const unsigned long page = address + (index << 12) - (before << 12);
+
+		if (index != before)
+		{
+			/* (the mark off before the copy: a write from here on marks the page again, and it goes out again) */
+			__sync_fetch_and_and(pager_pte(page), ~PAGER_DIRTY);
+			pager_flush_page(page);
+			/* (through its frame: a look at the page itself would mark it as used) */
+			memcpy(write_buffer + (index << 12), frame_memory(frame_of_physical(*pager_pte(page) & 0xFFFFF000UL)), 4096);
+		}
+		else
+			memcpy(write_buffer + (index << 12), frame_memory(frame), 4096);
+	}
+	written = swap_io(1, (id - before - 1) << 12, write_buffer, (before + after + 1) << 12);
+	for (index = 0; index <= before + after; index++)
+	{
+		const unsigned long other = id + index - before;
+
+		if (index == before)
+			continue;
+		if (written)
+			page_valid[(other - 1) >> 3] |= (unsigned char)(1 << ((other - 1) & 7));
+		else
+			__sync_fetch_and_or(pager_pte(address + (index << 12) - (before << 12)), PAGER_DIRTY);
+	}
+	if (written)
+		written_pages_total += before + after;
+	return written;
+}
+
 /* a page out of its frame: written back first if its dirty bit says it was written (0: it could not be, and stays) */
 static int frame_evict(unsigned long frame)
 {
@@ -1506,19 +1577,20 @@ static int frame_evict(unsigned long frame)
 	__asm__ __volatile__("pushl %0\n\tpopfl" : : "r"(flags) : "memory", "cc");
 	if (old & PAGER_DIRTY)
 	{
-		void *from = frame_memory(frame);
+		void *from = write_buffer ? NULL : frame_memory(frame);
 
 		/* (the large paging writes from contiguous memory only) */
-		if (evict_bounce)
+		if (evict_bounce && from)
 		{
 			memcpy(evict_bounce, from, 4096);
 			from = evict_bounce;
 		}
-		if (!swap_io(1, (id - 1) << 12, from, 4096))
+		if (from ? !swap_io(1, (id - 1) << 12, from, 4096) : !pages_write(frame, id, address))
 		{
 			*entry = old;
 			return 0;
 		}
+		written_pages_total++;
 		page_valid[(id - 1) >> 3] |= (unsigned char)(1 << ((id - 1) & 7));
 		writes_total++;
 		writes_line++;
@@ -1666,6 +1738,15 @@ unsigned long xbox_pager_tags_converted(void)
 	memory_bytes = (setting && setting[0] >= '1' && setting[0] <= '9' ? strtoul(setting, NULL, 10) :
 		large_paging ? PAGER_MEMORY_LARGE_DEFAULT_KB : PAGER_MEMORY_DEFAULT_KB) << 10;
 	memory_bytes = (memory_bytes + 0xFFFFUL) & ~0xFFFFUL;
+	/* (build 98, nx_demand.c) the pool is larger by the program's zeroed data that nothing uses: all of that for the
+	frames, whose lack is what a 64 MB console waits for (Last Resort in a fight: 150 faults a second with 2.8 MB) */
+	if (!large_paging && xbox_demand_pool_growth())
+	{
+		memory_bytes += xbox_demand_pool_growth() & ~0xFFFFUL;
+		snprintf(text, sizeof(text), "halo3-xbox: pager: %s: and %lu KB more from the program's unused memory: %lu KB\n",
+			pager_map, (xbox_demand_pool_growth() & ~0xFFFFUL) / 1024, memory_bytes / 1024);
+		nx_print(text);
+	}
 	if (memory_bytes < (block_frames << 12) + 0x10000UL)
 		memory_bytes = (block_frames << 12) + 0x10000UL;
 	/* (with the split the hole starts at most the frames' most below the extra addresses: the swap file's ids) */
@@ -1754,7 +1835,7 @@ unsigned long xbox_pager_tags_converted(void)
 	}
 	map_bottom();
 	pager_flush_all();
-	reads_total = writes_total = zeros_total = faults_line = block_faults_line = writes_line = read_us_line = 0;
+	reads_total = writes_total = written_pages_total = zeros_total = faults_line = block_faults_line = writes_line = read_us_line = 0;
 	longest_us_line = read_ahead_line = cache_faults_line = 0;
 	line_at = nx_microseconds();
 	pager_paged = 1;
@@ -1882,9 +1963,9 @@ static unsigned long __stdcall pager_report_thread(void *parameter)
 		}
 		RtlLeaveCriticalSection(&pager_lock);
 		snprintf(text, sizeof(text), "halo3-xbox: pager: %lu faults in the last %lu s, %lu of them blocks', %lu the page cache's (%lu ms "
-			"reading, the longest %lu us; %lu pages more read ahead), %lu written back; %lu reads, %lu writes and %lu pages of "
+			"reading, the longest %lu us; %lu pages more read ahead), %lu written back; %lu reads, %lu writes (%lu pages) and %lu pages of "
 			"zeros since the map; the busiest 64 KB: %08lx %lu, %08lx %lu, %08lx %lu, %08lx %lu\n", faults, seconds, block_faults,
-			cache_faults, reading / 1000, longest, ahead, writes, reads, written, zeros, hot[0], hot_count[0], hot[1], hot_count[1],
+			cache_faults, reading / 1000, longest, ahead, writes, reads, written, written_pages_total, zeros, hot[0], hot_count[0], hot[1], hot_count[1],
 			hot[2], hot_count[2], hot[3], hot_count[3]);
 		nx_log_quiet(text);
 	}
@@ -2180,6 +2261,7 @@ int xbox_pager_io_begin(const void *buffer, unsigned long bytes, int read)
 	unsigned long page, pages, waited = 0, kept = 0;
 	char text[240];
 
+	xbox_demand_touch(buffer, bytes); /* (nx_demand.c: a buffer in the game's zeroed data) */
 	if (!bytes || end < begin || !pager_io_touches(begin, end))
 		return 0;
 	pages = ((end + 4095) >> 12) - (begin >> 12);

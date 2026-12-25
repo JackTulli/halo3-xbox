@@ -1,0 +1,79 @@
+!!VP1.1
+# XR_MESH_GLOSS.VP
+#
+# (build 98) A shiny surface's second pass (xr_mesh_passes.h): a world or rigid mesh of the level drawn again over its
+# first pass (xr_mesh.vp), adding what its polish mirrors: a cube map read at the reflected way from the eye.
+#
+# The position is xr_mesh.vp's to the bit, instruction for instruction, so the depths are equal.
+#
+# c[65]            the eye's place, negated: (-x, -y, -z, 0)
+# c[66]            the cube map's axes (Halo's cube maps have y the other way): (1, -1, 1, 1)
+# c[67]            a normal's bytes, 0 to 1, to -1 to 1: (255 / 127.5, -128 / 127.5, 0, 0)
+# c[68]            the mirror's colour seen from straight ahead, with the light's gain
+# c[69]            its colour seen along the surface, less c[68]
+# c[59] to c[62]   xr_mesh.vp's fog: this pass fades to black
+# c[76] to c[95]   xr_mesh.vp's
+SLT R1, v[OPOS], c[80].w;
+MAD R0, R1, c[82], v[OPOS];
+MUL R0, R0, c[83];
+ADD R0, R0, c[84];
+DP4 R2.x, R0, c[89];
+DP4 R2.y, R0, c[90];
+DP4 R2.z, R0, c[91];
+MOV R2.w, R0.w;
+DP4 R3.x, R2, c[76];
+DP4 R3.y, R2, c[77];
+DP4 R3.z, R2, c[78];
+DP4 R3.w, R2, c[79];
+MUL R3.xyz, R3, c[80];
+RCC R1.x, R3.w;
+MAD o[HPOS].xyz, R3, R1.x, c[81];
+MOV o[HPOS].w, R3.w;
+# the first texture's coordinate and the lightmap's, as xr_mesh.vp has them
+SLT R1, v[TEX0], c[80].w;
+MAD R0, R1, c[85], v[TEX0];
+MUL R0, R0, c[86];
+ADD o[TEX0], R0, c[87];
+SLT R1, v[TEX1], c[80].w;
+MAD R1, R1, c[93].x, v[TEX1];
+MUL o[TEX2], R1, c[93].yyzw;
+# the normal in the world
+MAD R4, v[TEX2], c[67].x, c[67].y;
+DP3 R5.x, R4, c[89];
+DP3 R5.y, R4, c[90];
+DP3 R5.z, R4, c[91];
+DP3 R5.w, R5, R5;
+RSQ R5.w, R5.w;
+MUL R5.xyz, R5, R5.w;
+# the way from the eye, and mirrored
+ADD R7.xyz, R2, c[65];
+DP3 R7.w, R7, R7;
+RSQ R8.w, R7.w;
+MUL R6.xyz, R7, R8.w;
+DP3 R8.x, R6, R5;
+ADD R8.y, R8.x, R8.x;
+MAD R9.xyz, R5, -R8.y, R6;
+MUL o[TEX1].xyz, R9, c[66];
+MOV o[TEX1].w, c[66].w;
+# the colour by the angle, times the light (a colour a vertex, or one)
+MAX R8.z, R8.x, -R8.x;
+ADD R8.z, c[66].w, -R8.z;
+MOV R10, c[68];
+MAD R10.xyz, R8.z, c[69], R10;
+MAD R1, v[COL0], c[92].x, c[92].y;
+MUL o[COL0].xyz, R10, R1;
+MOV o[COL0].w, c[66].w;
+# the transmittance, as xr_mesh.vp works it out
+MAD R5.y, R7.w, R8.w, c[59].w;
+MAX R5.y, R5.y, c[80].w;
+MAD R5.z, R2.z, c[61].x, c[61].y;
+MAX R5.z, R5.z, c[80].w;
+MUL R6.xy, R5.z, c[61].zwzw;
+EXP R7.z, R6.x;
+EXP R8.z, R6.y;
+MUL R7.z, R7.z, c[62].x;
+MAD R7.z, R8.z, c[62].y, R7.z;
+MUL R7.z, R7.z, R5.y;
+EXP R7.z, R7.z;
+MOV o[FOGC].x, R7.z;
+END

@@ -206,6 +206,14 @@ static int refused_view(const char *what, const float *values, int count)
 	return 0;
 }
 
+/* (build 98) the view's eye, fog or none */
+static float view_eye[3];
+
+const float *xr_view_eye(void)
+{
+	return view_eye;
+}
+
 void xr_game_atmosphere(const float *values, int valid, const float *eye, const float *forward, float exposure)
 {
 	static const float weights[3] = { 0.2126f, 0.7152f, 0.0722f };
@@ -215,6 +223,8 @@ void xr_game_atmosphere(const float *values, int valid, const float *eye, const 
 
 	fog.views++;
 	fog.active = 0;
+	if (eye && all_finite(eye, 3))
+		memcpy(view_eye, eye, sizeof(view_eye));
 	if (!fog_enabled() || !valid || !values || !eye || !forward)
 		return;
 	if (!all_finite(values, 24))

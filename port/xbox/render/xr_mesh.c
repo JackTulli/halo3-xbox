@@ -279,6 +279,8 @@ static struct normal_entry
 {
 	const void *vertices; /* NULL: a free entry */
 	unsigned long vertex_count, stride, position_offset, check, offset, bytes, used_frame, fence, serial;
+	unsigned long base;   /* (build 98) a part of the level's buffer: the vertices from this one on */
+	short level, floats;  /* outward as wound; three floats a position */
 	float scale[3];
 	short part_count, next; /* next: the entry after this one in its hash chain, -1 none */
 	struct
@@ -350,6 +352,11 @@ static void normal_position(const struct normal_entry *entry, unsigned long vert
 	const unsigned short *p = (const unsigned short *)((const unsigned char *)entry->vertices + vertex * entry->stride +
 		entry->position_offset);
 
+	if (entry->floats)
+	{
+		memcpy(out, p, 3 * sizeof(float));
+		return;
+	}
 	out[0] = (float)p[0] * entry->scale[0];
 	out[1] = (float)p[1] * entry->scale[1];
 	out[2] = (float)p[2] * entry->scale[2];
@@ -362,6 +369,10 @@ static void normal_triangle(const struct normal_entry *entry, const float *middl
 	float p0[3], p1[3], p2[3], e1[3], e2[3], face[3];
 	int axis;
 
+	/* (build 98: a vertex before the base wraps past the count) */
+	a -= entry->base;
+	b -= entry->base;
+	c -= entry->base;
 	if (a >= entry->vertex_count || b >= entry->vertex_count || c >= entry->vertex_count || a == b || b == c || a == c)
 		return;
 	normal_position(entry, a, p0);
@@ -456,7 +467,7 @@ static int normals_build(struct normal_entry *entry)
 				normal_triangle(entry, middle, sum, &volume, indices[i], indices[i + 1], indices[i + 2]);
 		}
 	}
-	side = volume < 0.0f ? -1.0f : 1.0f;
+	side = volume < 0.0f && !entry->level ? -1.0f : 1.0f;
 	for (vertex = 0; vertex < n; vertex++)
 	{
 		const float *s = sum + vertex * 3;
@@ -483,7 +494,7 @@ static int normals_build(struct normal_entry *entry)
 		}
 		bytes[3] = 255;
 	}
-	if (n <= NORMAL_KEEP_VERTICES)
+	if (n <= NORMAL_KEEP_VERTICES && !entry->level)
 	{
 		normals.kept = sum;
 		normals.kept_serial = entry->serial;
@@ -777,6 +788,12 @@ static unsigned long normals_for(const struct xr_mesh *mesh)
 				slot = normal_free_entry();
 			if (slot < 0 || !normal_take(need, &offset))
 			{
+				/* (build 98) a level's part never empties the pool: it goes without this time */
+				if (mesh->normal_level)
+				{
+					normals.w_refused++;
+					return 0;
+				}
 				/* this frame's own meshes do not fit: as before, a third-person part goes unshaded if the pool
 				was emptied a moment ago, else all of it is taken again once the GPU has drawn from what it holds */
 				if (mesh->shade != 2 && normals.refill_frame && frame - normals.refill_frame < NORMAL_REFILL_FRAMES)
@@ -798,6 +815,9 @@ static unsigned long normals_for(const struct xr_mesh *mesh)
 		entry = &normal_entries[slot];
 		memset(entry, 0, sizeof(*entry));
 		entry->vertices = mesh->vertices;
+		entry->base = mesh->normal_base;
+		entry->level = (short)mesh->normal_level;
+		entry->floats = mesh->kind == XR_MESH_WORLD;
 		entry->vertex_count = mesh->vertex_count;
 		entry->stride = mesh->vertex_stride;
 		entry->position_offset = mesh->position_offset;
@@ -1106,6 +1126,11 @@ static const unsigned long program_mesh_skinned_shaded[] =
 #include "programs/xr_mesh_skinned_shaded.inl"
 };
 
+/* (build 98) the passes over the level after the first one */
+#include "xr_mesh_passes.h"
+/* and the optional stencil shadows */
+#include "xr_shadows.h"
+
 int xr_mesh_draw(const struct xr_mesh *mesh)
 {
 	const struct xr_viewport *viewport = xr_viewport();
@@ -1376,6 +1401,9 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	}
 	else
 		xr_state_program(mesh->kind == XR_MESH_SKINNED ? XR_PROGRAM_MESH_SKINNED : XR_PROGRAM_MESH);
+	/* (build 98) while a view's opaque meshes mark the stencil for the optional shadows */
+	if (xr_shadow_marking)
+		xr_state_stencil(mesh->own ? XR_STENCIL_MARK_OWN : XR_STENCIL_MARK_WORLD);
 	xr_state_depth(mesh->depth);
 	xr_state_cull(mesh->cull);
 	xr_state_alpha_test(mesh->alpha_test);
@@ -1509,6 +1537,13 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	if (terrain && mesh->terrain_layer_count > 0 && mesh->alpha_test < 0 && mesh->blend == XR_BLEND_OPAQUE &&
 		mesh->depth != XR_DEPTH_OFF)
 		terrain_second_pass(mesh, fog != XR_FOG_NONE);
+	/* (build 98) polished metal's mirror, and the dynamic lights that reach the part */
+	if (mesh->gloss_set && mesh->texture && !mesh->texture->linear && mesh->kind != XR_MESH_SKINNED && !shade)
+		gloss_pass(mesh, formats, offsets, lit, fog != XR_FOG_NONE);
+	if (mesh->lamps && xr_lamp_count && mesh->texture && !mesh->texture->linear && mesh->kind != XR_MESH_SKINNED && !shade)
+		lamp_passes(mesh, formats, offsets);
+	if (mesh->caster && xr_shadow_marking)
+		xr_shadows_note(mesh);
 	if (terrain)
 	{
 		meshes.terrain_draws++;

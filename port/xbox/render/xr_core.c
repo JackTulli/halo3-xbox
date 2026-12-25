@@ -189,6 +189,7 @@ static struct
 	unsigned long depth;
 	unsigned long cull;
 	unsigned long alpha_test;
+	unsigned long stencil;    /* (build 98) */
 	unsigned long combine;
 	unsigned long stage_program;
 	struct
@@ -232,7 +233,7 @@ void xr_state_terrain_gain(int gain)
 static void forget_state(void)
 {
 	memset(&state, 0, sizeof(state));
-	state.program = state.blend = state.depth = state.cull = state.alpha_test = state.combine = UNKNOWN;
+	state.program = state.stencil = state.blend = state.depth = state.cull = state.alpha_test = state.combine = UNKNOWN;
 	state.stage_program = UNKNOWN;
 	memset(state.stage, 0xfe, sizeof(state.stage));
 	memset(state.array_format, 0xfe, sizeof(state.array_format));
@@ -528,6 +529,42 @@ void xr_state_depth(int mode)
 	p = xr_push1(p, NV097_SET_DEPTH_TEST_ENABLE, mode != XR_DEPTH_OFF);
 	if (mode != XR_DEPTH_OFF)
 		p = xr_push1(p, NV097_SET_DEPTH_MASK, mode == XR_DEPTH_READ_WRITE);
+	xr_push_end(p);
+}
+
+/* (build 98) */
+void xr_state_stencil(int mode)
+{
+	/* the colour's mask, the stencil's, the function, its reference, its mask, and what a fail, a fail of the depth and
+	a pass do: keep 0x1E00, replace 0x1E01, count up 0x8507 and down 0x8508 (past the end they begin again) */
+	static const unsigned long modes[8][8] =
+	{
+		{ 0x01010101UL, 0xFFUL, 0x0207UL, 0x00UL, 0xFFUL, 0x1E00UL, 0x1E00UL, 0x1E00UL },
+		{ 0x01010101UL, 0xFFUL, 0x0207UL, 0x00UL, 0xFFUL, 0x1E00UL, 0x1E00UL, 0x1E01UL },
+		{ 0x01010101UL, 0xFFUL, 0x0207UL, 0x80UL, 0xFFUL, 0x1E00UL, 0x1E00UL, 0x1E01UL },
+		{ 0x00000000UL, 0x7FUL, 0x0202UL, 0x00UL, 0x80UL, 0x1E00UL, 0x8507UL, 0x1E00UL },
+		{ 0x00000000UL, 0x7FUL, 0x0202UL, 0x00UL, 0x80UL, 0x1E00UL, 0x8508UL, 0x1E00UL },
+		{ 0x00000000UL, 0x7FUL, 0x0202UL, 0x80UL, 0x80UL, 0x1E00UL, 0x8507UL, 0x1E00UL },
+		{ 0x00000000UL, 0x7FUL, 0x0202UL, 0x80UL, 0x80UL, 0x1E00UL, 0x8508UL, 0x1E00UL },
+		{ 0x01010101UL, 0x00UL, 0x0205UL, 0x00UL, 0x7FUL, 0x1E00UL, 0x1E00UL, 0x1E00UL },
+	};
+	const unsigned long *now;
+	unsigned long *p;
+
+	if (state.stencil == (unsigned long)mode || mode < 0 || mode > XR_STENCIL_WHERE_COUNTED)
+		return;
+	state.stencil = (unsigned long)mode;
+	now = modes[mode];
+	p = xr_push_begin(20);
+	p = xr_push1(p, NV097_SET_STENCIL_TEST_ENABLE, mode != XR_STENCIL_OFF);
+	p = xr_push1(p, NV097_SET_COLOR_MASK, now[0]);
+	p = xr_push1(p, NV097_SET_STENCIL_MASK, now[1]);
+	p = xr_push1(p, NV097_SET_STENCIL_FUNC, now[2]);
+	p = xr_push1(p, NV097_SET_STENCIL_FUNC_REF, now[3]);
+	p = xr_push1(p, NV097_SET_STENCIL_FUNC_MASK, now[4]);
+	p = xr_push1(p, NV097_SET_STENCIL_OP_FAIL, now[5]);
+	p = xr_push1(p, NV097_SET_STENCIL_OP_ZFAIL, now[6]);
+	p = xr_push1(p, NV097_SET_STENCIL_OP_ZPASS, now[7]);
 	xr_push_end(p);
 }
 
@@ -1277,6 +1314,7 @@ static void push_baseline(void)
 	/* (what the baseline just sent) */
 	state.blend = XR_BLEND_OPAQUE;
 	state.cull = XR_CULL_NONE;
+	state.stencil = XR_STENCIL_OFF;
 	state.alpha_test = 0x100UL;
 	state.stage_program = 0;
 	state.stage[0].control0 = state.stage[1].control0 = state.stage[2].control0 = state.stage[3].control0 = 0;
@@ -1323,6 +1361,9 @@ static void push_target(void)
 	p = xr_push1(p, NV097_SET_SURFACE_FORMAT, SURFACE_FORMAT_LINEAR_A8R8G8B8_Z24S8);
 	xr_push_end(p);
 	state.depth = XR_DEPTH_OFF;
+	/* (build 98: the stencil's test is off with it; its other words go out with the next mode) */
+	state.stencil = UNKNOWN;
+	xr_state_stencil(XR_STENCIL_OFF);
 }
 
 /* ---------- the viewport, the scissor, clears */
