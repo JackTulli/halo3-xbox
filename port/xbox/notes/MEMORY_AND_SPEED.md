@@ -1,4 +1,4 @@
-# Memory and speed: builds 98 to 102
+# Memory and speed: builds 98 to 103
 
 What the console's programs do to need less memory and less processor time, for whoever changes them next. Everything
 here gives the same game and the same picture as before, unless a line says otherwise. The figures are from the
@@ -161,6 +161,20 @@ still has it.
 - Self-lit surfaces of Halo's kinds "3 channel" and "from diffuse", and the lamps on weapons, are drawn
   (`HALO3_XBOX_OBJECT_GLOW`: how far the second go, in units of 3 m; 0: not at all).
 - In cutscenes the lamps that cast shadows light the people too, without the shadows (`HALO3_XBOX_CUTSCENE_LAMPS=0`: off).
+
+## The small plants (build 103, maps only) - `tools/h3x_plants.py`
+
+Halo 3's "decorators" are grass, ferns, creepers, pebbles and litter: thousands of copies a map, each drawn as a piece of its
+own, two-sided and alpha tested. On Guardian they were 884 of the 1,055 pieces in a frame: they fade at 12 to 20 units, and
+the map is only about 25 units across, so nearly all in front of the player were always drawn.
+
+- 128 MB: one copy in four stays, evenly over the ground, and fades at 0.6 of its distance. 64 MB: none stays, nor the models,
+  textures and lists only they use; that program never drew them (`HALO3_XBOX_DECORATORS=0`).
+- Trees stay, all of them. So do High Ground's scrub bushes, sets that are drawn from 40 units or more, and sets taller than
+  1.4 units: they are cover, or part of how a level looks from afar.
+- Lists of copies that no part of a level names are left out. Some campaign levels have a lot of them (The Storm: 1.3 MB).
+- Guardian from six places in the emulator, the drawing thread's time for a frame: 46 ms before, 33 ms now, 31 ms with no
+  plants at all. A map needs 8 to 328 KB less on 128 MB, a campaign area up to 1.2 MB, a 64 MB map up to 752 KB.
 
 ## Two options to try on a real console: the depth buffer
 

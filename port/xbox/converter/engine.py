@@ -62,6 +62,7 @@ REFERENCE_SECONDS = {
 }
 BANK_SECONDS_PER_RETAIL_MB = 0.35
 PACK_SECONDS = {"lossy": 110, "lossless": 15}   # h3x_animpack.py after each map (codec 10 / codec 9)
+PLANT_SECONDS = 10                              # h3x_plants.py after that
 
 
 class ConvertError(Exception):
@@ -354,6 +355,7 @@ class Converter:
         self.weights = [("shared", 30.0)]
         for m in maps:
             pack = PACK_SECONDS["lossy" if recipes.animation_options(job.console, m) else "lossless"]
+            pack += PLANT_SECONDS if recipes.plant_options(job.console, m) else 0
             self.weights.append((f"map {m}", float(REFERENCE_SECONDS.get(m, 400) + pack)))
             self.weights.append((f"bank {m}", max(10.0, disc.size(f"maps/{m}.map") / MB * BANK_SECONDS_PER_RETAIL_MB)))
         self.weights.append(("disc", 60.0 * ((1 if job.iso else 0) + (1 if job.folder else 0))))
@@ -428,6 +430,8 @@ class Converter:
         if kind == "map":
             stamp["environment"] = recipes.map_environment(self.job.console, name)
             stamp["animations"] = recipes.animation_options(self.job.console, name)
+            if recipes.plant_options(self.job.console, name):
+                stamp["plants"] = recipes.plant_options(self.job.console, name)
         return stamp
 
     def _is_done(self, path, stamp):
@@ -447,6 +451,17 @@ class Converter:
         stamp = self._stamp("map", name, options)
         if self._is_done(out, stamp):
             self.log(f"{name}: kept from the last run")
+            self._end(weight, skipped=True)
+            return False
+        if "plants" in stamp and self._is_done(out, {k: v for k, v in stamp.items() if k != "plants"}):
+            # a map that 1.10.0 or earlier made, today's but for its plants: only those are thinned out
+            self._begin(weight)
+            os.makedirs(os.path.join(self.work, "tmp"), exist_ok=True)
+            thinned = self._thin_plants(name, out, salt_path)
+            _remove(out + ".json")      # (stopped between these lines, the map is made again, not thinned out twice)
+            os.replace(thinned, out)
+            self._mark_done(out, stamp)
+            self.log(f"{name}: kept from the last run, its small plants thinned out")
             self._end(weight, skipped=True)
             return False
         self._begin(weight)
@@ -469,12 +484,26 @@ class Converter:
         self._run_tool("h3x_animpack", args, os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.animations.log"))
         if not os.path.exists(packed):
             raise ConvertError(f"{recipes.NAMES.get(name, name)}: the animation packer made no map (see the log)")
+        # the small plants thinned out (build 103)
+        if recipes.plant_options(self.job.console, name):
+            packed = self._thin_plants(name, packed, salt_path)
         os.replace(packed, out)
         shutil.rmtree(temp, ignore_errors=True)
         self._mark_done(out, stamp)
         self.log(f"{name}: {os.path.getsize(out) / MB:.1f} MB")
         self._end(weight)
         return True
+
+    def _thin_plants(self, name, source, salt_path):
+        """The map with its small plants thinned out (recipes.plant_options), a new file in the work folder's tmp."""
+        thinned = os.path.join(self.work, "tmp", f"{name}.thinned.map")
+        _remove(thinned)
+        args = [source, thinned, "--salt-file", salt_path] + recipes.plant_options(self.job.console, name) + [
+            "--report", os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.plants.txt")]
+        self._run_tool("h3x_plants", args, os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.plants.log"))
+        if not os.path.exists(thinned):
+            raise ConvertError(f"{recipes.NAMES.get(name, name)}: thinning the plants made no map (see the log)")
+        return thinned
 
     def _make_bank(self, disc, name, weight):
         options = recipes.sound_options(name)

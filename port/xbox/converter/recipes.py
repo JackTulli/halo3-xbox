@@ -2,10 +2,11 @@
 with), the console programs and the settings of each kind of disc.
 
 Options are h3x_resources.py's (port/xbox/tools, or tools64 for a 64 MB console: map_tool), run in port/xbox/tools
-(option files are read from look/ there); then h3x_animpack.py packs the map's animations (animation_options). A
-map's stamp in the work folder holds its options, environment and animation options, so a work folder from an
-earlier version makes again only what changed; RECIPE_VERSION is for a change none of those show (it is in the
-banks' stamps too: raising it makes every bank again)."""
+(option files are read from look/ there); then h3x_animpack.py packs the map's animations (animation_options)
+and h3x_plants.py thins out its small plants (plant_options). A map's stamp in the work folder holds its options,
+environment, animation and plant options, so a work folder from an earlier version makes again only what changed;
+RECIPE_VERSION is for a change none of those show (it is in the banks' stamps too: raising it makes every bank
+again)."""
 
 RECIPE_VERSION = 1
 
@@ -250,6 +251,19 @@ def animation_options(console, name):
     ones within a quarter of that, 0.5 degree and 2.5 mm (codec 10, build 91), the campaign's and the main menu's packed
     without loss (codec 9, build 88)."""
     return ["--lossy", "2.0"] if name in dict(MULTIPLAYER) else []
+
+
+# the maps that have none of Halo 3's "decorators" (grass, ferns, pebbles, litter), and the menu, whose are its backdrop's
+_NO_PLANTS = ("mainmenu", "chill", "construct", "salvation", "snowbound")
+
+
+def plant_options(console, name):
+    """h3x_plants.py's options (build 103), or [] for a map it has nothing to do in. 128 MB: one in four small plants
+    stays, drawn to 0.6 of its distance; trees and big bushes, which are cover, stay as they are. 64 MB: none, and no
+    data for what only they use (that program never draws them: HALO3_XBOX_DECORATORS=0)."""
+    if name in _NO_PLANTS:
+        return []
+    return ["--none"] if console == 64 else ["--keep", "0.25", "--near", "0.6"]
 
 
 def map_tool(console):

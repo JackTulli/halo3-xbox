@@ -103,6 +103,11 @@ For each map the converter runs the repository's own tools with the options the 
   and 10 mm of the original at every frame, first-person animations within a quarter of that (0.5 degree, 2.5 mm)
   (codec 10), the campaign and the main menu without loss (codec 9). Its arithmetic is plain Python, float32 step by
   step, so every computer writes the same bytes.
+- [h3x_plants.py](../tools/h3x_plants.py) thins out the small plants, pebbles and litter: one in four stays on a 128 MB
+  disc and fades at 0.6 of its distance, none on a 64 MB disc, whose program never drew them. Trees and the big bushes
+  stay as they are, and so does the grass behind the main menu. On Guardian the plants were four of every five things the
+  console drew ([more](../notes/MEMORY_AND_SPEED.md)). In a work folder of 1.10.0 the maps are kept and only this step
+  is done, in minutes.
 - [h3x_sound.py](../tools/h3x_sound.py) transcodes the map's sounds into a bank the console streams.
 - The checksum salt the converted maps need is read from your disc's `default.xex`
   ([xex_salt.py](xex_salt.py)).
@@ -114,10 +119,10 @@ certificate, as [xbe_flags.py](../tools/xbe_flags.py) writes it at link time), a
 
 The pages are compressed with zlib 1.3 ([port/xbox/tools/zlib](../tools/zlib), zlib licence) on every system,
 so every copy of the converter writes the same files; only the ten levels' painted skies may differ in a few texels with
-another version of numpy. The converted maps and banks are byte for byte those of the build 102 discs (128 MB: build 102's
-campaign, build 98's multiplayer maps, build 88's main menu and Epilogue; 64 MB: build 99's multiplayer maps, build 88's
-main menu), except the 128 MB main menu, where a newer tool keeps one first-person plasma rifle texture a little larger
-(20 KB).
+another version of numpy. The converted maps and banks are byte for byte those of the build 103 discs (128 MB: build 102's
+campaign, build 98's multiplayer maps and build 88's Epilogue with their plants thinned out, build 88's main menu; 64 MB:
+build 99's multiplayer maps without plants, build 88's main menu), except the 128 MB main menu, where a newer tool keeps
+one first-person plasma rifle texture a little larger (20 KB).
 
 ## Building the packages
 
