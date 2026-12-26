@@ -1421,3 +1421,27 @@ PROGRAM'S OWN ZEROES, LENT"; `HALO3_XBOX_LEND_CODE=0` turns it off):
 In the emulator, two minutes of a level's tour at 64 MB, with and without: 1.8 MB more for the map's pages. Sierra 117:
 8,044 reads since the map against 14,425. The Covenant: 9,979 against 13,796. With the old list of 2,005 functions, 3 MB of
 code were lent and 348 pages of it came back in a tour of three multiplayer maps, the slowest in 8.5 ms.
+
+## Saving, and two faults it brought out (2026-12-26)
+
+"No storage selected": the program's `XShowDeviceSelectorUI` was an empty stub. It now answers with the port's own data
+folder (`src/xbox_runtime.c`). A checkpoint of the campaign is then also written there, 8 MB in one call, which stopped the
+64 MB console's kernel. Two causes:
+
+- **A memory page given out twice.** `lent_frames_off` (`src/nx_pager.c`) cleared `frame_pins` after it had packed the list
+  of lent pages; a page of `frame_pins` can be lent itself, and its return took the list's last, which stayed on the list.
+  Only where a map load followed another. From then on two owners wrote the same 4 KB, anywhere: a cause that fits the rare
+  crash of 2026-12-23 and a checkpoint whose checksum fails (a skipped cutscene that starts again), proven for neither.
+  Proven on the console: pages marked for a transfer were never given back, 338 at the first level, 713 at the second ("pages
+  still kept (IO GUARD)" in the log), and then every read of 128 KB waited its 4 seconds: the main menu took 216 seconds to
+  load, which looks like a freeze. With the fix, as many level changes: none kept, 2 seconds.
+- **A transfer the pager did not keep in memory.** `src/xbox_storage.c` called the library's own `ReadFile` and `WriteFile`,
+  and one call of 8 MB is more than the pager keeps at once. Now the guarded ones, in pieces of 128 KB (`src/xbox_win32.c`).
+
+Two lines in the log are new, because both faults were silent: `file: a read|write of N bytes FAILED`, and `checkpoint revert
+FAILED, the level starts again: <which check>`. The 4 KB read that fails with error 5 at the start of a multiplayer game is
+the film recorder reading a file it opened to write; harmless.
+
+**Tight levels.** The Covenant's zone set 2 and Halo's last one each lack a few KB of graphics memory at 64 MB (one page not
+loaded: the Mauler's model, the sky's stars); so before this work too. Textures start on 4 KB pages, as the Xbox 360's header
+can only name those, though the NV2A needs 128 bytes: 0.5 MB (Halo) to 0.8 MB (The Covenant) of a map's textures is padding.

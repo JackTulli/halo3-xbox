@@ -1799,6 +1799,10 @@ static void lent_frames_off(void)
 
 	if (!lent.frames)
 		return;
+	/* (before the list is packed: a page of frame_pins may be lent itself, and its return takes the list's last. Done
+	between the packing and the new top, that memory stayed on the list and went to a second page of the program too:
+	transfers' pages were not kept, and a save on the 64 MB console stopped the kernel) */
+	memset(frame_pins + lent.pool_frames, 0, lent.frames);
 	__asm__ __volatile__("pushfl\n\tpopl %0\n\tcli" : "=r"(flags) : : "memory");
 	for (from = 0; from < lent.top; from++)
 	{
@@ -1808,7 +1812,6 @@ static void lent_frames_off(void)
 			lent.physical[to++] = lent.physical[from];
 		}
 	}
-	memset(frame_pins + lent.pool_frames, 0, lent.frames);
 	lent.top = to;
 	lent.frames = lent.given = 0;
 	frame_count = lent.pool_frames;

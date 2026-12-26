@@ -3319,7 +3319,7 @@ static void main_probe_camera_update()
         return;
     const unsigned long now = GetTickCount();
     if (started_ms == 0)
-        started_ms = now | 1;
+        started_ms = now != 0 ? now : 1; // (now | 1 lay ahead of an even now: the first step was the last spot)
     const long step = (long)((now - started_ms) / 1000UL / (unsigned long)seconds);
     // (HALO3_PROBE_CAMERA_STAY=1: the last spot holds; else the first follows it)
     const long index = getenv("HALO3_PROBE_CAMERA_STAY") != 0 && step >= spots ? spots - 1 : step % spots;
@@ -3571,6 +3571,7 @@ static void main_probe_game_won_update()
 
 // map-change probe, port: HALO3_PROBE_CYCLE="<seconds> <map> <map> ..." (with HALO3_PROBE_MAP=<the longest name of them>)
 // starts the next multiplayer map of the list that many seconds into each: a test of what a map leaves behind.
+void main_menu_build_game_options(game_options *options);
 static void main_probe_cycle_update()
 {
     static unsigned long next_ms;
@@ -3598,7 +3599,11 @@ static void main_probe_cycle_update()
     char text[100];
     csnzprintf(text, sizeof(text), "halo3-xbox: probe: map change %ld\n", ++count);
     nx_log_quiet(text);
-    main_menu_launch();
+    // (not main_menu_launch: from the menu itself that goes back to its first screen)
+    game_options options;
+    main_menu_build_game_options(&options);
+    game_options_validate_variants(&options);
+    main_game_set_pending_options(&options);
 }
 
 // network probe, port: HALO3_PROBE_NET=host|join, from the main menu: hosts a custom game as System Link and starts it
