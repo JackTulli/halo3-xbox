@@ -406,7 +406,7 @@ void xr_state_combine_chud_meter(long level, const float filled[4], const float 
 /* binds the texture to the stage (NULL: none) with its filter and addressing */
 void xr_state_texture(unsigned long stage, const struct xr_texture *texture, int filter, int address_u, int address_v);
 /* binds a 256-entry (entries_256!=0) or 128/64/32-entry palette for XR_FORMAT_P8 textures */
-void xr_state_texture_palette(unsigned long stage, unsigned long palette_physical, int entries_256);
+void xr_state_texture_palette(unsigned long stage, unsigned long physical);
 /* returns nonzero if the texture/staging cache uses write-combined memory */
 int xr_texture_cache_is_wc(void);
 /* the vertex attribute arrays off, for vertices sent in the push buffer */
@@ -608,10 +608,12 @@ struct xr_mesh
 	float change_colors[4][3];
 	float change_scale[2], change_shift[2];   /* its own transform of the texture coordinates */
 	/* (mpvis: h3_particle_alpha.py) or an alpha map at the first texture's coordinates (XR_COMBINE_ALPHA_MAP and
-	the like): only with a colour a vertex, no lightmap, and both textures addressed alike (else the first alone) */
+	_ADD): only with a colour a vertex, no lightmap, and both textures addressed alike (else the first alone) */
 	const struct xr_texture *alpha_texture;
-	/* (mpvis: h3_particle_frames.py) the alpha map's coordinates: the first texture's times this (0: as they are) */
-	float alpha_scale[2];
+	/* or at its own: two signed 16-bit numbers a vertex, whole textures (NULL: the first texture's) */
+	const short *alpha_coordinates;
+	/* the first texture is a P8 one: the physical address of its 256 colours */
+	unsigned long palette;
 	int blend;
 	long alpha_test;                    /* the reference, 0 to 255; -1 off */
 	int depth;                          /* xr_depth_mode */

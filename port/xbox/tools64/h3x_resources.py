@@ -55,6 +55,7 @@ import h3x_trim
 import h3x_objcut  # 64 MB: objects cut out (fit64)  # noqa: E402
 sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
 import h3x_albedo  # noqa: E402  (the 128 MB maps' baked albedos, port/xbox/tools: --albedo-bake)
+import h3x_particles  # noqa: E402  (the particles' palettes, port/xbox/tools)
 from h3x_map import HEADER_SIZE, MAXIMUM_FILE_SIZE, PAGE, MapError, MapFile  # noqa: E402
 
 DEFLATE_CODEC = bytes.fromhex("7eda2ab480cf49059343a8bda0c7b36c")
@@ -405,9 +406,24 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
     tag_patches += h3x_albedo.water_colours(m, textures, parts, retail, log)
     shine = h3x_albedo.shine(m, textures, parts, retail, options, log)
     tag_patches += h3x_tint.patches(m, options, log)    # (build 96)
+    palettes = h3x_particles.find(m, textures) if options.layout == "console" else {}
     for cut in cuts:
         if cut.resource in dropped:
             cut.method, cut.reason, cut.new_primary = "none", "", 0
+            continue
+        segment = cut.texture.record["segment"]
+        if cut.resource in palettes and cut.method != "none" and (segment, 0) in by_segment:
+            primary, secondary = by_segment[(segment, 0)], by_segment.get((segment, 1))
+            shape = h3x_cut.Shape(cut.texture)
+            primary.data, shape.width, shape.height, shape.word = h3x_particles.make(m, cut.texture, (
+                retail.part(primary), retail.part(secondary) if secondary else None))
+            shape.levels, shape.method, shape.native = 1, "native", ("A8R8G8B8 (a particle palette)", "decode")
+            primary.length = len(primary.data)
+            cut.shapes, cut.method, cut.new_primary = [shape], "native", primary.length
+            if secondary is not None:
+                gone.add(id(secondary))
+            tag_patches += h3x_cut.patches(m, cut, fixups)
+            tag_patches.append((cut.texture.data_at + 0x15, b"\x01"))    # (its colours are the display's now, below)
             continue
         if cut.resource in composites:
             # a terrain material's colour texture, held by a tag the console never draws (h3x_terrain.py)
@@ -431,7 +447,6 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
             continue
         if not cut.method:
             continue
-        segment = cut.texture.record["segment"]
         primary, secondary = by_segment.get((segment, 0)), by_segment.get((segment, 1))
         if primary is None:
             raise MapError(f"{cut.texture.tag_name}: no primary part")
@@ -461,6 +476,8 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
     if getattr(options, "half_pairs_dropped", None):
         log(f"--half-pairs none: no data for {len(options.half_pairs_dropped)} half pairs: "
             + ", ".join(sorted(set(options.half_pairs_dropped))))
+    if palettes:
+        log(f"particles: {len(palettes)} palettes written as 256 colours a row")
     if displayed:
         log(f"--linear-colours display: {len(displayed)} textures written in the display's terms and marked xRGB: "
             + ", ".join(sorted(displayed)))

@@ -471,6 +471,7 @@ static const struct
 	{ 0, 0x0001, 0x0000, 0x8006 }, /* (the motion blur modes: opaque) */
 	{ 0, 0x0001, 0x0000, 0x8006 },
 	{ 1, 0x0001, 0x0001, 0x800B }, /* subtract: one, one, destination less source */
+	{ 1, 0x0306, 0x0303, 0x8006 }, /* multiply, faded: destination colour, inverse source alpha */
 };
 
 void xr_state_blend(int blend)
@@ -880,17 +881,16 @@ void xr_state_combine(int combine, int textured)
 		return;
 	}
 	/* (mpvis: h3_particle_alpha.py) a particle's base map (T0) and alpha map (T1, at the same coordinates). Stage 0:
-	R0 = T0 * V0, R0.a = T1.a * (T0.a for _PRODUCT, else one); stage 1: R0 *= R0.a for _ADD (else * one), R0.a *=
-	V0.a. (The vertex colour of the blends that take no alpha has its alpha in it already: xr_particles.c.) */
-	if (combine >= XR_COMBINE_ALPHA_MAP && combine <= XR_COMBINE_ALPHA_MAP_PRODUCT_ADD)
+	R0 = T0 * V0, R0.a = T1.a; stage 1: R0 *= R0.a for _ADD (else * one), R0.a *= V0.a. (The vertex colour of the
+	blends that take no alpha has its alpha in it already: xr_particles.c.) */
+	if (combine == XR_COMBINE_ALPHA_MAP || combine == XR_COMBINE_ALPHA_MAP_ADD)
 	{
-		const int product = combine == XR_COMBINE_ALPHA_MAP_PRODUCT || combine == XR_COMBINE_ALPHA_MAP_PRODUCT_ADD;
-		const int adds = combine == XR_COMBINE_ALPHA_MAP_ADD || combine == XR_COMBINE_ALPHA_MAP_PRODUCT_ADD;
+		const int adds = combine == XR_COMBINE_ALPHA_MAP_ADD;
 
 		p = xr_push_begin(24);
 		p = xr_push1(p, NV097_SET_COMBINER_CONTROL, 2);
 		p = xr_push1(p, NV097_SET_COMBINER_COLOR_ICW, 0x08040000UL);
-		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_ICW, product ? 0x19180000UL : 0x19300000UL);
+		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_ICW, 0x19300000UL);
 		p = xr_push1(p, NV097_SET_COMBINER_COLOR_OCW, 0x000000C0UL);
 		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_OCW, 0x000000C0UL);
 		p = xr_push1(p, NV097_SET_COMBINER_COLOR_ICW + 4, adds ? 0x0C1C0000UL : 0x0C200000UL);
@@ -1150,20 +1150,14 @@ void xr_state_texture(unsigned long stage, const struct xr_texture *texture, int
 	xr_push_end(p);
 }
 
-void xr_state_texture_palette(unsigned long stage, unsigned long palette_physical, int entries_256)
+/* the 256 colours (A8R8G8B8) of a P8 texture's stage: sent for every draw, as the memory there may be another map's */
+void xr_state_texture_palette(unsigned long stage, unsigned long physical)
 {
-	unsigned long base = stage * XR_TEXTURE_STAGE_STRIDE;
-	unsigned long word = 0;
-	unsigned long *p;
+	/* (bit 0: the memory context, 0 the first, which all textures are read through (D3D's own calls the second unused);
+	bits 2 and 3: the size, 0 for 256 colours; the address on 64 bytes) */
+	unsigned long *p = xr_push_begin(2);
 
-	if (stage >= XR_TEXTURE_STAGES)
-		return;
-	if (palette_physical)
-		/* Bits 0..1: DMA context A (1); bits 2..3: size (0=256, 1=128, 2=64, 3=32);
-		bits 6..31: palette physical address (64-byte aligned). */
-		word = (palette_physical & 0xFFFFFFC0UL) | 1UL | (entries_256 ? 0UL : (1UL << 2));
-	p = xr_push_begin(2);
-	p = xr_push1(p, NV097_SET_TEXTURE_PALETTE + base, word);
+	p = xr_push1(p, NV097_SET_TEXTURE_PALETTE + stage * XR_TEXTURE_STAGE_STRIDE, physical & ~63UL);
 	xr_push_end(p);
 }
 

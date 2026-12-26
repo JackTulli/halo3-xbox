@@ -333,6 +333,7 @@ hooked unit declares these structures itself: the declarations must match, field
 
 #define XR_GAME_PARTICLE_SAMPLES 9
 #define XR_GAME_PARTICLE_FRAMES 16
+#define XR_GAME_PARTICLE_FRAME_ONE 16384.0f
 
 /* what an emitter's particles look like */
 struct xr_game_particle_look
@@ -341,14 +342,15 @@ struct xr_game_particle_look
 	long particle_tag;             /* the particle definition ('prt3') and its bitmap, for the log */
 	long bitmap_tag;
 	long blend_mode;               /* the material's alpha_blend_mode */
-	long billboard;                /* the definition's billboard style: 0 and 1 face the screen, 2 and 3 lie along the
-	                               particle's flight, 5 and 7 lie flat on the ground */
+	long billboard;                /* the definition's billboard style (xr_particles.c sprite_axes) */
 	float sprite[4];               /* the sprite in units of the particle's size: a corner (x, y), then its size */
-	float frames[XR_GAME_PARTICLE_FRAMES][4];   /* its frames in the texture: a corner (u, v), then the size */
+	/* its frames in the texture: a corner (u, v), then the size, in parts of XR_GAME_PARTICLE_FRAME_ONE (shorts: there are
+	many looks, and each kilobyte of the program is one less for textures) */
+	short frames[XR_GAME_PARTICLE_FRAMES][4];
 	long frame_count;
 	float gravity, drag, spin_drag;   /* world units a second squared; shares of the speed and the spin lost a second */
 	/* over a particle's life, at XR_GAME_PARTICLE_SAMPLES ages from 0 to 1: the size's scale, the alpha, the colour
-	(red, green and blue, each its own row), the frame (0 to 1 across the frames, or a frame's number) and the
+	(red, green and blue, each its own row, in the display's terms), the frame (its fraction, across the frames) and the
 	sprite's width against its height */
 	float scale[XR_GAME_PARTICLE_SAMPLES];
 	float alpha[XR_GAME_PARTICLE_SAMPLES];
@@ -356,12 +358,16 @@ struct xr_game_particle_look
 	float frame[XR_GAME_PARTICLE_SAMPLES];
 	float aspect[XR_GAME_PARTICLE_SAMPLES];
 	/* (mpvis: h3_particle_alpha.py) a material whose albedo has an alpha map of its own: its base map and alpha map
-	(NULL: none), whether the base map's alpha multiplies too (the palettized ones: their index stands in for the
-	palette's alpha) and whether the alpha map covers the whole sprite (a billboard's) rather than each frame */
+	(NULL: none), and whether the alpha map covers the whole sprite (a billboard's) rather than each frame */
 	const void *base_header;
 	const void *alpha_header;
-	long alpha_product;
 	long alpha_billboard;
+	/* a palettized material: its base map's bytes are places in this palette (h3x_particles.py: 256 colours a row, the
+	rows one after another; NULL: none), whose row is this share of the way down over the particle's life */
+	const void *palette_header;
+	float palette[XR_GAME_PARTICLE_SAMPLES];
+	long bitmap_vertical;          /* the picture's top is the sprite's front: a quarter turn more */
+	float axes[2][3];              /* the styles that lie some way of their own: upwards (4, 6), or across and along (5, 7, 8) */
 };
 
 struct xr_game_particle
@@ -372,6 +378,8 @@ struct xr_game_particle
 	float rotation, spin;          /* radians; radians a second */
 	float size;                    /* world units */
 	float frame;                   /* its own frame for life, as the look's frame values; negative: the look's */
+	float frame_rate;              /* times through its frames a second, on top of that */
+	long flips;                    /* its picture mirrored: 1 across, 2 upside down */
 	float color[4];                /* red, green, blue, alpha: multiplies the look's */
 	long transient;                /* nonzero: the game moves it itself and hands it over again every frame */
 };

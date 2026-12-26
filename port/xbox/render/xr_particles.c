@@ -50,14 +50,16 @@ extern unsigned long xbox_map_generation(void);
 struct particle
 {
 	unsigned char alive, transient;
-	short look;
+	unsigned char flips;       /* its picture mirrored: 1 across, 2 upside down */
+	unsigned char look;
 	float position[3], velocity[3];
 	float age, inverse_lifespan;
 	float rotation, spin;
 	float size;
 	float frame;               /* its own frame, 0 to 1 across the look's frames; negative: the look's, by age */
+	float frame_rate;          /* times through the frames a second, on top of that */
 	float color[4];
-	float depth;               /* along the view, for the sort */
+	float depth;               /* along the view, for the sort (or its palette's row: draw_look) */
 };
 
 struct look
@@ -88,6 +90,7 @@ static struct
 	struct sprite_vertex *vertices[2];
 	unsigned long vertices_physical[2];
 	unsigned long vertex_room;                 /* vertices a block */
+	short *corners;                            /* (0, 0) to (1, 1), a sprite's four after another's */
 	unsigned long vertex_cursor;
 	unsigned short indices[PARTICLES_MAXIMUM * 6];
 	int tried, ready;
@@ -103,39 +106,6 @@ static struct
 	/* since the last line in the log */
 	unsigned long frames, spawned, dropped, unseen, drawn, untextured, microseconds, most;
 } particles = { .limit = -1 };
-
-/* (mpvis: h3_particle_frames.py) whether a look's frames lie on a regular grid of one size, each a whole number of
-frames from the texture's corner; scale: (1 / du, 1 / dv), or 0 where the one frame is the whole texture */
-static float alpha_grid[2];
-static int frames_on_grid(const struct xr_game_particle_look *look, float *scale)
-{
-	float du, dv;
-	long frame;
-
-	scale[0] = scale[1] = 0.0f;
-	if (look->frame_count <= 0)
-		return 1;
-	du = look->frames[0][2];
-	dv = look->frames[0][3];
-	if (!(du > 0.001f) || !(dv > 0.001f))
-		return 0;
-#define GRID_OFF(a, b, limit) ((a) - (b) > (limit) || (b) - (a) > (limit))
-	for (frame = 0; frame < look->frame_count && frame < XR_GAME_PARTICLE_FRAMES; frame++)
-	{
-		const float *f = look->frames[frame];
-		const float across = f[0] / du, down = f[1] / dv;
-
-		if (!(across > -0.01f) || !(down > -0.01f) || GRID_OFF(f[2], du, 0.0005f) || GRID_OFF(f[3], dv, 0.0005f) ||
-			GRID_OFF(across, (float)(long)(across + 0.5f), 0.01f) || GRID_OFF(down, (float)(long)(down + 0.5f), 0.01f))
-			return 0;
-	}
-	if (GRID_OFF(du, 1.0f, 0.0005f) || GRID_OFF(dv, 1.0f, 0.0005f))
-	{
-		scale[0] = 1.0f / du;
-		scale[1] = 1.0f / dv;
-	}
-	return 1;
-}
 
 /* (mpvis: h3_particle_alpha.py) whether a material's alpha map is drawn with its base map
 (HALO3_XBOX_PARTICLE_ALPHA_MAPS=0: the first texture over 2x2 alone, as before) */
@@ -182,6 +152,12 @@ static unsigned long map_now(void)
 	return xbox_map_generation ? xbox_map_generation() : 0;
 }
 
+/* sixteen bytes to memory, past the caches (xr_water.c): the destination on a 16-byte boundary, the source anywhere */
+static inline void stream_16(void *destination, const void *source)
+{
+	__asm__ __volatile__("movups (%1), %%xmm0\n\tmovntps %%xmm0, (%0)" : : "r"(destination), "r"(source) : "xmm0", "memory");
+}
+
 static int start(void)
 {
 	unsigned long index, bytes;
@@ -192,7 +168,9 @@ static int start(void)
 	/* (every view of a split screen draws the particles again, turned to its own camera: room for two views of
 	every particle; a third and fourth view get what is left) */
 	particles.vertex_room = (unsigned long)xr_game_particle_limit() * 8UL;
-	bytes = (particles.vertex_room * sizeof(struct sprite_vertex) + 4095UL) & ~4095UL;
+	/* (and behind the first block a sprite's corners, once for each of the most sprites a draw can have: a billboard
+	alpha map's coordinates. With 96 particles they lie in what the page has left over) */
+	bytes = (particles.vertex_room * sizeof(struct sprite_vertex) + particles.vertex_room * 2UL + 4095UL) & ~4095UL;
 	for (index = 0; index < 2; index++)
 	{
 		particles.vertices[index] = nx_physical_alloc(bytes, 0xffffffffUL, 4096, PAGE_READWRITE);
@@ -205,6 +183,14 @@ static int start(void)
 			return 0;
 		}
 	}
+	particles.corners = (short *)(particles.vertices[0] + particles.vertex_room);
+	for (index = 0; index < particles.vertex_room / 8UL; index++)
+	{
+		static const short corners[8] = { 0, 0, 1, 0, 1, 1, 0, 1 };   /* (draw_look's order) */
+
+		stream_16(particles.corners + index * 8, corners);
+	}
+	__asm__ __volatile__("sfence" ::: "memory");
 	for (index = 0; index < PARTICLES_MAXIMUM; index++)
 	{
 		unsigned short first = (unsigned short)(index * 4);
@@ -423,7 +409,7 @@ void xr_game_particle_spawn(const struct xr_game_particle *source, const struct 
 	}
 	particle->alive = 1;
 	particle->transient = source->transient != 0;
-	particle->look = (short)look_index;
+	particle->look = (unsigned char)look_index;
 	memcpy(particle->position, source->position, sizeof(particle->position));
 	memcpy(particle->velocity, source->velocity, sizeof(particle->velocity));
 	particle->age = source->age;
@@ -432,6 +418,8 @@ void xr_game_particle_spawn(const struct xr_game_particle *source, const struct 
 	particle->spin = source->spin;
 	particle->size = source->size;
 	particle->frame = source->frame;
+	particle->frame_rate = source->frame_rate;
+	particle->flips = (unsigned char)source->flips;
 	memcpy(particle->color, source->color, sizeof(particle->color));
 	particles.alive++;
 	particles.spawned++;
@@ -509,12 +497,6 @@ static void advance(float seconds)
 	}
 }
 
-/* sixteen bytes to memory, past the caches (xr_water.c): the destination on a 16-byte boundary, the source anywhere */
-static inline void stream_16(void *destination, const void *source)
-{
-	__asm__ __volatile__("movups (%1), %%xmm0\n\tmovntps %%xmm0, (%0)" : : "r"(destination), "r"(source) : "xmm0", "memory");
-}
-
 static unsigned long color_of(const float color[4], int premultiplied, int adds)
 {
 	float alpha = color[3] < 0.0f ? 0.0f : color[3];
@@ -551,6 +533,96 @@ static int look_adds(int index)
 		blend == XR_BLEND_ADD_SOURCE_TIMES_DESTINATION_ALPHA || blend == XR_BLEND_MAXIMUM;
 }
 
+/* a x b, one long; 0, and nothing written, where the two lie along each other */
+static int cross_unit(const float a[3], const float b[3], float out[3])
+{
+	const float x = a[1] * b[2] - a[2] * b[1], y = a[2] * b[0] - a[0] * b[2], z = a[0] * b[1] - a[1] * b[0];
+	const float length = xr_sqrtf(x * x + y * y + z * z);
+
+	if (!(length > 0.00001f))
+		return 0;
+	out[0] = x / length;
+	out[1] = y / length;
+	out[2] = z / length;
+	return 1;
+}
+
+/* The plane a sprite lies in, by its definition's billboard style: the Xbox 360's own ways (its particle shader's
+billboard_basis), before the sprite's turn. 0 and whatever cannot be told (a particle that stands still has no
+flight): the screen's plane. */
+static void sprite_axes(const struct xr_game_particle_look *look, const struct particle *particle, const float eye[3],
+	const float left[3], const float up[3], float axis_x[3], float axis_y[3])
+{
+	static const float across[3] = { 1.0f, 0.0f, 0.0f }, upright[3] = { 0.0f, 0.0f, 1.0f };
+	const float view[3] = { particle->position[0] - eye[0], particle->position[1] - eye[1], particle->position[2] - eye[2] };
+	const float *velocity = particle->velocity;
+	const float speed = xr_sqrtf(velocity[0] * velocity[0] + velocity[1] * velocity[1] + velocity[2] * velocity[2]);
+	const float still = speed > 0.0001f ? 1.0f / speed : 0.0f;
+	const float flight[3] = { velocity[0] * still, velocity[1] * still, velocity[2] * still };
+	int known = 0, axis;
+
+	switch (look->billboard)
+	{
+	case 1:   /* faces the camera's place, whichever way the camera turns */
+		known = cross_unit(view, upright, axis_x) && cross_unit(axis_x, view, axis_y);
+		break;
+	case 2:   /* along its flight, turned to the camera */
+		memcpy(axis_x, flight, sizeof(flight));
+		known = cross_unit(flight, view, axis_y);
+		break;
+	case 3:   /* square to its flight: a ring, a shock */
+		known = cross_unit(flight, flight[2] < 0.99f && flight[2] > -0.99f ? upright : across, axis_x) &&
+			cross_unit(flight, axis_x, axis_y);
+		break;
+	case 4:   /* standing, turned to the camera */
+	case 6:
+		memcpy(axis_x, look->axes[0], sizeof(look->axes[0]));
+		known = cross_unit(axis_x, view, axis_y);
+		break;
+	case 5:   /* lying flat */
+	case 7:
+	case 8:
+		memcpy(axis_x, look->axes[0], sizeof(look->axes[0]));
+		memcpy(axis_y, look->axes[1], sizeof(look->axes[1]));
+		known = 1;
+		break;
+	case 9:   /* along its flight, as near to flat as that goes */
+		memcpy(axis_x, flight, sizeof(flight));
+		known = cross_unit(flight[0] < 0.99f && flight[0] > -0.99f ? across : upright, flight, axis_y);
+		break;
+	}
+	for (axis = 0; axis < 3 && !known; axis++)
+	{
+		axis_x[axis] = -left[axis];
+		axis_y[axis] = up[axis];
+	}
+}
+
+/* the row of its look's palette (one of so many) a particle has its colours from, at its age */
+static int palette_row(const struct xr_game_particle_look *look, const struct particle *particle, int rows)
+{
+	const int row = (int)(sample(look->palette, particle->age) * (float)rows);
+
+	return row < 0 ? 0 : row < rows ? row : rows - 1;
+}
+
+/* sprites that are not drawn, for want of a texture: counted, and the reason logged once a look */
+static void look_untextured(struct look *slot, const void *header, long bitmap_tag, int count)
+{
+	unsigned long format = 0;
+	int why;
+
+	particles.untextured += count;
+	if (slot->missing_logged)
+		return;
+	slot->missing_logged = 1;
+	why = header ? xr_bitmap_texture_missing(header, &format) : 1;
+	xr_log("particles: no pixels for the particles of tag %08lx (bitmap %08lx: %s, format %lu): they are not drawn",
+		(unsigned long)slot->data.particle_tag, (unsigned long)bitmap_tag, why == 1 ? "no texture header" :
+		why == 2 ? "its data is not in the map" : why == 3 ? "a format this renderer does not read" :
+		why == 4 ? "no room" : "it is there, but rows of texels", format);
+}
+
 /* one look's particles, farthest first, as sprites */
 static void draw_look(int look_index, int first, const short *next, const float eye[3], const float forward[3],
 	const float left[3], const float up[3], const float *view_projection)
@@ -565,15 +637,19 @@ static void draw_look(int look_index, int first, const short *next, const float 
 	struct sprite_vertex *vertices;
 	struct xr_texture *texture;
 	struct xr_texture *alpha_texture = NULL;   /* (mpvis: h3_particle_alpha.py) */
+	struct xr_texture *palette = NULL;
+	struct xr_texture indexed;                 /* the base map again, read through the palette */
+	int palette_rows = 1;
+	unsigned char rows[PARTICLES_MAXIMUM] __attribute__((uninitialized));   /* each sprite's palette row */
 	/* (fast78) not zeroed here: memset to zero below, before its first use */
 	struct xr_mesh mesh __attribute__((uninitialized));
 	int blend = look->blend_mode >= 0 && look->blend_mode < XR_BLEND_COUNT ? (int)look->blend_mode : XR_BLEND_ALPHA;
 	int premultiplied, sorted, block = (int)(xr_frame_count() & 1UL);
 
-	/* Sprites that multiply what is behind them (an explosion's darkening smoke) are left out: the Xbox 360's
-	shader faded such a sprite to white, which multiplies by one, where its alpha ended, and the mesh path's
-	texture-times-colour cannot (a texture's transparent texels are black: each sprite would be a black square). */
-	if (blend == XR_BLEND_MULTIPLY || blend == XR_BLEND_DOUBLE_MULTIPLY)
+	/* Sprites that multiply what is behind them (an explosion's darkening smoke): the Xbox 360's shader fades such a
+	sprite to white, which multiplies by one, where its alpha ends. With an alpha map the blend does it
+	(XR_BLEND_MULTIPLY_FADED); no material of the maps is without one. */
+	if ((blend == XR_BLEND_MULTIPLY && !look->alpha_header) || blend == XR_BLEND_DOUBLE_MULTIPLY)
 		return;
 	for (member = first; member >= 0; member = next[member])
 	{
@@ -592,36 +668,61 @@ static void draw_look(int look_index, int first, const short *next, const float 
 		xr_bitmap_texture(look->texture_header) : NULL;
 	if (!texture)
 	{
-		particles.untextured += count;
-		if (!slot->missing_logged)
-		{
-			unsigned long format = 0;
-			int why = look->texture_header ? xr_bitmap_texture_missing(look->texture_header, &format) : 1;
-
-			slot->missing_logged = 1;
-			xr_log("particles: no pixels for the particles of tag %08lx (bitmap %08lx: %s, format %lu): they are not drawn",
-				(unsigned long)look->particle_tag, (unsigned long)look->bitmap_tag, why == 1 ? "no texture header" :
-				why == 2 ? "its data is not in the map" : why == 3 ? "a format this renderer does not read" : "no room",
-				format);
-		}
+		look_untextured(slot, look->texture_header, look->bitmap_tag, count);
 		return;
 	}
 	/* (mpvis: h3_particle_alpha.py) the base map's colour and the alpha map's shape (each texture asked again after
 	the other: a texture made for one may have cleared the renderer's table of the other) */
-	/* (mpvis: h3_particle_frames.py) a billboard alpha map over a sheet of frames: sampled at the frame's
-	coordinates times (1 / du, 1 / dv), repeating, where the frames lie on a regular grid (else not drawn) */
-	alpha_grid[0] = alpha_grid[1] = 0.0f;
-	if (look->alpha_header && look->base_header && alpha_maps() &&
-		(!look->alpha_billboard || frames_on_grid(look, alpha_grid)))
+	if (look->alpha_header && look->base_header && alpha_maps())
 	{
 		struct xr_texture *base = xr_bitmap_texture(look->base_header);
 		struct xr_texture *alpha = base ? xr_bitmap_texture(look->alpha_header) : NULL;
 
 		base = alpha ? xr_bitmap_texture(look->base_header) : NULL;
-		if (base && alpha && !(alpha_grid[0] > 0.0f && (base->linear || alpha->linear)))
+		/* (a linear texture is addressed in texels, and does not repeat) */
+		if (base && alpha && !(look->alpha_billboard && (base->linear || alpha->linear)))
 		{
 			texture = base;
 			alpha_texture = alpha;
+		}
+	}
+	/* (the shape is all in the alpha map: while its data is still on its way, the base map alone is a bright square) */
+	if (look->alpha_header && !alpha_texture && (alpha_maps() || blend == XR_BLEND_MULTIPLY))
+	{
+		look_untextured(slot, look->alpha_header, look->bitmap_tag, count);
+		return;
+	}
+	if (blend == XR_BLEND_MULTIPLY)
+		blend = XR_BLEND_MULTIPLY_FADED;
+	/* A palettized material: the base map's byte is a place in the palette, which the GPU looks up itself (its
+	palettized texture format, 256 colours). A palette of one texel is one colour, whatever the byte. (Another palette
+	than the converter's: the base map as it is, a grey.) */
+	if (look->palette_header && (alpha_texture || !look->alpha_header))
+	{
+		palette = xr_bitmap_texture(look->palette_header);
+		/* (asked again: see above) */
+		texture = xr_bitmap_texture(look->base_header);
+		if (alpha_texture)
+			alpha_texture = xr_bitmap_texture(look->alpha_header);
+		if (!texture || (alpha_texture == NULL && look->alpha_header))
+			return;
+		if (palette && palette->width == 1 && palette->height == 1)
+		{
+			texture = palette;
+			palette = NULL;
+		}
+		else if (palette && (palette->format != XR_FORMAT_A8R8G8B8 || palette->linear || palette->width != 256 ||
+			texture->linear || (texture->format != XR_FORMAT_AL8 && texture->format != XR_FORMAT_L8)))
+			palette = NULL;
+		if (palette)
+		{
+			xr_texture_touch(texture);
+			xr_texture_touch(palette);
+			indexed = *texture;
+			indexed.format = XR_FORMAT_P8;
+			indexed.format_word = (texture->format_word & ~0xFF00UL) | 0x0B00UL;
+			texture = &indexed;
+			palette_rows = palette->height;
 		}
 	}
 	if (blend == XR_BLEND_OPAQUE || blend == XR_BLEND_MOTION_BLUR_STATIC || blend == XR_BLEND_MOTION_BLUR_INHIBIT)
@@ -631,10 +732,13 @@ static void draw_look(int look_index, int first, const short *next, const float 
 		blend = XR_BLEND_ADD_SOURCE_TIMES_SOURCE_ALPHA;
 	/* the blends that take no account of alpha get it in the colour; the ones whose order shows are sorted */
 	premultiplied = blend == XR_BLEND_ADDITIVE || blend == XR_BLEND_PREMULTIPLIED_ALPHA || blend == XR_BLEND_MAXIMUM ||
-		blend == XR_BLEND_MULTIPLY_ADD;
+		blend == XR_BLEND_MULTIPLY_ADD || blend == XR_BLEND_MULTIPLY_FADED;
 	sorted = blend == XR_BLEND_ALPHA || blend == XR_BLEND_PREMULTIPLIED_ALPHA || blend == XR_BLEND_INVERSE_ALPHA ||
-		blend == XR_BLEND_MULTIPLY || blend == XR_BLEND_DOUBLE_MULTIPLY || blend == XR_BLEND_MULTIPLY_ADD;
-	if (sorted)
+		blend == XR_BLEND_MULTIPLY_ADD;
+	/* (where the order does not show, the sprites of a palette's row lie together: a draw a row) */
+	for (index = 0; index < count && !sorted && palette_rows > 1; index++)
+		particles.pool[order[index]].depth = (float)palette_row(look, &particles.pool[order[index]], palette_rows);
+	if (sorted || palette_rows > 1)
 	{
 		/* (an insertion sort: a look has a few dozen particles, mostly in order from the frame before) */
 		for (index = 1; index < count; index++)
@@ -662,7 +766,9 @@ static void draw_look(int look_index, int first, const short *next, const float 
 		const struct particle *particle = &particles.pool[order[index]];
 		const float age = particle->age < 0.0f ? 0.0f : particle->age;
 		struct sprite_vertex quad[4];
-		float axis_x[3], axis_y[3], color[4], size, aspect, frame_value;
+		const float turn = particle->rotation + (look->bitmap_vertical ? 1.5707963f : 0.0f);
+		const float turn_cos = (float)cos((double)turn), turn_sin = (float)sin((double)turn);
+		float axis_x[3], axis_y[3], color[4], size, aspect;
 		float u0 = 0.0f, v0 = 0.0f, du = 1.0f, dv = 1.0f;
 		unsigned long word;
 		int corner, channel;
@@ -684,92 +790,50 @@ static void draw_look(int look_index, int first, const short *next, const float 
 
 			if (look->frame_count > 1)
 			{
-				/* (a value up to one is a place among the frames; a larger one a frame's number) */
-				frame_value = particle->frame >= 0.0f ? particle->frame : sample(look->frame, age);
-				frame = (long)(frame_value <= 1.0f ? frame_value * (float)look->frame_count : frame_value);
-				frame = frame < 0 ? 0 : frame % look->frame_count;
-			}
-			u0 = look->frames[frame][0];
-			v0 = look->frames[frame][1];
-			du = look->frames[frame][2];
-			dv = look->frames[frame][3];
-		}
-		/* the sprite's two axes in the world */
-		if (look->billboard == 2 || look->billboard == 3)
-		{
-			/* along the particle's flight: its long axis the velocity, its other square to that and to the view */
-			float to_eye[3], length;
+				/* its place among the frames, the first again after the last: the tags' and what it has moved on
+				since its birth */
+				float place = (particle->frame >= 0.0f ? particle->frame : sample(look->frame, age)) +
+					particle->frame_rate * age / particle->inverse_lifespan;
 
-			memcpy(axis_x, particle->velocity, sizeof(axis_x));
-			length = xr_sqrtf((axis_x[0] * axis_x[0] + axis_x[1] * axis_x[1] + axis_x[2] * axis_x[2]));
-			if (length < 0.0001f)
-			{
-				axis_x[0] = -left[0];
-				axis_x[1] = -left[1];
-				axis_x[2] = -left[2];
-				length = 1.0f;
+				place -= (float)floor((double)place);
+				frame = (long)(place * (float)look->frame_count);
+				frame = frame < 0 ? 0 : frame < look->frame_count ? frame : look->frame_count - 1;
 			}
-			axis_x[0] /= length;
-			axis_x[1] /= length;
-			axis_x[2] /= length;
-			to_eye[0] = eye[0] - particle->position[0];
-			to_eye[1] = eye[1] - particle->position[1];
-			to_eye[2] = eye[2] - particle->position[2];
-			axis_y[0] = to_eye[1] * axis_x[2] - to_eye[2] * axis_x[1];
-			axis_y[1] = to_eye[2] * axis_x[0] - to_eye[0] * axis_x[2];
-			axis_y[2] = to_eye[0] * axis_x[1] - to_eye[1] * axis_x[0];
-			length = xr_sqrtf((axis_y[0] * axis_y[0] + axis_y[1] * axis_y[1] + axis_y[2] * axis_y[2]));
-			if (length < 0.0001f)
-			{
-				memcpy(axis_y, up, sizeof(axis_y));
-				length = 1.0f;
-			}
-			axis_y[0] /= length;
-			axis_y[1] /= length;
-			axis_y[2] /= length;
+			u0 = (float)look->frames[frame][0] * (1.0f / XR_GAME_PARTICLE_FRAME_ONE);
+			v0 = (float)look->frames[frame][1] * (1.0f / XR_GAME_PARTICLE_FRAME_ONE);
+			du = (float)look->frames[frame][2] * (1.0f / XR_GAME_PARTICLE_FRAME_ONE);
+			dv = (float)look->frames[frame][3] * (1.0f / XR_GAME_PARTICLE_FRAME_ONE);
 		}
-		else
+		/* the sprite's two axes in the world, and its turn in their plane */
+		sprite_axes(look, particle, eye, left, up, axis_x, axis_y);
+		for (channel = 0; channel < 3; channel++)
 		{
-			const float turn_cos = (float)cos((double)particle->rotation), turn_sin = (float)sin((double)particle->rotation);
+			const float x = axis_x[channel], y = axis_y[channel];
 
-			if (look->billboard == 5 || look->billboard == 7)
-			{
-				/* flat on the ground */
-				axis_x[0] = turn_cos;
-				axis_x[1] = turn_sin;
-				axis_x[2] = 0.0f;
-				axis_y[0] = -turn_sin;
-				axis_y[1] = turn_cos;
-				axis_y[2] = 0.0f;
-			}
-			else
-			{
-				/* facing the screen, turned about the view */
-				for (channel = 0; channel < 3; channel++)
-				{
-					axis_x[channel] = -left[channel] * turn_cos + up[channel] * turn_sin;
-					axis_y[channel] = left[channel] * turn_sin + up[channel] * turn_cos;
-				}
-			}
+			axis_x[channel] = x * turn_cos + y * turn_sin;
+			axis_y[channel] = y * turn_cos - x * turn_sin;
 		}
 		for (corner = 0; corner < 4; corner++)
 		{
 			/* round the quad: (0, 0), (1, 0), (1, 1), (0, 1) of the sprite's rectangle */
 			const float s = corner == 1 || corner == 2 ? 1.0f : 0.0f, t = corner >= 2 ? 1.0f : 0.0f;
-			const float x = (look->sprite[0] + s * look->sprite[2]) * size * aspect;
-			const float y = (look->sprite[1] + t * look->sprite[3]) * size;
+			/* (a mirrored picture, its alpha map with it: the same texture corners on the other sides) */
+			const float x = (look->sprite[0] + (particle->flips & 1 ? 1.0f - s : s) * look->sprite[2]) * size * aspect;
+			const float y = (look->sprite[1] + (particle->flips & 2 ? 1.0f - t : t) * look->sprite[3]) * size;
 
 			quad[corner].x = particle->position[0] + axis_x[0] * x + axis_y[0] * y;
 			quad[corner].y = particle->position[1] + axis_x[1] * x + axis_y[1] * y;
 			quad[corner].z = particle->position[2] + axis_x[2] * x + axis_y[2] * y;
 			quad[corner].u = u0 + s * du;
-			quad[corner].v = v0 + (1.0f - t) * dv;
+			/* (the picture's first row at the sprite's foot, as the Xbox 360 lays it: what is to stand upright is a
+			vertical one, a quarter turn on) */
+			quad[corner].v = v0 + t * dv;
 			quad[corner].color = word;
 		}
 		/* (96 bytes: six lots of sixteen) */
 		for (corner = 0; corner < 6; corner++)
 			stream_16((unsigned char *)(vertices + written * 4) + corner * 16, (const unsigned char *)quad + corner * 16);
-		written++;
+		rows[written++] = (unsigned char)(palette_rows > 1 ? palette_row(look, particle, palette_rows) : 0);
 	}
 	__asm__ __volatile__("sfence" ::: "memory");
 	if (!written)
@@ -778,13 +842,10 @@ static void draw_look(int look_index, int first, const short *next, const float 
 
 	memset(&mesh, 0, sizeof(mesh));
 	mesh.kind = XR_MESH_WORLD;
-	mesh.vertices = vertices;
 	mesh.vertex_stride = sizeof(struct sprite_vertex);
-	mesh.vertex_count = written * 4;
 	mesh.position_offset = 0;
 	mesh.texcoord_offset = 12;
 	mesh.indices = particles.indices;
-	mesh.index_count = written * 6;
 	mesh.primitive = XR_TRIANGLES;
 	mesh.view_projection = view_projection;
 	mesh.reversed_depth = 1;
@@ -798,12 +859,9 @@ static void draw_look(int look_index, int first, const short *next, const float 
 	if (alpha_texture)
 	{
 		mesh.alpha_texture = alpha_texture;
-		mesh.alpha_scale[0] = alpha_grid[0];
-		mesh.alpha_scale[1] = alpha_grid[1];
-		mesh.combine = look->alpha_product ? (premultiplied ? XR_COMBINE_ALPHA_MAP_PRODUCT_ADD : XR_COMBINE_ALPHA_MAP_PRODUCT) :
-			premultiplied ? XR_COMBINE_ALPHA_MAP_ADD : XR_COMBINE_ALPHA_MAP;
+		mesh.alpha_coordinates = look->alpha_billboard ? particles.corners : NULL;
+		mesh.combine = premultiplied ? XR_COMBINE_ALPHA_MAP_ADD : XR_COMBINE_ALPHA_MAP;
 	}
-	mesh.vertex_colors = &vertices[0].color;
 	mesh.vertex_color_stride = sizeof(struct sprite_vertex);
 	mesh.blend = blend;
 	mesh.alpha_test = -1;
@@ -813,10 +871,21 @@ static void draw_look(int look_index, int first, const short *next, const float 
 	mesh.fog = 1;
 	/* (the GPU keeps vertices it fetched by their index: these are new ones at old addresses) */
 	xr_state_forget_fetched_vertices();
-	if (xr_mesh_draw(&mesh))
+	/* (one draw, or one for each run of sprites that look their colours up in the same row of the palette) */
+	for (index = 0; index < written; index += count)
 	{
-		particles.drawn += written;
-		xr_game_count_draw();
+		for (count = 1; index + count < written && rows[index + count] == rows[index]; count++)
+			;
+		mesh.vertices = vertices + index * 4;
+		mesh.vertex_colors = &vertices[index * 4].color;
+		mesh.vertex_count = count * 4;
+		mesh.index_count = count * 6;
+		mesh.palette = palette ? palette->physical + rows[index] * 1024UL : 0;
+		if (xr_mesh_draw(&mesh))
+		{
+			particles.drawn += count;
+			xr_game_count_draw();
+		}
 	}
 }
 

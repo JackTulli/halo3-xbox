@@ -133,6 +133,7 @@ enum xr_blend
 	XR_BLEND_MOTION_BLUR_INHIBIT,
 	/* (not the game's: the renderer's own) */
 	XR_BLEND_SUBTRACT,             /* destination - source */
+	XR_BLEND_MULTIPLY_FADED,       /* source * destination + destination * (1 - alpha): the source times its alpha already */
 	XR_BLEND_COUNT
 };
 
@@ -170,12 +171,10 @@ enum xr_combine
 	XR_COMBINE_TERRAIN_LAYERS,
 	XR_COMBINE_TERRAIN_DETAIL,
 	/* (mpvis: h3_particle_alpha.py) a particle's base map (texture) and alpha map (struct xr_mesh alpha_texture, at
-	the texture's coordinates): texture * colour; alpha the alpha map's * the colour's (_PRODUCT: * the texture's
-	too). _ADD: the colour times the textures' alpha as well, for the blends that take no alpha */
+	the texture's coordinates): texture * colour; alpha the alpha map's * the colour's. _ADD: the colour times the
+	alpha map's alpha as well, for the blends that take no alpha */
 	XR_COMBINE_ALPHA_MAP,
-	XR_COMBINE_ALPHA_MAP_PRODUCT,
 	XR_COMBINE_ALPHA_MAP_ADD,
-	XR_COMBINE_ALPHA_MAP_PRODUCT_ADD,
 	/* (build 93) the HUD's chud_simple (Bungie's chud_simple.hlsl): primary * green + secondary * (1 - green) +
 	highlight * blue, the three colours the stages' own constants (xr_state_combine_chud_colors); alpha the texture's
 	times the colour's, times (1 - fade * blue) */

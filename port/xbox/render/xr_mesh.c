@@ -645,7 +645,7 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	float constants[XR_MESH_CONSTANT_NODE - XR_MESH_CONSTANT_FIRST][4];
 #define CONSTANT(number) constants[(number) - XR_MESH_CONSTANT_FIRST]
 	unsigned long formats[XR_SLOT_COUNT], offsets[XR_SLOT_COUNT];
-	unsigned long physical, stride, light_physical = 0, color_physical = 0;
+	unsigned long physical, stride, light_physical = 0, color_physical = 0, alpha_own;
 	float half_width, half_height, depth_low, depth_range;
 	float texture_width = 1.0f, texture_height = 1.0f;
 	int slot, packed, lit, colored, combine, terrain, shade, fog, sheen, detail, detail2, specular, shade_detail;
@@ -789,11 +789,14 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	}
 	/* (mpvis: h3_particle_alpha.py) an alpha map in the second stage at the first texture's coordinates (the colour
 	program writes them for it too): with a colour a vertex and no lightmap, both textures addressed alike */
-	if (combine >= XR_COMBINE_ALPHA_MAP && combine <= XR_COMBINE_ALPHA_MAP_PRODUCT_ADD &&
+	if ((combine == XR_COMBINE_ALPHA_MAP || combine == XR_COMBINE_ALPHA_MAP_ADD) &&
 		(lit || !colored || !mesh->texture || !mesh->alpha_texture || mesh->kind == XR_MESH_SKINNED ||
 		mesh->alpha_texture->linear != mesh->texture->linear || (mesh->texture->linear &&
 		(mesh->alpha_texture->width != mesh->texture->width || mesh->alpha_texture->height != mesh->texture->height))))
 		combine = XR_COMBINE_MODULATE;
+	/* (its own coordinates come in where a lightmap's would) */
+	alpha_own = (combine == XR_COMBINE_ALPHA_MAP || combine == XR_COMBINE_ALPHA_MAP_ADD) && mesh->alpha_coordinates ?
+		xr_physical_run(mesh->alpha_coordinates, mesh->vertex_count * 4) : 0;
 
 	/* ---------- the constants */
 	half_width = (float)(viewport->right - viewport->left) * 0.5f;
@@ -898,7 +901,7 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	c[95]) */
 	if (mesh->kind != XR_MESH_SKINNED && !shade)
 	{
-		static const float light[4] = { 65536.0f, UNSIGNED_SHORT_SCALE, 0.0f, 1.0f };
+		static const float light[4] = { 65536.0f, UNSIGNED_SHORT_SCALE, 0.0f, 1.0f }, whole[4] = { 0.0f, 1.0f, 0.0f, 1.0f };
 		/* c[90] to c[92]: no colour a vertex; one of four bytes; one in the upper, in the lower half of them. A byte's
 		eighths (the whole ones a hair over, so that none falls below), and back. */
 #define EIGHTHS (255.0f / 8.0f * (1.0f + 1.0f / 8192.0f))
@@ -911,8 +914,8 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 		static const float zeros[2][4];
 
 		xr_state_constants(XR_MESH_CONSTANT_COLOR_HALF, &color_switch[colored ? 1 + mesh->vertex_color_half : 0][0][0], 3);
-		xr_state_constants(XR_MESH_CONSTANT_LIGHT, lit ? light : zeros[0], 1);
-		if (lit)
+		xr_state_constants(XR_MESH_CONSTANT_LIGHT, lit ? light : alpha_own ? whole : zeros[0], 1);
+		if (lit || alpha_own)
 			xr_state_constants(XR_MESH_CONSTANT_TEXCOORD1_SCALE, &zeros[0][0], 2);
 	}
 
@@ -958,6 +961,8 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	xr_state_alpha_test(mesh->alpha_test);
 	xr_state_blend(mesh->blend);
 	xr_state_texture(0, mesh->texture, mesh->filter, mesh->address_u, mesh->address_v);
+	if (mesh->palette)
+		xr_state_texture_palette(0, mesh->palette);
 	if (lit)
 		xr_state_texture(1, mesh->light_texture, XR_FILTER_LINEAR, XR_ADDRESS_CLAMP, XR_ADDRESS_CLAMP);
 	else if (combine == XR_COMBINE_CHANGE_COLOR_2 || combine == XR_COMBINE_CHANGE_COLOR_4)
@@ -971,21 +976,11 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 		xr_state_texture(1, mesh->detail_texture, mesh->filter, mesh->detail_address[0], mesh->detail_address[1]);
 	}
 	/* (mpvis: h3_particle_alpha.py) the alpha map */
-	else if (combine >= XR_COMBINE_ALPHA_MAP && combine <= XR_COMBINE_ALPHA_MAP_PRODUCT_ADD)
+	else if (combine == XR_COMBINE_ALPHA_MAP || combine == XR_COMBINE_ALPHA_MAP_ADD)
 	{
-		/* (mpvis: h3_particle_frames.py) its coordinates (xr_mesh.vp, constants 94 and 95): the first
-		texture's, times the alpha map's scale (an animated sheet's frame to the whole alpha map) */
-		const float *offset = CONSTANT(XR_MESH_CONSTANT_TEXCOORD_OFFSET);
-		const float *scale = CONSTANT(XR_MESH_CONSTANT_TEXCOORD_SCALE);
-		const float scale_u = mesh->alpha_scale[0] > 0.0f ? mesh->alpha_scale[0] : 1.0f;
-		const float scale_v = mesh->alpha_scale[1] > 0.0f ? mesh->alpha_scale[1] : 1.0f;
-		float second[2][4];
-
-		/* (build 84: the one mesh program takes c[94] times the vertex's own coordinate, as the change colours have
-		it; the colour program took it times the first texture's scaled one, so that scale is in here) */
-		set4(second[0], scale[0] * scale_u, scale[1] * scale_v, 0.0f, 0.0f);
-		set4(second[1], offset[0] * scale_u, offset[1] * scale_v, 0.0f, 1.0f);
-		xr_state_constants(XR_MESH_CONSTANT_TEXCOORD1_SCALE, &second[0][0], 2);
+		/* the first texture's coordinates (xr_mesh.vp, constants 94 and 95), or its own (above) */
+		if (!alpha_own)
+			xr_state_constants(XR_MESH_CONSTANT_TEXCOORD1_SCALE, CONSTANT(XR_MESH_CONSTANT_TEXCOORD_SCALE), 2);
 		xr_state_texture(1, mesh->alpha_texture, mesh->filter, mesh->address_u, mesh->address_v);
 	}
 	else
@@ -1068,10 +1063,10 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	}
 	offsets[XR_SLOT_POSITION] = physical + mesh->position_offset;
 	offsets[XR_SLOT_TEXCOORD0] = physical + mesh->texcoord_offset;
-	if (lit)
+	if (lit || alpha_own)
 	{
-		formats[XR_SLOT_TEXCOORD1] = XR_SLOT_SHORTS(2, mesh->light_coordinate_stride);
-		offsets[XR_SLOT_TEXCOORD1] = light_physical;
+		formats[XR_SLOT_TEXCOORD1] = XR_SLOT_SHORTS(2, lit ? mesh->light_coordinate_stride : 4);
+		offsets[XR_SLOT_TEXCOORD1] = lit ? light_physical : alpha_own;
 	}
 	if (colored)
 	{

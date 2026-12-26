@@ -115,6 +115,8 @@ void xr_state_texture(unsigned long stage, const struct xr_texture *texture, int
 	(void)stage; (void)texture; (void)filter; (void)address_u; (void)address_v;
 }
 
+void xr_state_texture_palette(unsigned long stage, unsigned long physical) { (void)stage; (void)physical; }
+
 void xr_state_constants(unsigned long first, const float *values, unsigned long count)
 {
 	memcpy(table[XR_CONSTANT_BASE + first], values, count * 4 * sizeof(float));
