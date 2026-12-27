@@ -505,6 +505,7 @@ static const struct sky_dome
 	{ "100_citadel", 0x5C78A8UL, 0x90A8D0UL, { 1.0f, 1.0f, 1.0f }, 0.75f, 1 },
 	{ "110_hc", 0x0C0A10UL, 0x2A2030UL, { 1.0f, 1.0f, 1.0f }, 0.80f, 1 },
 	{ "120_halo", 0x6A6E80UL, 0x7A7C86UL, { 0.25f, 0.26f, 0.29f }, 0.85f, 1, 0.0f, 4.0f },
+	{ "130_epilogue", 0x8E6472UL, 0xF0A458UL, { 1.5f, 1.3f, 1.0f }, 0.40f, 1, 0.0f, 0.15f },
 };
 static const struct sky_dome *sky_dome_now;
 static unsigned long sky_map_changes;
@@ -521,7 +522,7 @@ static const struct
 	{ "chill", 0.56f }, { "construct", 0.56f }, { "cyberdyne", 0.56f }, { "deadlock", 0.58f }, { "isolation", 0.56f }, { "riverworld", 0.56f },
 	{ "salvation", 0.56f }, { "shrine", 0.55f }, { "snowbound", 0.56f }, { "zanzibar", 0.56f },
 	{ "005_intro", 0.56f }, { "010_jungle", 0.56f }, { "020_base", 0.56f }, { "030_outskirts", 0.56f }, { "040_voi", 0.56f },
-	{ "050_floodvoi", 0.56f }, { "070_waste", 0.56f }, { "100_citadel", 0.56f }, { "110_hc", 0.56f }, { "120_halo", 0.56f },
+	{ "050_floodvoi", 0.56f }, { "070_waste", 0.56f }, { "100_citadel", 0.56f }, { "110_hc", 0.56f }, { "120_halo", 0.56f }, { "130_epilogue", 0.56f },
 };
 static float lightmap_level_now = 1.0f;
 
@@ -1467,6 +1468,24 @@ static int address_of(long mode)
 (Valhalla's grass is about 60, 62, 28 of 255), and the Xbox 360 drew them under a sun several times "one" and an
 exposure; the baked lightmap's texels stop at one, so the gain stands in for both. The combiner doubles and the
 colour stops at one, so the most a surface gets is twice its texture times its light. */
+/* (build 105) xr_game_set_world_exposure: the level's share of its light, linear and as the display shows it */
+static float world_exposure = 1.0f, world_light = 1.0f;
+
+void xr_game_set_world_exposure(float exposure, float display)
+{
+	if (!(exposure > 0.0f) || !(display > 0.0f) || exposure > 16.0f)
+		exposure = display = 1.0f;
+	world_exposure = exposure;
+	world_light = display;
+	xr_log("game: a cutscene's shot leaves the level %ld thousandths of its light (%ld on the display)",
+		(long)(world_exposure * 1000.0f), (long)(world_light * 1000.0f));
+}
+
+float xr_game_world_exposure(void)
+{
+	return world_exposure;
+}
+
 static float light_gain(void)
 {
 	static float gain = -1.0f;
@@ -2081,6 +2100,7 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 	struct xr_mesh mesh __attribute__((uninitialized));
 	int family;
 	float scale, tint[3];
+	unsigned long missing_format;
 	/* (h3_fx: a layer of the sky takes none of the level's light) */
 	/* (fast78) not zeroed: used only after the whole struct copy sky_source = *source */
 	struct xr_game_mesh sky_source __attribute__((uninitialized));
@@ -2321,10 +2341,12 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 		}
 		mesh.color[3] = 1.0f;
 	}
-	else if (mesh.blend == XR_BLEND_OPAQUE && source->color_set && source->texture_state == 1)
+	else if (mesh.blend == XR_BLEND_OPAQUE && source->color_set && (source->texture_state == 1 ||
+		(source->illum_kind == 1 && xr_bitmap_texture_missing(source->texture_header, &missing_format) == 2)))
 	{
 		/* a material of one plain colour (its template names no diffuse
-		map): the colour */
+		map): the colour. (build 105) And a screen the game would fill itself, whose stand-in picture has no pixels in
+		the map (Crow's Nest's big screen, a flat grey wall before): its own dim glow, set by the game's side. */
 		int channel;
 
 		mesh.combine = XR_COMBINE_MODULATE;
@@ -2381,7 +2403,7 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 			for (channel = 0; channel < 3; channel++)
 			{
 				const float value = mesh.color[channel] * (source->light_scale > 0.0f ? source->light_scale : 1.0f) *
-					light_gain();
+					light_gain() * world_light;
 
 				const float tinted = source->gloss_set ? value * polished_tint[channel] : value;
 
@@ -2402,7 +2424,7 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 		for (channel = 0; channel < 3; channel++)
 		{
 			const float value = mesh.color[channel] * (source->light_scale > 0.0f ? source->light_scale : 1.0f) *
-				light_gain() * (source->light_kind != 3 ? 1.0f : source->light_color[channel] > light_cap ? light_cap :
+				light_gain() * world_light * (source->light_kind != 3 ? 1.0f : source->light_color[channel] > light_cap ? light_cap :
 				source->light_color[channel]);
 
 			mesh.color[channel] = (value > 1.0f ? 1.0f : value) * (source->gloss_set ? polished_tint[channel] : 1.0f);
@@ -2438,7 +2460,7 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 				float own_light_now[3];
 
 				for (channel = 0; channel < 3; channel++)
-					own_light_now[channel] = light_gain() * (!own ? 0.8f : source->object_light[channel] < OBJECT_LIGHT_FLOOR ?
+					own_light_now[channel] = light_gain() * (!own ? 0.8f * world_light : source->object_light[channel] < OBJECT_LIGHT_FLOOR ?
 						OBJECT_LIGHT_FLOOR : source->object_light[channel]);
 				lamps_on_person(lamp_light, own_light_now);
 			}
@@ -2496,7 +2518,7 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 		}
 		for (channel = 0; channel < 3; channel++)
 		{
-			float light = 0.8f, value;
+			float light = 0.8f * world_light, value;
 
 			if (own)
 			{
@@ -2516,6 +2538,19 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 			game.object_lit++;
 		else if (source->object_light_set || mesh.kind != XR_MESH_WORLD)
 			game.object_unlit++;
+	}
+	/* (build 105) what takes no light of the level or of its own (screens and glows, glass, the sky's models) goes dark with
+	the level in a cutscene's darkened shot; a screen the game would fill itself has its picture's light, not the level's */
+	else if (world_light != 1.0f && family >= 0 && !source->first_person && !(source->illum_kind && !mesh.texture))
+	{
+		int channel;
+
+		for (channel = 0; channel < 3; channel++)
+		{
+			const float value = mesh.color[channel] * world_light;
+
+			mesh.color[channel] = value > 1.0f ? 1.0f : value;
+		}
 	}
 	/* ---------- (build 85) the material's detail map and sheen (xr_game.h; render_mesh.cpp, port_xbox_material_look):
 	for the mesh program's draws that the light above left as twice the texture times the colour (with the lightmap
@@ -2572,7 +2607,7 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 			{
 				/* the colour the light multiplies (as above: the scale's half, the light's scale and gain, an
 				instance's one colour) for the raised colour */
-				const float light = (source->light_scale > 0.0f ? source->light_scale : 1.0f) * light_gain() *
+				const float light = (source->light_scale > 0.0f ? source->light_scale : 1.0f) * light_gain() * world_light *
 					(source->light_kind == 3 && mesh.combine != XR_COMBINE_LIGHTMAP ? source->light_color[channel] : 1.0f);
 				const float value = scale * 0.5f * (sheen / 1.8f) * light;
 
@@ -2595,7 +2630,7 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 		mesh.lamps = 1;
 		if (source->gloss_set)
 		{
-			const float light = 0.5f * (source->light_scale > 0.0f ? source->light_scale : 1.0f) * light_gain();
+			const float light = 0.5f * (source->light_scale > 0.0f ? source->light_scale : 1.0f) * light_gain() * world_light;
 			int channel, side;
 
 			mesh.gloss_set = 1;
@@ -2879,7 +2914,7 @@ void xr_game_draw_decorators(const struct xr_game_decorators *group)
 	if (light_cap < 1.0f && lit && scale * group->light_scale1 * light_cap > 0.35f)
 		light_cap = 0.35f / (scale * group->light_scale1);
 	for (channel = 0; channel < 3; channel++)
-		base[channel] = scale * 0.5f * light_gain() * shade * (lit ? group->light_scale1 : 0.8f);
+		base[channel] = scale * 0.5f * light_gain() * world_light * shade * (lit ? group->light_scale1 : 0.8f);
 
 	for (instance = 0; instance < group->instance_count; instance++)
 	{

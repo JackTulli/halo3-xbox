@@ -82,6 +82,9 @@ void xbox_demand_touch(const void *buffer, unsigned long bytes);
 void xbox_demand_report(void);
 void xbox_cold_start(void); /* (build 100) the cold data to the hard disk: from the main loop */
 void xbox_pager_io_wait(volatile long *status);
+/* (the deep paging: a write's bytes in the pager's own buffer, NULL: write from where they are; and done with it) */
+const void *xbox_pager_write_copy(const void *buffer, unsigned long bytes);
+void xbox_pager_write_copy_end(void);
 void xbox_pager_io_end(const void *buffer, unsigned long bytes, int read);
 /* the copies' statistics line since the last (the profiler calls it at each report) */
 void xbox_mirror_log_statistics(void);
@@ -144,12 +147,28 @@ void xbox_census_cache(const void *begin, unsigned long size);
 its window, and the pool it made */
 unsigned long xbox_pager_extra(void);
 unsigned long xbox_pager_blocks(void);
+void *xbox_pager_physics(unsigned long bytes);
 unsigned long xbox_pager_blocks_large(void);
 void xbox_pager_pool(unsigned long window, unsigned long physical, unsigned long bytes, unsigned long extra,
 	unsigned long blocks);
 /* the page cache split (nx_pager.c): nonzero for an address of the cache's processor part, which the GPU is never
 given (a line for the first few); the line about the pages for the GPU that did not fit, "" when none */
 int xbox_pager_gpu_refused(unsigned long address);
+/* (build 105, nx_pager.c, the deep paging: the campaign on 64 MB) the renderer's memory for what is in view: given and
+taken back (render/xr_texture.c); its copies out of the pager's addresses */
+void xr_view_cache_begin(void *memory, unsigned long physical, unsigned long bytes);
+void xr_view_cache_end(void);
+/* (build 105) the view cache's free memory lent to the pager, and taken back (nx_pager.c) */
+void xbox_pager_view_free(unsigned long *ranges, unsigned long count);
+void xbox_pager_view_take(unsigned long physical, unsigned long bytes);
+unsigned long xbox_pager_reads(void);
+void xbox_pager_copy_out(void *to, const void *from, unsigned long bytes);
+int xbox_pager_deep_page(const void *address);
+int xbox_pager_deep_active(void);
+int xbox_pager_copy_ready(const void *from, unsigned long bytes);
+int xbox_pager_copy_start(void *to, const void *from, unsigned long bytes, volatile unsigned char *state);
+void xbox_pager_copy_cancel(volatile unsigned char *state);
+unsigned long xbox_pager_lent_physical(unsigned long address);
 void xbox_pager_split_report(char *text, unsigned long size);
 /* the large paging on a console of 128 MB (nx_pager.c, HALO3_XBOX_LARGE_PAGING=1): the addresses reserve_pool adds
 above the pool's memory (0: none), and the page of addresses with a page table of ours the pager reaches frames by */

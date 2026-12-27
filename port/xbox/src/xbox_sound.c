@@ -98,6 +98,7 @@ void xaudio_xs_statistics(unsigned long long *loop_cycles, unsigned long long *w
 #define MAX_SLOTS 24
 #define SMALL_RINGS 6           /* (build 98) a level's on a console of 64 MB, and the kernel's free memory they leave */
 #define SMALL_RESERVE_KB 640
+#define CAMPAIGN_RINGS 16         /* (build 105) a campaign level's there (its name begins with its number) */
 #define CLAIMS 64
 #define IDLE_FRAMES 32          /* (engine frames of 256 at 48 kHz: 0.17 s) a ring its voice left this long is free */
 #define CLAIM_FRAMES 750        /* (4 s) a ring claimed for a sound that never started is free */
@@ -1296,7 +1297,8 @@ void xbox_sound_map_loaded(const char *name)
 			streamed++;
 	/* (build 98) a level's streamed sound on a console of 64 MB, unless HALO3_XBOX_SOUND_STREAMS is 0 */
 	small_streams = use_small && header.version >= 2 && !header.streamed_small_key_count && header.core_key_count ?
-		(int)setting_number("HALO3_XBOX_SOUND_STREAMS", SMALL_RINGS, 0, MAX_SLOTS) : 0;
+		(int)setting_number("HALO3_XBOX_SOUND_STREAMS", name[0] >= '0' && name[0] <= '9' ? CAMPAIGN_RINGS : SMALL_RINGS, 0,
+			MAX_SLOTS) : 0;
 	reserve_kb = small_streams ? (unsigned long)setting_number("HALO3_XBOX_SOUND_RESERVE_KB", SMALL_RESERVE_KB, 1, 32768) :
 		use_small ? 0 : (unsigned long)setting_number("HALO3_XBOX_SOUND_RESERVE_KB", 2560, 0, 32768);
 	/* (night camp 06) by default as many as the block has (12), 8 when they would be in the heap */

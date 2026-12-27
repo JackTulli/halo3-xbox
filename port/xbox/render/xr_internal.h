@@ -443,8 +443,27 @@ struct xr_texture
 	owner's pointer an eviction clears (NULL: never evicted) */
 	struct xr_texture *lower, *higher;
 	struct xr_texture **owner;
+	unsigned char region;         /* the cache's own memory (0) or the view cache's (1) */
+	unsigned char block;          /* no texture: bytes the GPU reads as vertices (xr_texture_create_block) */
+	volatile unsigned char loading; /* its bytes are on their way from the disk (the view cache): not to be drawn yet */
 	int in_use;
 };
+
+/* (build 105) the view cache: a campaign map on a console of 64 MB has its textures and vertices on the hard disk
+(nx_pager.c, the deep paging), and the renderer draws from copies in this memory */
+int xr_view_cache_on(void);
+unsigned long xr_view_cache_physical(const void *memory);
+/* at a frame's start, before any texture is asked for: takes the memory given, or gives it up */
+void xr_view_cache_service(void);
+/* bytes of it for vertices, evictable as a texture is */
+struct xr_texture *xr_texture_create_block(unsigned long bytes, struct xr_texture **owner);
+/* the bytes of a new texture or block of it: copied now, or, past the time a frame may wait for the disk, asked of the
+loader (texture->loading) */
+void xr_view_cache_load(struct xr_texture *texture, const void *from, unsigned long bytes);
+/* still wanted this frame, though it cannot be drawn yet */
+void xr_texture_keep(struct xr_texture *texture);
+/* memory the pager rewrote: the vertex copies made from it are stale (xr_mesh.c); from 0 to ~0: all */
+void xr_mesh_streamed(unsigned long from, unsigned long to);
 
 int xr_texture_cache_start(unsigned long bytes);
 /* a draw is about to read the texture: its use counts for this frame, and
@@ -547,6 +566,7 @@ struct xr_mesh
 	const float *nodes;
 	unsigned long node_count;
 	unsigned long nodes_serial;
+	unsigned long node_first;           /* (build 105) the number of nodes' first one (xr_mesh.c, draw_many_nodes); else 0 */
 	const struct xr_texture *texture;   /* NULL: the colour alone */
 	int filter, address_u, address_v;
 	float color[4];                     /* red, green, blue, alpha: multiplies the texture */

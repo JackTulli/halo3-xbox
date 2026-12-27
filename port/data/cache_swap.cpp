@@ -20,6 +20,10 @@ using namespace port_cache_swap;
 #include "cache_swap_tables.inc"
 
 static const uint32_t k_swap_max_depth = 64;
+#if defined(PORT_XBOX)
+/* (FIRST OWNERS, build 105) a slot of the console's table for each this many bytes of tags, up to the next power of two */
+static const uint32_t k_first_owner_bytes = 640;
+#endif
 
 /* A caller's scratch memory for one conversion's working tables (the visited bits, the owners' table, each
 resource's bits and fix-ups: 1 to 2 MB for a map's tags). The original Xbox lends the unused part of the game's pool
@@ -37,6 +41,16 @@ static void *(*g_paged_take)(size_t);
 static void (*g_paged_release)(void);
 static uintptr_t g_paged_low, g_paged_high;
 
+static void *paged_calloc(size_t bytes) {
+    void *memory = g_paged_take ? g_paged_take(bytes) : NULL;
+    if (memory) {
+        const uintptr_t at = (uintptr_t)memory;
+        if (!g_paged_high || at < g_paged_low) g_paged_low = at;
+        if (at + bytes > g_paged_high) g_paged_high = at + bytes;
+    }
+    return memory;
+}
+
 static void *scratch_calloc(size_t count, size_t size) {
     const size_t bytes = (count * size + 15u) & ~(size_t)15u;
     if (g_scratch_base && bytes <= g_scratch_size - g_scratch_used) {
@@ -46,11 +60,7 @@ static void *scratch_calloc(size_t count, size_t size) {
         return memory;
     }
     void *memory = calloc(count, size);
-    if (!memory && g_paged_take && (memory = g_paged_take(bytes)) != NULL) {
-        const uintptr_t at = (uintptr_t)memory;
-        if (!g_paged_high || at < g_paged_low) g_paged_low = at;
-        if (at + bytes > g_paged_high) g_paged_high = at + bytes;
-    }
+    if (!memory) memory = paged_calloc(bytes);
     return memory;
 }
 
@@ -178,6 +188,12 @@ struct s_swap_ctx {
     s_block_owner *owners;
     uint32_t  owner_count;
     uint32_t  owner_capacity;
+#if defined(PORT_XBOX)
+    /* FIRST OWNERS (build 105): the same for the console, the blocks of plain values alone: a slot is the offset + 1
+     * (0: empty), then the structure's index over the length (at most 0xffff) */
+    uint32_t *firsts;
+    uint32_t  first_capacity;
+#endif
 
     /* Structure path from the tag root to the field being walked (diagnostics only) */
     uint32_t  depth;
@@ -695,12 +711,176 @@ static s_block_owner *owner_slot(s_swap_ctx *ctx, uint32_t off, int insert) {
 
 static void swap_struct_array(s_swap_ctx *ctx, uint8_t *base, uint32_t struct_idx, uint32_t count);
 
+#if defined(PORT_XBOX)
+/* FIRST OWNERS (build 105). A console of 64 MB had no owners' table (1.5 MB and more, 12 bytes for every block), so none
+ * of the copies below were made there: a list of one number that another block shares stayed in that block's form (1 read
+ * as 256: the wing of the memorial was missing from the Epilogue). Only a first owner of plain values can be turned back
+ * (own_copy_from_owner), so only those are kept, 8 bytes each, in one table made at the start; when it is full or could
+ * not be had, the blocks past it are as they were before. */
+extern "C" {
+volatile unsigned int port_cache_swap_firsts, port_cache_swap_firsts_capacity, port_cache_swap_firsts_refused;
+}
+static uint32_t leaf_widths(uint32_t struct_idx, uint8_t *widths, uint32_t capacity, uint32_t depth);
+/* 2 bits a structure: 1 not plain values, 2 plain values, 0 not looked at yet */
+static uint8_t g_first_plain[(sizeof(k_tag_swap_structs) / sizeof(k_tag_swap_structs[0]) + 3u) / 4u];
+
+static void firsts_begin(s_swap_ctx *ctx, uint32_t tags_size)
+{
+    /* (every map: one such block for each 700 to 900 bytes of tags; High Ground 26,039 of 28,672 places) */
+    uint32_t capacity = 1024u;
+    /* (the campaign's 32 to 54 MB of tags have more of them: Sierra 117 one for each 600 bytes) */
+    const uint32_t wanted = tags_size / (tags_size > 0x02000000u ? 512u : k_first_owner_bytes);
+    while (capacity < wanted && capacity < 0x40000u) capacity *= 2u;
+    port_cache_swap_firsts = port_cache_swap_firsts_refused = 0;
+    /* (not from the heap while the platform's paged scratch has room: a 64 MB console's heap is small) */
+    ctx->firsts = g_scratch_base && capacity * 8u <= g_scratch_size - g_scratch_used ? 0 :
+        (uint32_t *)paged_calloc(capacity * 8u);
+    if (!ctx->firsts) ctx->firsts = (uint32_t *)scratch_calloc(capacity, 8u);
+    ctx->first_capacity = ctx->firsts ? capacity : 0u;
+    port_cache_swap_firsts_capacity = ctx->first_capacity;
+}
+
+static void firsts_add(s_swap_ctx *ctx, uint32_t off, uint32_t struct_idx, uint32_t byte_len)
+{
+    if (!ctx->first_capacity || byte_len == 0) return;
+    uint8_t &cell = g_first_plain[struct_idx >> 2];
+    const uint32_t shift = (struct_idx & 3u) * 2u;
+    uint32_t plain = (cell >> shift) & 3u;
+    if (plain == 0) {
+        uint8_t widths[64];
+        plain = leaf_widths(struct_idx, widths, sizeof(widths), 0) != 0 && struct_idx < 0x10000u ? 2u : 1u;
+        cell = (uint8_t)(cell | plain << shift);
+    }
+    if (plain != 2u) return;
+    if (port_cache_swap_firsts >= ctx->first_capacity - (ctx->first_capacity >> 3)) {
+        port_cache_swap_firsts_refused += 1;
+        return;
+    }
+    uint32_t h = (off * 2654435761u) >> 7 & (ctx->first_capacity - 1u);
+    while (ctx->firsts[2u * h] != 0) {
+        if (ctx->firsts[2u * h] == off + 1u) return;
+        h = (h + 1u) & (ctx->first_capacity - 1u);
+    }
+    ctx->firsts[2u * h] = off + 1u;
+    ctx->firsts[2u * h + 1u] = struct_idx << 16 | (byte_len < 0xffffu ? byte_len : 0xffffu);
+    port_cache_swap_firsts += 1;
+}
+
+static int firsts_find(const s_swap_ctx *ctx, uint32_t off, s_block_owner *owner)
+{
+    if (!ctx->first_capacity) return 0;
+    uint32_t h = (off * 2654435761u) >> 7 & (ctx->first_capacity - 1u);
+    while (ctx->firsts[2u * h] != 0) {
+        if (ctx->firsts[2u * h] == off + 1u) {
+            owner->off = off;
+            owner->struct_tag = (ctx->firsts[2u * h + 1u] >> 16) + 1u;
+            owner->byte_len = ctx->firsts[2u * h + 1u] & 0xffffu;
+            return 1;
+        }
+        h = (h + 1u) & (ctx->first_capacity - 1u);
+    }
+    return 0;
+}
+
+/* (build 101) The original Xbox keeps no big-endian snapshot of the tags (that is all of them again), but what it needs
+ * of one is still there: the bytes are as the first owner of the block left them, and where that owner is a leaf (plain
+ * values, no blocks or pointers) its own swap, done once more, gives back the bytes of the cache file. A map has 5 to 34
+ * such blocks that come out different, 162 bytes at most (every map of the game, measured on a computer against the
+ * pass with a snapshot); their copies are kept here until the next map. Before this they stayed in the first owner's
+ * form: a cluster's list of one portal, 1, read as 256 (The Storm crashed entering its zone set 3), animations' frame
+ * and sound events, rigid bodies' numbers and the game types' social settings had their halves in the wrong place. */
+extern "C" {
+volatile unsigned int port_cache_swap_own_copies, port_cache_swap_own_bytes, port_cache_swap_own_refused;
+}
+struct s_own_copy {
+    uint32_t off, struct_idx, count;
+    uint8_t *data; /* NULL: looked at, the shared bytes are right as they are */
+};
+enum { k_own_copies = 160, k_own_pool_words = 512, k_own_largest = 512 };
+static s_own_copy g_own_copies[k_own_copies];
+static uint32_t g_own_pool[k_own_pool_words];
+static uint32_t g_own_count, g_own_words;
+
+static void own_copies_reset(void) {
+    g_own_count = g_own_words = 0;
+    port_cache_swap_own_copies = port_cache_swap_own_bytes = port_cache_swap_own_refused = 0;
+}
+
+static void own_copy_from_owner(
+    s_swap_ctx *ctx, uint8_t *header, uint32_t off, uint32_t struct_idx, uint32_t count, uint32_t byte_len)
+{
+    s_block_owner first;
+    const s_block_owner *owner = &first;
+    if (!firsts_find(ctx, off, &first)) return;
+    const uint32_t owner_struct = owner->struct_tag - 1u;
+    if (owner_struct == struct_idx && byte_len <= owner->byte_len) return;
+    for (uint32_t i = 0; i < g_own_count; ++i) {
+        const s_own_copy &made = g_own_copies[i];
+        if (made.off == off && made.struct_idx == struct_idx && made.count == count) {
+            if (made.data) store_u32(header + 4, ctx->va_base + (uint32_t)(made.data - ctx->tag_base));
+            return;
+        }
+    }
+    uint8_t owner_widths[64], widths[64];
+    const uint32_t owner_size = leaf_widths(owner_struct, owner_widths, sizeof(owner_widths), 0);
+    const uint32_t size = leaf_widths(struct_idx, widths, sizeof(widths), 0);
+    if (owner_size != 0 && size != 0 && byte_len <= owner->byte_len) {
+        /* the same widths at every byte, whatever the structures are called: sharing is exact */
+        uint32_t at = 0;
+        while (at < byte_len && owner_widths[at % owner_size] == widths[at % size]) ++at;
+        if (at == byte_len) return;
+    }
+    if (byte_len > k_own_largest || owner_size == 0 || byte_len > owner->byte_len || g_own_count == k_own_copies) {
+        port_cache_swap_own_refused += 1;
+        return;
+    }
+    /* the cache file's bytes: whole elements of the owner, swapped back (a swap is its own inverse) */
+    uint8_t bytes[k_own_largest + 64];
+    const uint32_t whole = (byte_len + owner_size - 1u) / owner_size * owner_size;
+    memcpy(bytes, ctx->tag_base + off, whole);
+    for (uint32_t at = 0; at < whole;) {
+        const uint32_t width = owner_widths[at % owner_size];
+        if (width == 2) swap16_n(bytes + at, 1);
+        else if (width == 4) swap32_n(bytes + at, 1);
+        else if (width == 8) swap64_n(bytes + at, 1);
+        at += width;
+    }
+    const uint32_t words = (byte_len + 3u) >> 2;
+    if (g_own_words + words > k_own_pool_words) {
+        port_cache_swap_own_refused += 1;
+        return;
+    }
+    uint8_t *copy = (uint8_t *)(g_own_pool + g_own_words);
+    g_own_words += words;
+    s_own_copy &made = g_own_copies[g_own_count++];
+    made.off = off;
+    made.struct_idx = struct_idx;
+    made.count = count;
+    made.data = 0;
+    memcpy(copy, bytes, byte_len);
+    swap_struct_array(ctx, copy, struct_idx, count);
+    if (memcmp(copy, ctx->tag_base + off, byte_len) == 0) {
+        /* no difference (zeros, mostly): the shared bytes serve, and the room is given back if nothing took more */
+        if (copy == (uint8_t *)(g_own_pool + g_own_words - words)) g_own_words -= words;
+        return;
+    }
+    made.data = copy;
+    store_u32(header + 4, ctx->va_base + (uint32_t)(copy - ctx->tag_base));
+    port_cache_swap_own_copies += 1;
+    port_cache_swap_own_bytes += byte_len;
+    if (ctx->stats) ctx->stats->private_blocks += 1;
+}
+#endif
+
 /* A block (header at `header`, host order) overlapping previously claimed data: keep sharing when an identical
  * layout already owns at least `byte_len` bytes starting at `off`; otherwise convert a private copy from BE snapshot. */
 static void privatize_shared_block(
     s_swap_ctx *ctx, uint8_t *header, uint32_t off, uint32_t struct_idx, uint32_t count, uint32_t byte_len)
 {
-    /* (h3_v9.py) no snapshot (the original Xbox): the block stays shared, converted once by its first owner */
+#if defined(PORT_XBOX)
+    own_copy_from_owner(ctx, header, off, struct_idx, count, byte_len);
+    return;
+#endif
     if (!ctx->be_snapshot) return;
     const s_block_owner *owner = owner_slot(ctx, off, 0);
     if (owner && owner->struct_tag != 0 && byte_len <= owner->byte_len &&
@@ -978,13 +1158,14 @@ static void swap_struct_instance(s_swap_ctx *ctx, uint8_t *base, uint32_t struct
                             if (!range_any_set(ctx->claimed, off, (uint32_t)byte_len) &&
                                 !test_and_mark_visited(ctx->visited, off)) {
                                 mark_range(ctx->claimed, off, (uint32_t)byte_len);
-                                /* FIT64 TAG OWNERS (fit64_tag_scratch.py): only privatize_shared_block reads the
-                                 * owners, and only with a big-endian snapshot, which the original Xbox does not
-                                 * keep: there the table (1.5 MB and more for 18 MB of tags) is not built */
-                                if (s_block_owner *owner = ctx->be_snapshot ? owner_slot(ctx, off, 1) : 0) {
+#if defined(PORT_XBOX)
+                                firsts_add(ctx, off, op.arg, (uint32_t)byte_len);
+#else
+                                if (s_block_owner *owner = owner_slot(ctx, off, 1)) {
                                     owner->struct_tag = op.arg + 1u;
                                     owner->byte_len   = (uint32_t)byte_len;
                                 }
+#endif
                                 swap_struct_array(ctx, ctx->tag_base + off, op.arg, (uint32_t)bcount);
                                 if (ctx->stats) ctx->stats->swapped_blocks += 1;
                             } else {
@@ -1307,6 +1488,9 @@ static void release_ctx(s_swap_ctx *ctx) {
     free(ctx->covered);
     free(ctx->suspects);
 #endif
+#if defined(PORT_XBOX)
+    scratch_free(ctx->firsts);
+#endif
 }
 
 } /* namespace */
@@ -1438,6 +1622,9 @@ extern "C" int PORT_MS_ABI port_cache_swap_tags(
     if (total_tags_size == 0) return 1;
     /* the copies the last conversion of this buffer made belong to the tags it held */
     if (from_big_endian) release_private_copies(tag_buffer);
+#if defined(PORT_XBOX)
+    if (from_big_endian) own_copies_reset();
+#endif
 
     size_t visited_bytes = ((size_t)total_tags_size + 7u) >> 3;
     uint8_t *visited = (uint8_t *)scratch_calloc(visited_bytes ? visited_bytes : 1u, 1u);
@@ -1478,6 +1665,9 @@ extern "C" int PORT_MS_ABI port_cache_swap_tags(
 #endif
     ctx.from_be  = from_big_endian ? 1 : 0;
     ctx.stats    = out_stats;
+#if defined(PORT_XBOX)
+    if (from_big_endian) firsts_begin(&ctx, total_tags_size);
+#endif
 
     uint32_t th_off = 0;
     if (!va_range_valid(&ctx, tags_header_va, 0x28u, &th_off)) {

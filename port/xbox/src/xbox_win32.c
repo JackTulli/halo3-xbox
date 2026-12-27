@@ -341,7 +341,13 @@ static BOOL transfer(HANDLE file, void *buffer, DWORD bytes, DWORD *done, OVERLA
 	/* IO GUARD (nx_pager.c xbox_pager_io_begin): bytes in the pager's addresses are kept in their frames until the
 	drive is done; an overlapped transfer is waited for here (it completes as it would have: the kernel sets its
 	event and queues its completion port's packet) */
-	kept = xbox_pager_io_begin(buffer, bytes, !write);
+	{
+		const void *copy = write ? xbox_pager_write_copy(buffer, bytes) : NULL;
+
+		if (copy)
+			buffer = (void *)copy;
+		kept = copy ? 2 : xbox_pager_io_begin(buffer, bytes, !write);
+	}
 	if (overlapped)
 	{
 		LARGE_INTEGER offset;
@@ -366,7 +372,10 @@ static BOOL transfer(HANDLE file, void *buffer, DWORD bytes, DWORD *done, OVERLA
 		{
 			if (status == STATUS_PENDING)
 				xbox_pager_io_wait((volatile long *)&overlapped->Internal);
-			xbox_pager_io_end(buffer, bytes, !write);
+			if (kept == 2)
+				xbox_pager_write_copy_end();
+			else
+				xbox_pager_io_end(buffer, bytes, !write);
 		}
 		if (status == STATUS_PENDING)
 		{
@@ -396,7 +405,9 @@ static BOOL transfer(HANDLE file, void *buffer, DWORD bytes, DWORD *done, OVERLA
 			NtWaitForSingleObject(file, FALSE, NULL);
 			status = io.Status;
 		}
-		if (kept)
+		if (kept == 2)
+			xbox_pager_write_copy_end();
+		else if (kept)
 			xbox_pager_io_end(buffer, bytes, !write);
 		if (!write)
 			xbox_mirror_note_read(buffer, bytes, 0);

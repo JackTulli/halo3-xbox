@@ -1096,6 +1096,12 @@ struct xr_texture *xr_bitmap_texture_capped(const void *header, unsigned long si
 					(unsigned long)described.desc.dimension);
 		}
 	}
+	/* (the view cache: on its way from the disk) */
+	if (entry->texture && entry->texture->loading)
+	{
+		xr_texture_keep(entry->texture);
+		return NULL;
+	}
 	/* an alpha-only bitmap whose colour the header makes the constant 0 (swizzle 4 for red, green and blue: the
 	menus' black_25 .. black_90 dimming panels): black on the Xbox 360, white as the NV2A's A8 */
 	if (entry->texture)
@@ -1743,6 +1749,7 @@ void xr_bitmap_frame_begin(void)
 	int count, overflow, range;
 	unsigned long index;
 
+	xr_view_cache_service();
 	if (!bitmaps.streamed_count && !bitmaps.streamed_overflow)
 		return;
 	while (__sync_lock_test_and_set(&bitmaps.streamed_lock, 1))
@@ -1752,6 +1759,13 @@ void xr_bitmap_frame_begin(void)
 	memcpy(ranges, bitmaps.streamed, sizeof(ranges[0]) * (size_t)count);
 	bitmaps.streamed_count = bitmaps.streamed_overflow = 0;
 	__sync_lock_release(&bitmaps.streamed_lock);
+	if (xr_view_cache_on())
+	{
+		if (overflow)
+			xr_mesh_streamed(0, 0xffffffffUL);
+		else for (range = 0; range < count; range++)
+			xr_mesh_streamed(ranges[range].from, ranges[range].to);
+	}
 	for (index = 0; index < ENTRY_COUNT; index++)
 	{
 		struct entry *entry = &bitmaps.entries[index];

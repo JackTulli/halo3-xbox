@@ -150,6 +150,71 @@ static const char *const console_defaults[][2] =
 	{ "HALO3_XBOX_FPS_COUNTER", "0" },
 	/* the level's baked lightmap as a second texture over its surfaces (a converted map's): 0 off */
 	{ "HALO3_XBOX_LIGHTMAP", "1" },
+	/* the AI's level of detail (tu/ailibxbox/actors.cpp's override): THROTTLE 1 is the engine's own throttled mode (5
+	actors a tick refresh what they perceive instead of 10, a search for a firing position tests the line of sight from
+	10 places instead of 40; PERCEPTION sets how many actors a tick re-check what they see: 3 since build 80, the
+	throttled mode's own 5, the original 10); LOD 1 lets every actor think only every EVERY ticks however close it is
+	(3: every third tick), one tick less often for each STEP world units between it and the nearest player (every fourth
+	tick from 8 units, every fifth from 16, ...), and never less often than every MOST ticks (build 80; build 79 had 2,
+	10 and 8; scripted actors and drivers think every tick); 0 turns either off. A world unit is about 3 m. */
+	{ "HALO3_XBOX_AI_THROTTLE", "1" },
+	{ "HALO3_XBOX_AI_PERCEPTION", "3" },
+	{ "HALO3_XBOX_AI_LOD", "1" },
+	{ "HALO3_XBOX_AI_EVERY", "3" },
+	{ "HALO3_XBOX_AI_STEP", "8" },
+	{ "HALO3_XBOX_AI_MOST", "12" },
+	/* two more levels of detail for the campaign (build 82; tu/objectslibxbox/objects.cpp's override, havok.cpp's):
+	PHYSICS_EVERY 2 would step the physics (Havok) every second tick, over both ticks' time, except while a player sits in
+	a vehicle, while a cinematic plays and outside the campaign; measured on The Covenant it cost MORE (Havok's continuous
+	collision splits a longer step at more impacts and solves again: its solver 60% busier), so 1, every tick as the game
+	has it, is the default; ANIMATION_LOD 1 lets a
+	biped farther than ANIMATION_NEAR world units from every player keep its animated pose for a tick instead of working
+	it out again: every second tick from there, one tick less often each ANIMATION_STEP units farther, at least every
+	ANIMATION_MOST ticks (where it stands, its hit boxes and what it carries still move every tick); 0 turns it off. */
+	{ "HALO3_XBOX_PHYSICS_EVERY", "1" },
+	{ "HALO3_XBOX_ANIMATION_LOD", "1" },
+	{ "HALO3_XBOX_ANIMATION_NEAR", "5" },
+	{ "HALO3_XBOX_ANIMATION_STEP", "8" },
+	{ "HALO3_XBOX_ANIMATION_MOST", "4" },
+	/* (build 102) a biped keeping its pose (above) keeps its node matrices too, moved along with its body, in place of
+	working them all out again and setting its feet on the ground every tick; they are set with its next pose. 0: as
+	build 101 */
+	{ "HALO3_XBOX_POSE_CARRY", "1" },
+	/* (build 102, the campaign) an actor that does not think this tick (AI_EVERY, AI_STEP) does not look itself over
+	either; 0: every tick, as build 101 */
+	{ "HALO3_XBOX_AI_INPUT", "1" },
+	/* (build 102, the campaign) drivers and pilots more than 12 world units from the players think on every second tick,
+	past 40 units on every third, nearer ones not on the first of two ticks before a frame (1: every tick, as build 101) */
+	{ "HALO3_XBOX_AI_DRIVERS", "2" },
+	/* (build 102, the campaign) actors under a script more than 20 world units from the players think on every second tick,
+	but not in a cinematic (0: every tick, as build 101) */
+	{ "HALO3_XBOX_AI_SCRIPTED", "1" },
+	/* (build 102, the campaign) past this many world units from the players the hands and feet of men are not set exactly on
+	what they hold or drive (0: at every distance, as build 101) */
+	{ "HALO3_XBOX_FAR_HANDS", "10" },
+	/* (build 102, the campaign) vehicles this many world units from the players (and not theirs) work out their moving
+	parts on every second to ANIMATION_MOST-th tick, as the bipeds do (0: every tick); POSE_MIXING: what only a pose shows
+	waits for it (0: every tick) */
+	{ "HALO3_XBOX_VEHICLE_POSES", "12" },
+	{ "HALO3_XBOX_POSE_MIXING", "1" },
+	/* (build 102) a unit whose aim is at rest, with nothing changed that it depends on, keeps it (0: works it out again
+	every tick) */
+	{ "HALO3_XBOX_AIM_REST", "1" },
+	/* (build 102, the campaign) a far unit's aim turns for two ticks on every second one while its pose waits (1: every
+	tick) */
+	{ "HALO3_XBOX_AIM_EVERY", "2" },
+	/* (build 102, the campaign) the dust under aircraft on every third tick, and none 40 world units away (1: every tick) */
+	{ "HALO3_XBOX_PLANE_EFFECTS", "3" },
+	/* (build 102, the campaign) the ground under a far vehicle (more than 12 world units; no player aboard) and its springs
+	are looked at on every fourth tick, a fast one's ground sooner, a near one's ground on every second, and what was found
+	last used between (1: every tick, or by the vehicle's own period) */
+	{ "HALO3_XBOX_VEHICLE_GROUND", "4" },
+	/* (build 102, the campaign) what the ground under each biped is made of (the sound of its steps) is read from the
+	terrain's blend map once in a square of so many hundredths of a world unit (0: for every biped on every tick) */
+	{ "HALO3_XBOX_GROUND_MATERIAL", "25" },
+	/* (build 102, the campaign) below 30 frames a second two ticks run before each frame: the first, which nobody sees,
+	works out no poses but the players', and far riders stay a tick behind their vehicles in it (0: it does) */
+	{ "HALO3_XBOX_UNSEEN_TICKS", "1" },
 	/* (build 102) the second time the game submits an opaque surface (for the lighting this renderer has no pass for)
 	it is left out before its matrices and state are set, not after; the picture is the same. 0: as build 101 */
 	{ "HALO3_XBOX_EARLY_PASS", "1" },

@@ -1803,6 +1803,8 @@ extern "C" void xbox_page_cache_refused(long page, unsigned long bytes, unsigned
     unsigned long tag_index, unsigned long memory_bytes, unsigned long cache_bytes, unsigned long largest_free,
     const void *header);
 extern "C" void xbox_page_cache_required_refused(unsigned long necessary, unsigned long memory_bytes, long refused);
+extern "C" void xbox_page_cache_placed_again(unsigned long unloaded_bytes, long unloaded, long textures_without,
+    unsigned long textures_without_bytes, long others_without);
 extern "C" int xbox_pager_split_list(void);
 extern "C" void xbox_page_cache_block_line(unsigned long address, unsigned long bytes, long page, int processor,
     unsigned long group, unsigned long tag_index, const void *header);
@@ -1819,6 +1821,15 @@ extern "C" int port_resource_page_marked(const s_port_resource_zone_view *view, 
 extern "C" void xbox_page_cache_mismatch(long page, int marked, unsigned long resource);
 // PAGE INDEX FIT: no page index (the heap refused it): a line, once a map (nx_pager.c)
 extern "C" void xbox_page_cache_index_missing(int marks_present);
+// (h3_seams) the pool's pages by the window's own entries (nx_kernel.c), a setting, and the line after a load (nx_pager.c)
+extern "C" int xbox_pool_contains(const void *address);
+extern "C" unsigned long xbox_pool_physical_address(const void *address);
+extern "C" unsigned long xbox_page_cache_spare(void);
+extern "C" int xbox_pager_deep_active(void);
+extern "C" void xbox_tags_log(const char *step, unsigned long a, unsigned long b);
+extern "C" char *port_xbox_getenv(const char *name);
+extern "C" void xbox_page_cache_seams_line(int runs, unsigned long largest, unsigned long smallest, long short_runs,
+    long placed_inside, long placed_across, unsigned long test_bytes);
 // (tu/blamlibxbox/lruv_cache.cpp: its hole, and the placement its own search ends in)
 struct s_lruv_cache_hole
 {
@@ -1835,6 +1846,7 @@ void internal_critical_section_leave(long index);
 
 namespace {
 long xbox_split_refused, xbox_split_refused_logged, xbox_split_misplaced_logged;
+bool xbox_textures_may_miss;    // (build 101) this load placed the GPU's pages again (xbox_page_cache_place_again)
 
 __forceinline s_lruv_block *xbox_lruv_block(s_lruv_cache *cache, long block_index)
 {
@@ -1980,6 +1992,180 @@ long xbox_lruv_block_new_in(s_lruv_cache *cache, long datum_index, unsigned long
     return result;
 }
 
+// (h3_seams) The GPU reads a page of the cache in place only where the page is one run of physical memory. On a console
+// whose kernel manages 128 MB the pool is up to 32 pieces of physical memory mapped one after another (nx_kernel.c
+// reserve_pool_gathered), and the cache's memory part lies across several of them: a page of the GPU's placed over a
+// join between two pieces is refused by the renderer (xr_core.c xr_physical_run), which then copies a mesh only if it
+// fits a 256 KB half and leaves it out otherwise (Sierra 117's ground on a real console, drawn in the emulator, whose
+// pool is one piece). So for the GPU's pages the joins are walls, as the memory part's ends already are: the search
+// runs piece by piece and the best hole of all the pieces is taken. With one piece nothing changes (the search before
+// is used as it was). A page that fits inside no single piece still goes where the search before puts it: counted,
+// and the renderer copies it or leaves it out as before.
+// HALO3_XBOX_SEAM_TEST=<KB>: a wall every that many KB of the cache as well (a check of the placement on one piece).
+#define XBOX_SEAM_RUNS 64
+struct s_xbox_seams
+{
+    unsigned long buffer, bytes, test_bytes;
+    long page_size_bits;
+    int count, test_read;
+    long first[XBOX_SEAM_RUNS], end[XBOX_SEAM_RUNS];   // the runs, in the cache's pages: [first, end)
+    long short_runs;                                     // runs shorter than a page of the cache, or past the slots
+    long placed_inside, placed_across;                   // the GPU's pages placed inside one run / across a join
+};
+s_xbox_seams xbox_seams;
+
+void xbox_seams_add(unsigned long begin, unsigned long end_bytes, long bits)
+{
+    const long first = (long)((begin + (1UL << bits) - 1) >> bits);
+    const long end = (long)(end_bytes >> bits);
+    if (end <= first)
+    {
+        xbox_seams.short_runs++;
+        return;
+    }
+    if (xbox_seams.count < XBOX_SEAM_RUNS)
+    {
+        xbox_seams.first[xbox_seams.count] = first;
+        xbox_seams.end[xbox_seams.count] = end;
+        xbox_seams.count++;
+        return;
+    }
+    // (more runs than slots, single pages: the smallest kept gives way to a larger one)
+    int smallest = 0;
+    for (int index = 1; index < XBOX_SEAM_RUNS; index++)
+        if (xbox_seams.end[index] - xbox_seams.first[index] < xbox_seams.end[smallest] - xbox_seams.first[smallest])
+            smallest = index;
+    xbox_seams.short_runs++;
+    if (end - first > xbox_seams.end[smallest] - xbox_seams.first[smallest])
+    {
+        xbox_seams.first[smallest] = first;
+        xbox_seams.end[smallest] = end;
+    }
+}
+
+// the runs of physical memory in the cache's [buffer, buffer + bytes), in the cache's pages; worked out again only when
+// the buffer or its memory part changes (the pool's pieces never move). Outside the pool: one run, as before.
+void xbox_seams_update(unsigned long buffer, unsigned long bytes, long bits)
+{
+    if (buffer == xbox_seams.buffer && bytes == xbox_seams.bytes && bits == xbox_seams.page_size_bits && xbox_seams.test_read)
+        return;
+    if (!xbox_seams.test_read)
+    {
+        const char *text = port_xbox_getenv("HALO3_XBOX_SEAM_TEST");
+        xbox_seams.test_read = 1;
+        xbox_seams.test_bytes = text && text[0] >= '1' && text[0] <= '9' ? strtoul(text, NULL, 10) * 1024UL : 0;
+    }
+    xbox_seams.buffer = buffer;
+    xbox_seams.bytes = bytes;
+    xbox_seams.page_size_bits = bits;
+    xbox_seams.count = 0;
+    xbox_seams.short_runs = 0;
+    if (!bytes || !xbox_pool_contains((const void *)buffer) || !xbox_pool_contains((const void *)(buffer + bytes - 1)))
+    {
+        xbox_seams.first[0] = 0;
+        xbox_seams.end[0] = (long)(bytes >> bits);
+        xbox_seams.count = 1;
+        return;
+    }
+    // page by page through the window's own entries (xbox_pool_physical_address: 0 for a page not present); a run ends
+    // where the next page is not the physical page after it
+    const unsigned long stop = buffer + bytes;
+    unsigned long run_begin = 0, expected = 0;
+    bool in_run = false;
+    for (unsigned long address = buffer & ~0xFFFUL; address < stop; address += 0x1000)
+    {
+        const unsigned long physical = xbox_pool_physical_address((const void *)address) & ~0xFFFUL;
+        const unsigned long offset = address > buffer ? address - buffer : 0;
+        // (the test's walls every test_bytes from the buffer's first 4 KB page, so they fall on page edges)
+        const unsigned long from_base = address - (buffer & ~0xFFFUL);
+        const bool test_wall = xbox_seams.test_bytes && from_base && from_base % xbox_seams.test_bytes == 0;
+        if (in_run && physical && physical == expected && !test_wall)
+        {
+            expected += 0x1000;
+            continue;
+        }
+        if (in_run)
+            xbox_seams_add(run_begin, offset, bits);
+        in_run = physical != 0;
+        run_begin = offset;
+        expected = physical + 0x1000;
+    }
+    if (in_run)
+        xbox_seams_add(run_begin, bytes, bits);
+}
+
+// whether the cache's pages [0, pages) are more than one run (the walls matter); xbox_seams_update first
+bool xbox_seams_matter(long pages)
+{
+    return xbox_seams.count != 1 || xbox_seams.first[0] != 0 || xbox_seams.end[0] < pages;
+}
+
+// lruv_block_new for a page of the GPU's, its search confined to [first_page, end_page) AND to one run: each run's best
+// hole (xbox_lruv_find_hole_in, which makes a block across either end of its range a wall), the best of those by the
+// cache's own choice (lruv_should_use_hole), and for the block a full array gives up the oldest one available of them all
+long xbox_lruv_block_new_gpu(s_lruv_cache *cache, long datum_index, unsigned long size_in_bytes, long first_page,
+    long end_page)
+{
+    long critical_section = cache->critical_section;
+    if (critical_section != -1)
+        internal_critical_section_enter(critical_section);
+    long page_count = size_in_bytes >> cache->page_size_bits;
+    if ((size_in_bytes & ((1UL << cache->page_size_bits) - 1)) != 0)
+        page_count++;
+    long result = -1;
+    s_data_array *blocks = cache->header.block_data;
+    long index = (unsigned short)datum_index;
+    bool available = datum_index == -1 ||
+        (index >= 0 && index < blocks->maximum_count && ((s_datum_header *)(blocks->data + index * blocks->size))->identifier == 0);
+    s_lruv_cache_hole best_hole;
+    bool found = false;
+    long oldest_block_index = -1;
+    for (int run = 0; available && run < xbox_seams.count; run++)
+    {
+        const long first = xbox_seams.first[run] > first_page ? xbox_seams.first[run] : first_page;
+        const long end = xbox_seams.end[run] < end_page ? xbox_seams.end[run] : end_page;
+        s_lruv_cache_hole hole;
+        long block_index = -1;
+        if (end - first < page_count || !xbox_lruv_find_hole_in(cache, page_count, first, end, &hole, &block_index))
+            continue;
+        if (!found || lruv_should_use_hole(cache, page_count, &hole, &best_hole))
+        {
+            best_hole = hole;
+            found = true;
+        }
+        if (block_index != -1 && (oldest_block_index == -1 ||
+            (unsigned long)xbox_lruv_block(cache, block_index)->last_used_frame <
+            (unsigned long)xbox_lruv_block(cache, oldest_block_index)->last_used_frame))
+            oldest_block_index = block_index;
+    }
+    if (found)
+        result = lruv_block_new_at_index(cache, datum_index, oldest_block_index, &best_hole, page_count);
+    internal_critical_section_leave(critical_section);
+    return result;
+}
+
+// the end of the highest gap of the cache with room for this many pages, or -1 (the blocks are listed by their place)
+long xbox_lruv_highest_gap(s_lruv_cache *cache, long pages)
+{
+    const long critical_section = cache->critical_section;
+    if (critical_section != -1)
+        internal_critical_section_enter(critical_section);
+    long result = -1;
+    long page = 0;
+    for (long block_index = cache->first_block_index; block_index != -1;)
+    {
+        const s_lruv_block *block = xbox_lruv_block(cache, block_index);
+        if (block->page_index - page >= pages)
+            result = block->page_index;
+        page = block->page_index + block->page_count;
+        block_index = block->next_block_index;
+    }
+    if ((long)cache->maximum_page_count - page >= pages)
+        result = (long)cache->maximum_page_count;
+    internal_critical_section_leave(critical_section);
+    return result;
+}
+
 // whether the loaded map's converter marked its pages (any page marked), for the map with this layout table and
 // file checksum (the tags of every map load at the same address: the address alone does not tell maps apart)
 const void *xbox_marks_layout;
@@ -2048,15 +2234,91 @@ long xbox_page_cache_memory_pages(c_tag_resource_page_table::c_tag_resource_lruv
     return pages < (unsigned long)cache->maximum_page_count ? (long)pages : (long)cache->maximum_page_count;
 }
 
+// a page of the GPU's with textures on it (no page of the maps has textures and geometry)
+bool xbox_page_is_texture(unsigned int resource)
+{
+    s_port_resource_zone_view view;
+    unsigned int group = 0, tag_index = 0;
+    return port_resource_zone_view_init(&g_cache_file_globals.header, g_cache_file_globals.tag_cache_base_address, &view) &&
+        port_resource_owner(&view, resource, &group, &tag_index) && group == 'bitm';
+}
+
+// (the deep paging of the 64 MB console, where the whole cache is the pager's) a page no hole of the cache is large
+// enough for: counted, and all are placed again (xbox_page_cache_place_whole)
+void xbox_whole_refused(long handle, unsigned long size)
+{
+    if (!xbox_pager_deep_active())
+        return;
+    xbox_split_refused++;
+    if (xbox_split_refused_logged < 16)
+    {
+        xbox_split_refused_logged++;
+        xbox_tags_log("resources: a page finds no hole in the page cache: page, bytes", (unsigned long)(handle & 0xffff), size);
+    }
+}
+
 long xbox_page_storage_block_new(c_tag_resource_page_table::c_tag_resource_lruv_cache *lruv, long handle,
     unsigned long size)
 {
     s_lruv_cache *cache = lruv->m_cache;
     const long memory_pages = xbox_page_cache_memory_pages(lruv);
-    if (memory_pages >= (long)cache->maximum_page_count)
-        return lruv_block_new(cache, handle, size, 0);
+    // (h3_seams) the memory part's runs of physical memory: where the GPU's pages may go
+    const long gpu_pages = memory_pages < (long)cache->maximum_page_count ? memory_pages : (long)cache->maximum_page_count;
+    xbox_seams_update((unsigned long)lruv->m_buffer.m_address, (unsigned long)gpu_pages << cache->page_size_bits,
+        cache->page_size_bits);
+    const bool seams = xbox_seams_matter(gpu_pages);
     unsigned int resource;
     long block_index;
+    if (memory_pages >= (long)cache->maximum_page_count)
+    {
+        // (no split: a page of the GPU's inside one run when the buffer is several)
+        const int processors = seams ? xbox_page_class(handle, &resource) : 0;
+        // (720p, nx_kernel.c HD_FRONT_MORE: a page only the processor reads goes to the single pages before the largest run,
+        // else as far up the whole cache as there is room, across the run's end if need be: joins do not matter to it. Each
+        // map has one such page of 2.6 to 10.4 MB; put anywhere among the GPU's pages it left the largest texture no room.
+        // Over the 11 maps' own pages, 200 random orders of loading each: every page of the GPU's inside the run.)
+        if (processors && xbox_page_cache_spare())
+        {
+            long first = 0, end = 0;
+            for (int run = 0; run < xbox_seams.count; run++)
+            {
+                if (xbox_seams.end[run] - xbox_seams.first[run] > end - first)
+                {
+                    first = xbox_seams.first[run];
+                    end = xbox_seams.end[run];
+                }
+            }
+            block_index = first > 0 ? xbox_lruv_block_new_in(cache, handle, size, 0, first) : -1;
+            if (block_index == -1)
+            {
+                const long pages = (long)((size + (1UL << cache->page_size_bits) - 1) >> cache->page_size_bits);
+                const long top = xbox_lruv_highest_gap(cache, pages);
+                if (top != -1)
+                    block_index = xbox_lruv_block_new_in(cache, handle, size, top - pages, top);
+            }
+            if (block_index != -1)
+                return block_index;
+        }
+        if (seams && !processors)
+        {
+            block_index = xbox_lruv_block_new_gpu(cache, handle, size, 0, (long)cache->maximum_page_count);
+            if (block_index != -1)
+            {
+                xbox_seams.placed_inside++;
+                return block_index;
+            }
+            block_index = lruv_block_new(cache, handle, size, 0);
+            if (block_index != -1)
+                xbox_seams.placed_across++;
+            else
+                xbox_whole_refused(handle, size);
+            return block_index;
+        }
+        block_index = lruv_block_new(cache, handle, size, 0);
+        if (block_index == -1)
+            xbox_whole_refused(handle, size);
+        return block_index;
+    }
     if (xbox_page_class(handle, &resource))
     {
         // the pager's part first; memory is as good for it, when that part has no room
@@ -2066,8 +2328,21 @@ long xbox_page_storage_block_new(c_tag_resource_page_table::c_tag_resource_lruv_
     }
     else
     {
-        block_index = xbox_lruv_block_new_in(cache, handle, size, 0, memory_pages);
+        block_index = -1;
+        if (seams)
+        {
+            // (inside one run of the memory part; across a join only when no run has room, as before)
+            block_index = xbox_lruv_block_new_gpu(cache, handle, size, 0, memory_pages);
+            if (block_index != -1)
+                xbox_seams.placed_inside++;
+        }
         if (block_index == -1)
+        {
+            block_index = xbox_lruv_block_new_in(cache, handle, size, 0, memory_pages);
+            if (block_index != -1 && seams)
+                xbox_seams.placed_across++;
+        }
+        if (block_index == -1 && !(xbox_textures_may_miss && xbox_page_is_texture(resource)))
         {
             // never quiet: the game goes on without the page (a texture or a mesh missing on the screen), so each one
             // is counted for the memory report and the "does not fit" report, and the first ones get a line that
@@ -2103,6 +2378,42 @@ long xbox_page_storage_block_new(c_tag_resource_page_table::c_tag_resource_lruv_
         }
     }
     return block_index;
+}
+
+// (build 99) the memory part's empty ranges, offered to the pager as frames until something is placed there
+// (nx_pager.c, "lent memory"); called under the cache's lock once the zone set's pages have their places
+extern "C" void xbox_pager_lend(const unsigned long *ranges, unsigned long count);
+extern "C" void xbox_pager_lend_take(unsigned long begin, unsigned long bytes);
+extern "C" void xbox_pager_forget(const void *memory, unsigned long bytes);
+extern "C" void xbox_page_cache_lend(c_tag_resource_page_table *table)
+{
+    static unsigned long ranges[2 * 128];
+    c_tag_resource_page_table::c_tag_resource_lruv_cache *lruv = &table->m_lruv_cache;
+    s_lruv_cache *cache = lruv->m_cache;
+    unsigned long count = 0;
+    if (!cache || !xbox_page_cache_memory_end())
+        return;
+    const long memory_pages = xbox_page_cache_memory_pages(lruv);
+    const unsigned long buffer = (unsigned long)lruv->m_buffer.m_address;
+    if (memory_pages >= (long)cache->maximum_page_count)
+        return;
+    long page = 0;
+    for (long index = cache->first_block_index; page < memory_pages; )
+    {
+        s_lruv_block *block = index != -1 ? xbox_lruv_block(cache, index) : NULL;
+        const long next = block && block->page_index < memory_pages ? block->page_index : memory_pages;
+        if (next > page && count < 128)
+        {
+            ranges[2 * count] = buffer + ((unsigned long)page << cache->page_size_bits);
+            ranges[2 * count + 1] = buffer + ((unsigned long)next << cache->page_size_bits);
+            count++;
+        }
+        if (!block)
+            break;
+        page = block->page_index + block->page_count;
+        index = block->next_block_index;
+    }
+    xbox_pager_lend(ranges, count);
 }
 
 // a page the loader put in the cache's window (tag_resource_page_table_read_pages): one of the GPU's in the pager's
@@ -2143,6 +2454,26 @@ extern "C" void xbox_page_cache_split_summary(c_tag_resource_page_table *table)
 {
     c_tag_resource_page_table::c_tag_resource_lruv_cache *lruv = &table->m_lruv_cache;
     s_lruv_cache *cache = lruv->m_cache;
+    if (cache)
+    {
+        // (h3_seams) the memory part's runs of physical memory and where the GPU's pages went: one line a load
+        const long memory_pages = xbox_page_cache_memory_pages(lruv);
+        const long gpu_pages = memory_pages < (long)cache->maximum_page_count ? memory_pages : (long)cache->maximum_page_count;
+        xbox_seams_update((unsigned long)lruv->m_buffer.m_address, (unsigned long)gpu_pages << cache->page_size_bits,
+            cache->page_size_bits);
+        long largest = 0, smallest = 0;
+        for (int run = 0; run < xbox_seams.count; run++)
+        {
+            const long pages = xbox_seams.end[run] - xbox_seams.first[run];
+            if (pages > largest)
+                largest = pages;
+            if (!run || pages < smallest)
+                smallest = pages;
+        }
+        xbox_page_cache_seams_line(xbox_seams.count, (unsigned long)largest << cache->page_size_bits,
+            (unsigned long)smallest << cache->page_size_bits, xbox_seams.short_runs, xbox_seams.placed_inside,
+            xbox_seams.placed_across, xbox_seams.test_bytes);
+    }
     if (!cache || !xbox_page_cache_memory_end())
         return;
     const long memory_pages = xbox_page_cache_memory_pages(lruv);
@@ -2223,6 +2554,9 @@ void *c_tag_resource_page_table::allocate_page_storage(long handle, unsigned lon
     {
         address = tag_resource_cache_paging_lruv_block_address(lruv, block_index);
         *out_size = tag_resource_cache_paging_lruv_block_size(lruv, block_index);
+        // (build 99: memory again, if the pager had it)
+        xbox_pager_lend_take((unsigned long)address, (unsigned long)*out_size);
+        xbox_pager_forget(address, (unsigned long)*out_size);
         if (address != 0)
         {
             page.set_flag(0, true);
@@ -2407,12 +2741,219 @@ static __forceinline bool tag_resource_cache_paging_has_pending_flags(const c_ta
 {
     return page.test_flag(2) || page.test_flag(1);
 }
+// ---- the original Xbox (build 101): a zone set whose pages for the GPU find no room. Walking from one area of a
+// campaign level into the next keeps the pages both have where they are, and the new area's geometry, one page of 5 to
+// 10 MB, may find no run of memory left: Tsavo Highway's fourth zone set needs 49,784 KB, a console of 128 MB has one
+// run of 47,104 KB (at 720 lines 41,600). The game went on without the page and the renderer read its geometry through
+// a null pointer. So when a page the load needs has no room, and only then, every page of the GPU's that no thread
+// holds is unloaded and all of them are placed again: the geometry first, the largest page first (32 MB at the most);
+// then the textures by what they are to the picture (xbox_page_cache_texture_kinds: the baked light, the HUD, the
+// weapons, the player and the sky; the rest; the menus' art), the smallest first, so that few are left out, if any. The
+// renderer draws what lacks its texture in grey. The caller holds the resources' lock for writing, reads the pages again, waits for
+// them and publishes them, as after any other load.
+extern "C" const unsigned char *xbox_page_cache_texture_kinds(const void *header, unsigned int *tag_count);
+extern "C" long port_xbox_sky_picture_tags(long *tags, long maximum);     // geometry_sampling.cpp
+extern "C" void xbox_page_cache_texture_first(unsigned long tag_index);
+extern "C" unsigned int port_resource_page_least_kind(const s_port_resource_zone_view *view, unsigned int page_index,
+    const unsigned char *kinds, unsigned int tag_count);
+namespace {
+long xbox_order_pages[2048];
+unsigned long xbox_order_keys[2048];
+
+// one more page of the order, kept by its key, the smallest first
+void xbox_order_insert(long count, long handle, unsigned long key)
+{
+    long at = count;
+    while (at > 0 && xbox_order_keys[at - 1] > key)
+    {
+        xbox_order_pages[at] = xbox_order_pages[at - 1];
+        xbox_order_keys[at] = xbox_order_keys[at - 1];
+        at--;
+    }
+    xbox_order_pages[at] = handle;
+    xbox_order_keys[at] = key;
+}
+
+bool xbox_page_wanted(const c_tag_resource_page_datum &page, bool include_reading)
+{
+    return page_is_ready(page.m_page) || (include_reading && page_is_reading(page.m_page)) || page.m_page->io_references == 2;
+}
+
+bool xbox_page_cache_place_again(c_tag_resource_page_table *table, bool include_reading,
+    c_tag_resource_controller_page_table_io_listener *listener, long refused_before)
+{
+    // the pages the load before wanted, as one number, if they were placed again: that is done once for them, not at
+    // every load that finds a texture still without room
+    static unsigned long placed_for;
+    if (!xbox_page_cache_memory_end() || xbox_split_refused == refused_before)
+    {
+        placed_for = 0;
+        return false;
+    }
+    c_data_iterator<s_tag_resource_page_datum> iterator;
+    unsigned long wanted = 2166136261UL;
+    unsigned int resource;
+    bool geometry_without = false, texture_without = false;
+    iterator.begin(table->m_pages);
+    while (iterator.next())
+    {
+        const long handle = iterator.get_index();
+        c_tag_resource_page_datum page = table->get_resource_page_from_handle(handle);
+        if (!xbox_page_wanted(page, include_reading) || table->m_page_allocator->get_page_size(handle) == 0 ||
+            xbox_page_class(handle, &resource))
+            continue;
+        wanted = (wanted ^ (unsigned long)handle) * 16777619UL;
+        if (page.get_state() == 0)
+            (xbox_page_is_texture(resource) ? texture_without : geometry_without) = true;
+    }
+    if (!geometry_without && (!texture_without || wanted == placed_for))
+    {
+        if (texture_without)
+        {
+            xbox_textures_may_miss = true;
+            xbox_split_refused = refused_before;
+        }
+        return false;
+    }
+    placed_for = wanted;
+    tag_resource_cache_paging_block_until_async_requests_done(table, listener);
+    Sleep(100);     // the GPU's last frame, which may still read them: no new one starts while the lock is held
+    long count = 0, unloaded = 0;
+    unsigned long unloaded_bytes = 0;
+    iterator.begin(table->m_pages);
+    while (iterator.next())
+    {
+        const long handle = iterator.get_index();
+        c_tag_resource_page_datum page = table->get_resource_page_from_handle(handle);
+        const unsigned long size = table->m_page_allocator->get_page_size(handle);
+        if (size == 0 || page.get_state() == 2 || (page.get_state() == 0 && !xbox_page_wanted(page, include_reading)) ||
+            xbox_page_class(handle, &resource))
+            continue;
+        if (page.get_state() != 0)
+        {
+            if (!page.test_flag(0) || page.address_is_locked())
+                continue;
+            const bool necessary = page.test_flag(3);
+            tag_resource_page_table_dispose_page(table, handle);
+            page.set_flag(3, necessary);
+            unloaded++;
+            unloaded_bytes += size;
+        }
+        if (count < 2048 && xbox_page_wanted(page, include_reading) && !xbox_page_is_texture(resource))
+            xbox_order_insert(count++, handle, ~size);
+    }
+    xbox_split_refused = refused_before;
+    xbox_textures_may_miss = true;
+    for (long index = 0; index < count; index++)
+        tag_resource_page_table_allocate_page(table, xbox_order_pages[index], listener);
+    // the textures: a page goes by the most needed of the pictures on it
+    unsigned int tag_count = 0;
+    const unsigned char *kinds = xbox_page_cache_texture_kinds(&g_cache_file_globals.header, &tag_count);
+    if (kinds)
+    {
+        // (build 102) the skies' pictures go by other textures' names
+        long pictures[8];
+        const long picture_count = port_xbox_sky_picture_tags(pictures, 8);
+        for (long index = 0; index < picture_count; index++)
+            xbox_page_cache_texture_first((unsigned long)pictures[index] & 0xFFFF);
+    }
+    s_port_resource_zone_view view;
+    const bool named = port_resource_zone_view_init(&g_cache_file_globals.header, g_cache_file_globals.tag_cache_base_address, &view) != 0;
+    count = 0;
+    iterator.begin(table->m_pages);
+    while (iterator.next())
+    {
+        const long handle = iterator.get_index();
+        c_tag_resource_page_datum page = table->get_resource_page_from_handle(handle);
+        if (count == 2048 || page.get_state() != 0 || !xbox_page_wanted(page, include_reading) ||
+            table->m_page_allocator->get_page_size(handle) == 0 || xbox_page_class(handle, &resource) || !xbox_page_is_texture(resource))
+            continue;
+        const unsigned long kind = kinds && named ? port_resource_page_least_kind(&view, (unsigned int)(handle & 0xffff), kinds, tag_count) : 1;
+        xbox_order_insert(count++, handle, (kind << 28) + table->m_page_allocator->get_page_size(handle));
+    }
+    long textures_without = 0;
+    unsigned long textures_without_bytes = 0;
+    for (long index = 0; index < count; index++)
+    {
+        tag_resource_page_table_allocate_page(table, xbox_order_pages[index], listener);
+        if (table->get_resource_page_from_handle(xbox_order_pages[index]).get_state() == 0)
+        {
+            textures_without++;
+            textures_without_bytes += xbox_order_keys[index] & 0x0FFFFFFFUL;
+        }
+    }
+    xbox_page_cache_placed_again(unloaded_bytes, unloaded, textures_without, textures_without_bytes,
+        xbox_split_refused - refused_before);
+    return true;
+}
+}
+
+namespace {
+// The same for a campaign map of the 64 MB console, where the whole page cache is paged and nothing on it is the GPU's:
+// when a page the load needs has no hole, every page that no thread holds is unloaded and all the needed ones are placed
+// again, the largest first, one after the other. The caller reads them again, waits for them and publishes them.
+bool xbox_page_cache_place_whole(c_tag_resource_page_table *table, bool include_reading,
+    c_tag_resource_controller_page_table_io_listener *listener, long refused_before)
+{
+    if (!xbox_pager_deep_active() || xbox_split_refused == refused_before)
+        return false;
+    c_data_iterator<s_tag_resource_page_datum> iterator;
+    long without = 0, count = 0, unloaded = 0, held = 0;
+    iterator.begin(table->m_pages);
+    while (iterator.next())
+    {
+        const long handle = iterator.get_index();
+        c_tag_resource_page_datum page = table->get_resource_page_from_handle(handle);
+        if (page.get_state() == 0 && xbox_page_wanted(page, include_reading) && table->m_page_allocator->get_page_size(handle) != 0)
+            without++;
+    }
+    xbox_split_refused = refused_before;
+    if (!without)
+        return false;
+    tag_resource_cache_paging_block_until_async_requests_done(table, listener);
+    iterator.begin(table->m_pages);
+    while (iterator.next())
+    {
+        const long handle = iterator.get_index();
+        c_tag_resource_page_datum page = table->get_resource_page_from_handle(handle);
+        const unsigned long size = table->m_page_allocator->get_page_size(handle);
+        if (size == 0 || page.get_state() == 2 || (page.get_state() == 0 && !xbox_page_wanted(page, include_reading)))
+            continue;
+        if (page.get_state() != 0)
+        {
+            if (!page.test_flag(0) || page.address_is_locked())
+            {
+                held++;
+                continue;
+            }
+            const bool necessary = page.test_flag(3);
+            tag_resource_page_table_dispose_page(table, handle);
+            page.set_flag(3, necessary);
+            unloaded++;
+        }
+        if (count < 2048 && xbox_page_wanted(page, include_reading))
+            xbox_order_insert(count++, handle, ~size);
+    }
+    for (long index = 0; index < count; index++)
+        tag_resource_page_table_allocate_page(table, xbox_order_pages[index], listener);
+    xbox_tags_log("resources: the page cache's pages are placed again: without a hole, unloaded", (unsigned long)without,
+        (unsigned long)unloaded);
+    xbox_tags_log("resources: the page cache's pages are placed again: held by a thread, still without a hole", (unsigned long)held,
+        (unsigned long)(xbox_split_refused - refused_before));
+    return true;
+}
+}
+
 // @address 0x2ab6f8 tag_resource_page_table_read_required_pages
 extern "C" bool tag_resource_page_table_read_required_pages(c_tag_resource_page_table *table,
     c_tag_resource_controller_page_table_io_listener *listener, bool include_reading, bool synchronous,
     c_tag_resource_error_receiver *flag_receiver)
 {
     bool result = true;
+    xbox_textures_may_miss = false;
+    const long refused_before = xbox_split_refused;
+    bool placed_again = false;
+read_pages:
     c_data_iterator<s_tag_resource_page_datum> iterator;
     iterator.begin(table->m_pages);
     c_tag_resource_page_table_io_wrapper<&c_tag_resource_page_table::request_page_async> io_wrapper(table);
@@ -2441,6 +2982,12 @@ extern "C" bool tag_resource_page_table_read_required_pages(c_tag_resource_page_
             result = false;
         tag_resource_page_handle_pending_flags(flag_receiver, page);
     }
+    if (!placed_again && (xbox_page_cache_place_again(table, include_reading, listener, refused_before) ||
+        xbox_page_cache_place_whole(table, include_reading, listener, refused_before)))
+    {
+        placed_again = true;
+        goto read_pages;
+    }
     return result;
 }
 
@@ -2460,9 +3007,13 @@ bool c_tag_resource_page_table::load_required_pages(c_tag_resource_controller_pa
     class c_synchronous_resource_io : public c_page_io_interface, public c_indirect_cache_file_bulk_read_iterator
     {
     public:
+        // (the original Xbox: who hears of the pages made ready as they arrive, see finished)
+        c_tag_resource_controller_page_table_io_listener *m_ready_listener;
+        enum { k_xbox_made_ready = 0x7ADE };
         __forceinline c_synchronous_resource_io(c_tag_resource_page_table *page_table, c_tag_resource_cache_file_reader *reader,
             c_tag_resource_page_allocator *datum_handler)
         {
+            m_ready_listener = 0;
             m_request_priorities.element_count = 0;
             s_indirect_cache_file_read_request *element = m_requests.elements;
             long remaining = 1499;
@@ -2568,6 +3119,13 @@ bool c_tag_resource_page_table::load_required_pages(c_tag_resource_controller_pa
         virtual void finished(unsigned long request_identifier, long result)
         {
             m_request_results[request_identifier] = result;
+            // (the original Xbox: a page is checked and converted while it is still in memory. After the last read, as
+            // the game does it, a paged console had put the first ones out to the hard disk and read them back)
+            if (result == 0 && m_ready_listener)
+            {
+                m_request_results[request_identifier] = k_xbox_made_ready;
+                tag_resource_page_table_set_page_ready(m_page_table, m_page_handles[request_identifier], true, m_ready_listener);
+            }
         }
         virtual void read_progress(unsigned long bytes_read, bool complete)
         {
@@ -2591,15 +3149,17 @@ bool c_tag_resource_page_table::load_required_pages(c_tag_resource_controller_pa
     bool complete = true;
     bool more_requests;
     bool done;
+    xbox_textures_may_miss = false;
+    const long refused_before = xbox_split_refused;
+    bool placed_again = false;
     do
     {
         c_synchronous_resource_io io(this, m_reader, m_page_allocator);
+        io.m_ready_listener = listener;
         // (the original Xbox, the page cache split: the pages this load reads are placed first, the largest first,
         // while the memory is still empty: one part needs one run of it, Valhalla's faux lightmap 3.8 MB)
         if (xbox_page_cache_memory_end())
         {
-            static long order[2048];
-            static unsigned long sizes[2048];
             long count = 0;
             c_data_iterator<s_tag_resource_page_datum> first;
             first.begin(m_pages);
@@ -2610,20 +3170,13 @@ bool c_tag_resource_page_table::load_required_pages(c_tag_resource_controller_pa
                 if (page.get_state() == 0 && (page_is_ready(page.m_page) || (include_reading && page_is_reading(page.m_page)) ||
                     page.m_page->io_references == 2))
                 {
-                    unsigned long size = m_page_allocator->get_page_size(handle);
-                    long at = count++;
-                    while (at > 0 && sizes[at - 1] < size)
-                    {
-                        order[at] = order[at - 1];
-                        sizes[at] = sizes[at - 1];
-                        at--;
-                    }
-                    order[at] = handle;
-                    sizes[at] = size;
+                    xbox_order_insert(count++, handle, ~m_page_allocator->get_page_size(handle));
                 }
             }
             for (long index = 0; index < count; index++)
-                tag_resource_page_table_allocate_page(this, order[index], listener);
+                tag_resource_page_table_allocate_page(this, xbox_order_pages[index], listener);
+            if (!placed_again)
+                placed_again = xbox_page_cache_place_again(this, include_reading, listener, refused_before);
         }
         c_data_iterator<s_tag_resource_page_datum> iterator;
         iterator.begin(m_pages);
@@ -2653,7 +3206,7 @@ bool c_tag_resource_page_table::load_required_pages(c_tag_resource_controller_pa
             c_tag_resource_page_datum page = get_resource_page_from_handle(handle);
             if (result == 0)
                 tag_resource_page_table_set_page_ready(this, handle, true, listener);
-            else
+            else if (result != c_synchronous_resource_io::k_xbox_made_ready)
             {
                 set_page_state(handle, 1);
                 page.set_flag(1, true);

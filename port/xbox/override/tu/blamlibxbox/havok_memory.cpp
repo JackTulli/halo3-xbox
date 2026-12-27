@@ -88,9 +88,13 @@ enum
     // first 128 KB and gives the rest back (the main menu had put nothing in it)
     k_small_overflow_pool_memory_size = 0x20000,
 };
+// (build 105, the campaign on 64 MB: such a level's pool is in the pager's addresses, all 450 pages of it, and takes
+// memory only for the pages in use: port/xbox/src/nx_pager.c xbox_pager_physics)
+extern "C" void *xbox_pager_physics(unsigned long bytes);
+static bool havok_runtime_pool_paged;
 static __forceinline long havok_runtime_pool_held_pages()
 {
-    return xbox_memory_small() ? k_runtime_pool_page_count - k_small_runtime_pool_page_count : 0;
+    return xbox_memory_small() && !havok_runtime_pool_paged ? k_runtime_pool_page_count - k_small_runtime_pool_page_count : 0;
 }
 // (addresses only: called before the static constructors run)
 extern "C" void xbox_havok_small_range(int index, void **begin, void **end)
@@ -277,7 +281,12 @@ void havok_memory_initialize(void)
     g_havok_memory_globals.active_allocator = _memory_allocator_havok;
     g_havok_memory_globals.initialized = true;
     g_havok_memory_globals.startup_pool = havok_memory_initialize_startup_pool(g_havok_memory_globals.memory_allocator_buffer);
-    g_havok_memory_globals.runtime_pool = havok_memory_initialize_runtime_pool(g_havok_memory_globals.memory_allocator_buffer + k_startup_pool_size);
+    char *runtime_pool_buffer = g_havok_memory_globals.memory_allocator_buffer + k_startup_pool_size;
+    char *paged_pool_buffer = xbox_memory_small() ? static_cast<char *>(xbox_pager_physics(sizeof(c_runtime_pool))) : 0;
+    havok_runtime_pool_paged = paged_pool_buffer != 0;
+    if (paged_pool_buffer)
+        runtime_pool_buffer = paged_pool_buffer;
+    g_havok_memory_globals.runtime_pool = havok_memory_initialize_runtime_pool(runtime_pool_buffer);
     // (the original Xbox with 64 MB: the pages it must not touch count as taken)
     static_cast<c_runtime_pool *>(g_havok_memory_globals.runtime_pool)->m_large_page_count = havok_runtime_pool_held_pages();
     csmemset(&g_havok_memory, 0, sizeof(g_havok_memory));

@@ -544,6 +544,7 @@ static struct
 		const void *header;
 		long row;
 		unsigned long used_frame;
+		int ramp;
 	} entries[PALETTES_MAXIMUM];
 	unsigned long built, missed;
 } palettes;
@@ -590,8 +591,13 @@ static int palette_line(const void *header, float down, unsigned long width, uns
 }
 
 /* the physical address of a palette's row as the NV2A reads one (256 words, blue in the low byte); 0: none */
+/* (build 105) with no header: a ramp from linear light to the display's terms, for a grey sheet whose own colour the sprite
+shows (a rocket's smoke: drawn as it is stored it was a black ball); the row 0 with the number as its alpha too, 1 opaque.
+RAMP_ROW more than a row: that row with its colours taken there. */
+#define RAMP_ROW 64
 static unsigned long palette_for(const void *header, long row, unsigned long width, unsigned long height)
 {
+	static float shown[256];
 	static float line[256][4];           /* (one thread draws) */
 	unsigned long words[4] __attribute__((aligned(16)));
 	const unsigned long frame = xr_frame_count() + 1;
@@ -612,17 +618,27 @@ static unsigned long palette_for(const void *header, long row, unsigned long wid
 		return 0;
 	for (index = 0; index < palettes.count; index++)
 	{
-		if (palettes.entries[index].header == header && palettes.entries[index].row == row)
+		if (palettes.entries[index].header == header && palettes.entries[index].row == row &&
+			(header || palettes.entries[index].ramp))
 		{
 			palettes.entries[index].used_frame = frame;
 			return palettes.physical + (unsigned long)index * PALETTE_BYTES;
 		}
 		/* (the GPU may be two frames behind: a row used since then keeps its place) */
-		if ((!palettes.entries[index].header || palettes.entries[index].used_frame + 3 < frame) &&
+		if (((!palettes.entries[index].header && !palettes.entries[index].ramp) || palettes.entries[index].used_frame + 3 < frame) &&
 			(oldest < 0 || palettes.entries[index].used_frame < palettes.entries[oldest].used_frame))
 			oldest = index;
 	}
-	if (oldest < 0 || !palette_line(header, (float)row / (float)(PALETTE_ROWS - 1), width, height, line))
+	if (shown[255] == 0.0f)
+		for (index = 0; index < 256; index++)
+			shown[index] = powf((float)index * (1.0f / 255.0f), 1.0f / 2.2f);
+	if (!header)
+		for (index = 0; index < 256; index++)
+		{
+			line[index][0] = line[index][1] = line[index][2] = shown[index];
+			line[index][3] = row ? 1.0f : (float)index * (1.0f / 255.0f);
+		}
+	if (oldest < 0 || (header && !palette_line(header, (float)(row % RAMP_ROW) / (float)(PALETTE_ROWS - 1), width, height, line)))
 	{
 		palettes.missed++;
 		return 0;
@@ -639,8 +655,10 @@ static unsigned long palette_for(const void *header, long row, unsigned long wid
 
 		for (channel = 0; channel < 4; channel++)
 		{
-			const float value = line[left][channel] + (line[right][channel] - line[left][channel]) * share;
+			float value = line[left][channel] + (line[right][channel] - line[left][channel]) * share;
 
+			if (header && row >= RAMP_ROW && channel != 3)
+				value = shown[(long)(value * 255.0f + 0.5f) & 255];
 			word |= (unsigned long)(value * 255.0f + 0.5f) << (channel == 3 ? 24 : 16 - 8 * channel);
 		}
 		words[index & 3] = word;
@@ -650,6 +668,7 @@ static unsigned long palette_for(const void *header, long row, unsigned long wid
 	__asm__ __volatile__("sfence" ::: "memory");
 	palettes.entries[oldest].header = header;
 	palettes.entries[oldest].row = row;
+	palettes.entries[oldest].ramp = !header;
 	palettes.entries[oldest].used_frame = frame;
 	palettes.built++;
 	return palettes.physical + (unsigned long)oldest * PALETTE_BYTES;
@@ -809,7 +828,7 @@ static void draw_look(int look_index, int first, const short *next, const float 
 	const struct xr_texture *sheet, *shape = NULL;
 	static struct xr_texture sheet_copy, shape_copy;   /* (the state cache keeps their addresses for a moment) */
 	int blend = look->blend_mode >= 0 && look->blend_mode < XR_BLEND_COUNT ? (int)look->blend_mode : XR_BLEND_ALPHA;
-	int way, sorted, palettized, block = (int)(xr_frame_count() & 1UL);
+	int way, sorted, palettized, ramp, block = (int)(xr_frame_count() & 1UL);
 	float constants[SPRITE_CONSTANT_COUNT][4], half_width, half_height, depth_low, depth_range, inset_u, inset_v;
 	unsigned long formats[XR_SLOT_COUNT], offsets[XR_SLOT_COUNT], base;
 
@@ -864,6 +883,8 @@ static void draw_look(int look_index, int first, const short *next, const float 
 	palettized = look->palette_header && !texture->linear && (texture->format == XR_FORMAT_L8 ||
 		texture->format == XR_FORMAT_AL8 || texture->format == XR_FORMAT_A8) &&
 		xr_bitmap_console_size(look->palette_header, &palette_width, &palette_height) && palette_width <= 256;
+	ramp = !palettized && !look->palette_header && look->linear_base && !texture->linear &&
+		(texture->format == XR_FORMAT_L8 || texture->format == XR_FORMAT_AL8);
 	/* (the frame keeps no alpha of its own to multiply by: added by the sprite's alpha instead) */
 	if (blend == XR_BLEND_ADD_SOURCE_TIMES_DESTINATION_ALPHA)
 		blend = XR_BLEND_ADD_SOURCE_TIMES_SOURCE_ALPHA;
@@ -1144,7 +1165,8 @@ static void draw_look(int look_index, int first, const short *next, const float 
 	for (index = 0; index < run_count; index++)
 	{
 		const unsigned long palette = palettized ?
-			palette_for(look->palette_header, runs[index].row, palette_width, palette_height) : 0;
+			palette_for(look->palette_header, runs[index].row + (look->linear_palette ? RAMP_ROW : 0), palette_width, palette_height) :
+			ramp ? palette_for(NULL, texture->format == XR_FORMAT_L8, 256, 1) : 0;
 
 		sheet = sheet_of(texture, look, palette != 0, &sheet_copy);
 		if (palette)

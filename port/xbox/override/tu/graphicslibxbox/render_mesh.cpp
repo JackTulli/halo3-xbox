@@ -372,6 +372,28 @@ extern "C" bool port_xbox_material_draws(const geometry_material *materials, lon
     return at_albedo == (mode == _entry_point_albedo);
 }
 
+// (build 105) the picture of a material's texture that an object's function picks in the pass at this entry point; NONE:
+// none does. query_texture_transform asks the function only of a texture that has a transform, and the decals on models
+// have none: every Marine, and Lord Hood, had the wounds of one with no health left on the face.
+static long port_xbox_animated_frame(const s_render_method_postprocess_definition *postprocess, long tag_index, int mode,
+    long texture_index, const bitmap_group *group)
+{
+    if (mode < 0 || mode >= postprocess->entry_points.count || group->bitmaps.count < 2)
+        return NONE;
+    const s_rm_postprocess_pass *pass = &postprocess->passes[((const unsigned short *)postprocess->entry_points.address)[mode] & 0x3ff];
+    for (long index = (long)(pass->textures.value >> 10) - 1; index >= 0; index--)
+    {
+        const s_rm_constant_route *route = &((const s_rm_constant_route *)postprocess->routing_info.address)[(pass->textures.value & 0x3ff) + index];
+        if (route->constant_index != texture_index)
+            continue;
+        const s_render_method_animated_parameter *animated = &postprocess->animations[route->parameter_index];
+        const float value = evaluate_function(tag_index, animated);
+        return (long)((float)floor((float)fmod((double)animated->function.map_to_output_range_legacy(value),
+            (double)(float)group->bitmaps.count)) + 0.5f);
+    }
+    return NONE;
+}
+
 // A material texture's bitmap as the pass at this entry point binds it (render_method_submit_update_animated_state):
 // its frame animated by the object's functions where the pass animates it (a weapon's ammunition counter picks its
 // digits so), else the material's own; and the texture's transform. NULL: no bitmap.
@@ -1082,6 +1104,7 @@ static long port_xbox_light_bsp(bool of_object, bool first_person)
     return -1;
 }
 
+extern "C" float xr_game_world_exposure(void);           // (build 105) xr_game.h
 static bool port_xbox_object_light_compute(float light[3], float sh[3][9], float *boost, bool first_person)
 {
     const render_lighting *lighting = (const render_lighting *)port_xbox_object_lighting;
@@ -1093,7 +1116,10 @@ static bool port_xbox_object_light_compute(float light[3], float sh[3][9], float
     const s_scenario_lightmap_bsp_data *data = scenario_lightmap_find_bsp(global_scenario->lightmap.index, bsp);
     if (!data)
         return false;
-    const float scale0 = data->coefficients_map_scale[0].scale, scale1 = data->coefficients_map_scale[1].scale;
+    // (build 105) in a cutscene's darkened shot the level's light is worth less, and the light the shot puts on its people
+    // has been turned up by as much (render_objects_apply_cinematic_lighting: exposure_scale)
+    const float scale0 = data->coefficients_map_scale[0].scale / (first_person ? 1.0f : xr_game_world_exposure()),
+        scale1 = data->coefficients_map_scale[1].scale;
     if (!(scale0 > 0.0f) || !(scale1 > 0.0f) || scale1 > 8.0f)
         return false;
     const s_geometry_sample *sample = &lighting->sample;
@@ -1185,6 +1211,13 @@ static bool port_xbox_object_light(float light[3], float sh[3][9], float *boost,
     const s_scenario_lightmap_bsp_data *data = scenario_lightmap_find_bsp(global_scenario->lightmap.index, bsp);
     if (!data)
         return false;
+    // (build 105) the answers were for another darkening of the level (a cutscene's next shot)
+    static float memo_exposure = 1.0f;
+    if (memo_exposure != xr_game_world_exposure())
+    {
+        memo_exposure = xr_game_world_exposure();
+        port_xbox_object_light_memo_count = port_xbox_object_light_memo_next = 0;
+    }
     for (long m = 0; m < port_xbox_object_light_memo_count; m++)
     {
         const s_port_xbox_object_light_memo *entry = &port_xbox_object_light_memo[m];
@@ -1418,6 +1451,8 @@ enum
     k_port_xbox_name_channel_a,             // (build 102) a glow of three channels
     k_port_xbox_name_channel_b,
     k_port_xbox_name_channel_c,
+    k_port_xbox_name_diffuse_tint,          // (build 105) skin
+    k_port_xbox_name_ambient_coefficient,
     k_port_xbox_name_count
 };
 static const char *const port_xbox_name_strings[k_port_xbox_name_count] =
@@ -1425,11 +1460,12 @@ static const char *const port_xbox_name_strings[k_port_xbox_name_count] =
     "albedo_color", "detail_map", "detail_map2", "diffuse_coefficient", "specular_coefficient",
     "area_specular_contribution", "analytical_specular_contribution", "environment_map_specular_contribution",
     "normal_specular_tint", "glancing_specular_tint", "albedo_specular_tint_blend", "env_tint_color", "base_map",
-    "self_illum_map", "self_illum_color", "self_illum_intensity", "channel_a", "channel_b", "channel_c"
+    "self_illum_map", "self_illum_color", "self_illum_intensity", "channel_a", "channel_b", "channel_c",
+    "diffuse_tint", "ambient_coefficient"
 };
 static long port_xbox_name_ids[k_port_xbox_name_count] =
 {
-    NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE
+    NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE
 };
 #define PORT_XBOX_ENGINE_STRINGS 1882
 #define PORT_XBOX_NAME_CHUNK 0x4000
@@ -1598,6 +1634,7 @@ struct s_port_xbox_material_look
     long template_index;
     bool gamma;                 // the albedo colour taken to the display's terms
     float diffuse;              // the diffuse coefficient in the display's terms (1: none)
+    float tint[3];              // (build 105) and a skin's own tint, with its coefficient and its even light (1: none)
     long detail;                // the detail map's entry in the material's textures (NONE: none)
     long detail2;               // (build 87) two_detail's second detail map's entry (NONE: none)
     float sheen[3];
@@ -1673,6 +1710,7 @@ static const s_port_xbox_material_look *port_xbox_material_look(const c_render_m
     look->generation = generation;
     look->template_index = postprocess->template_reference.index;
     look->diffuse = 1.0f;
+    look->tint[0] = look->tint[1] = look->tint[2] = 1.0f;
     look->detail = NONE;
     look->detail2 = NONE;
     look->glow = NONE;
@@ -1694,6 +1732,7 @@ static const s_port_xbox_material_look *port_xbox_material_look(const c_render_m
         { k_port_xbox_name_analytical_specular, 0 }, { k_port_xbox_name_environment_specular, 0 },
         { k_port_xbox_name_normal_specular_tint, 0 }, { k_port_xbox_name_glancing_specular_tint, 0 },
         { k_port_xbox_name_albedo_specular_tint_blend, 0 }, { k_port_xbox_name_env_tint_color, 0 },
+        { k_port_xbox_name_diffuse_tint, 0 }, { k_port_xbox_name_ambient_coefficient, 0 },
     };
     for (long index = 0; index < (long)(sizeof(found) / sizeof(found[0])); index++)
     {
@@ -1713,6 +1752,17 @@ static const s_port_xbox_material_look *port_xbox_material_look(const c_render_m
     // screens behind it were white
     if ((settings & 1) && (lit_model || (model == 5 && tag->get_selected_option(7) == 1)) && diffuse)
         look->diffuse = port_xbox_gamma(diffuse->i < 0.0f ? 0.0f : diffuse->i > 1.0f ? 1.0f : diffuse->i);
+    // (build 105) skin (model 6, organism): its light is the coefficient times a tint, a little blue, and a share of even
+    // light; without them faces were redder and brighter than the original's
+    if ((settings & 1) && model == 6 && diffuse && found[10].value)
+    {
+        const float even = found[11].value ? found[11].value->i : 0.0f;
+        for (long channel = 0; channel < 3; channel++)
+        {
+            const float value = diffuse->i * found[10].value->n[channel] + even;
+            look->tint[channel] = port_xbox_gamma(value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value);
+        }
+    }
     if ((settings & 2) && (albedo == 0 || albedo == 7))
     {
         const long entry = port_xbox_template_name(shader_template, 0x6C, port_xbox_name_ids[k_port_xbox_name_detail_map]);
@@ -2075,6 +2125,12 @@ static void port_xbox_render_mesh_part(const s_mesh *mesh, const s_part *part, i
         const s_render_method_texture *texture = &((const s_render_method_texture *)postprocess->textures.address)[texture_index];
         const bitmap_group *group = (const bitmap_group *)tag_get('bitm', bitmap_group_index);
         long maximum = group->bitmaps.count - 1;
+        if (texture->transform == 255)
+        {
+            const long frame = port_xbox_animated_frame(postprocess, tag_index, mode, texture_index, group);
+            if (frame != NONE)
+                bitmap_index = frame;
+        }
         if (bitmap_index < 0)
             bitmap_index = 0;
         if (bitmap_index > maximum)
@@ -2121,7 +2177,8 @@ static void port_xbox_render_mesh_part(const s_mesh *mesh, const s_part *part, i
             if (look && look->gamma)
             {
                 for (long channel = 0; channel < 3; channel++)
-                    draw.color[channel] = port_xbox_gamma(draw.color[channel] < 0.0f ? 0.0f : draw.color[channel]) * look->diffuse;
+                    draw.color[channel] = port_xbox_gamma(draw.color[channel] < 0.0f ? 0.0f : draw.color[channel]) * look->diffuse *
+                        look->tint[channel];
             }
             draw.color_set = 1;
         }

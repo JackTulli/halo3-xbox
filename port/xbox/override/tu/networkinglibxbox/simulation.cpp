@@ -163,6 +163,35 @@ bool simulation_in_progress(void)
 }
 
 
+// The original Xbox: a map is in play and simulation_in_progress says no for ten seconds: which condition fails, to the log
+extern "C" void nx_print(const char *text);
+extern "C" unsigned long __stdcall GetTickCount(void);
+extern "C" int snprintf(char *buffer, size_t size, const char *format, ...);
+extern "C" void xbox_report_no_ticks(void)
+{
+  static unsigned long since;
+  static bool waiting;
+  const unsigned long now = GetTickCount();
+  game_globals_storage *game = tls_game_globals();
+  if (!waiting || !game || !game->game_in_progress || simulation_in_progress())
+  {
+    waiting = game && game->game_in_progress;
+    since = now;
+    return;
+  }
+  if (now - since < 10000)
+    return;
+  since = now;
+  char line[300];
+  snprintf(line, sizeof(line), "halo3-xbox: NO TICKS for 10 s with a map in play: initializing %d, map active %d, structure bsps %08lx, "
+    "simulation %s, aborted %d, film %d, world type %ld, state %ld\n", (int)game->initializing, (int)game->map_active,
+    (unsigned long)game->active_structure_bsp_mask, g_simulation_globals.initialized ? "there" : "not there",
+    (int)g_simulation_globals.aborted, (int)g_simulation_globals.film_update_pending,
+    g_simulation_globals.initialized ? (long)g_simulation_globals.world->m_world_type : -1L,
+    g_simulation_globals.initialized ? (long)g_simulation_globals.world->m_world_state : -1L);
+  nx_print(line);
+}
+
 // @address 0x94e3b0 g_saved_film_timer_globals
 // @address 0x94e3ac g_saved_film_playback_tick
 

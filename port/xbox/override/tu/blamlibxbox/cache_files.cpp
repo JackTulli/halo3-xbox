@@ -43,6 +43,8 @@ extern "C" unsigned long xbox_pager_scratch(void *begin, unsigned long size);
 // (h3_v9.py) why the last conversion of the tags failed (port/data/cache_swap.cpp)
 extern "C" volatile unsigned int port_cache_swap_failure;
 extern "C" volatile unsigned int port_cache_swap_last_header_va, port_cache_swap_last_size, port_cache_swap_last_base;
+// (build 101) blocks whose bytes another block of a different layout had already turned: how many got a copy of their own
+extern "C" volatile unsigned int port_cache_swap_own_copies, port_cache_swap_own_bytes;
 // (with the tags' paging, only the part of that room that is memory while the tags load: port/xbox/src/nx_pager.c)
 extern "C" unsigned long xbox_pager_scratch(void *begin, unsigned long size);
 extern "C" void xbox_tags_do_not_fit(unsigned long tags, unsigned long room);
@@ -52,11 +54,25 @@ extern "C" void xbox_pager_tags_conversion_failed(unsigned long line, unsigned l
 // top of the pool's memory as on 64 MB, and a campaign level's tables (4.8 MB of visited bits for Sierra 117's 38 MB
 // of tags) are more than the heap has
 extern "C" int xbox_pager_large_active(void);
+// (build 105, the deep paging of nx_pager.c) a campaign map on a console of 64 MB: its tags are read a piece at a time
+// into the swap file, converted through the pager's frames with tables of their own, and the memory that leaves is the
+// renderer's
+extern "C" void xbox_pager_deep_next(int campaign);
+extern "C" void *xbox_pager_deep_bounce(unsigned long *bytes);
+extern "C" int xbox_pager_deep_store(unsigned long address, const void *from, unsigned long bytes);
+extern "C" void *xbox_pager_deep_scratch(unsigned long *bytes);
+extern "C" unsigned long xbox_pager_view_bytes(void);
+extern "C" void xbox_pager_view(void *block, unsigned long bytes);
 static __forceinline bool xbox_cache_file_tags_to_host(const s_cache_file_header *header, void *tag_buffer)
 {
     if (xbox_memory_small() || xbox_pager_large_active())
     {
         c_basic_buffer<void> spare = physical_memory_current_stage_buffer();
+        unsigned long deep_bytes = 0;
+        void *deep = xbox_pager_deep_scratch(&deep_bytes);
+        if (deep)
+            port_cache_swap_set_scratch(deep, (unsigned int)deep_bytes);
+        else
         port_cache_swap_set_scratch(spare.m_address, (unsigned int)xbox_pager_scratch(spare.m_address, (unsigned long)spare.m_size));
     }
     bool result = cache_file_tags_to_host(header, tag_buffer);
@@ -817,6 +833,7 @@ bool scenario_tags_load(const char *scenario_path)
             if (!success)
                 xbox_tags_do_not_fit((unsigned long)cache_file_globals_get_header()->total_tags_size,
                     (unsigned long)physical_memory_current_stage_buffer().m_size);
+            xbox_pager_deep_next(cache_file_globals_get_header()->scenario_type == 0);
             // The original Xbox with 64 MB, the tags' paging (port/xbox/src/nx_pager.c): every tag page is memory
             // while they load, and the pool must have that much past its fixed blocks.
             if (success && !xbox_pager_tags_placed(g_cache_file_globals.tag_cache_base_address,
@@ -827,6 +844,19 @@ bool scenario_tags_load(const char *scenario_path)
             if (success)
             {
                 loading_basic_progress_phase_begin(1, (unsigned int)cache_file_round_up_read_size(cache_file_globals_get_header()->total_tags_size));
+                unsigned long piece = 0;
+                void *bounce = xbox_pager_deep_bounce(&piece);
+                if (bounce)
+                {
+                    const unsigned long size = (unsigned long)cache_file_round_up_read_size(cache_file_globals_get_header()->total_tags_size);
+                    for (unsigned long at = 0; success && at < size; at += piece)
+                    {
+                        const unsigned long bytes = size - at < piece ? size - at : piece;
+                        success = cache_file_blocking_read(2, cache_file_globals_get_header()->tags_offset + (long)at, (long)bytes, bounce) &&
+                            xbox_pager_deep_store((unsigned long)g_cache_file_globals.tag_cache_base_address + at, bounce, bytes);
+                    }
+                }
+                else
                 success = cache_file_blocking_read(2, cache_file_globals_get_header()->tags_offset,
                     cache_file_round_up_read_size(cache_file_globals_get_header()->total_tags_size), g_cache_file_globals.tag_cache_base_address);
                 loading_basic_progress_phase_end();
@@ -930,6 +960,11 @@ bool scenario_tags_load(const char *scenario_path)
                 if (filler)
                     xbox_pager_filler(_physical_memory_malloc((memory_stage)5, (const char *)0, (long)filler, 4,
                         (const char *)0, -1), filler);
+                // (the deep paging: the bottom's memory to the renderer; every block after it is the pager's)
+                unsigned long view = xbox_pager_view_bytes();
+                if (view)
+                    xbox_pager_view(_physical_memory_malloc((memory_stage)5, (const char *)0, (long)view, 0,
+                        (const char *)0, -1), view);
             }
             if (success)
             {
@@ -939,6 +974,8 @@ bool scenario_tags_load(const char *scenario_path)
                 success = success && tags_header->instance_count > 0;
                 success = success && tags_header->signature == 'tags';
                 xbox_tags_log("the tags' header: address, ok", (unsigned long)tags_header, (unsigned long)success);
+                xbox_tags_log("blocks that share their bytes with another layout, given a copy: number, bytes",
+                    port_cache_swap_own_copies, port_cache_swap_own_bytes);
                 if (success)
                     g_cache_file_globals.tags_header = tags_header;
             }

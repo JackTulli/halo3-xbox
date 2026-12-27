@@ -1240,6 +1240,8 @@ unsigned long xr_physical_run(const void *memory, unsigned long bytes)
 
 	if (!memory || !bytes)
 		return 0;
+	if ((physical = xr_view_cache_physical(memory)) != 0)
+		return physical;
 	if (last_frame != core.frames)
 	{
 		last_frame = core.frames;

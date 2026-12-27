@@ -1432,9 +1432,15 @@ extern "C" void xbox_map_does_not_fit(unsigned long necessary, unsigned long roo
 extern "C" void xbox_page_cache_check(unsigned long necessary, unsigned long holds);
 // (the page cache split: where its pages went, port/xbox/override/tu/blamlibxbox/tag_resource_cache_paging.cpp)
 extern "C" void xbox_page_cache_split_summary(c_tag_resource_page_table *table);
+extern "C" void xbox_page_cache_lend(c_tag_resource_page_table *table);
 extern "C" unsigned long xbox_page_cache_memory_end(void);
+// (720p, a map without the split: the page cache a little larger than its pages, nx_kernel.c)
+extern "C" unsigned long xbox_page_cache_spare(void);
 extern "C" long xbox_page_cache_refusals(void);
 extern "C" void xbox_page_cache_check_required(c_tag_resource_page_table *table, long refused_before);
+
+extern "C" void xbox_pager_learn(long zone_set);
+extern long global_zone_set_index;
 
 // @address 0x21dbd8 tag_resource_cache_new_update_zones
 extern "C" void tag_resource_cache_new_update_zones(c_tag_resource_cache_new *cache, long unused, bool synchronous,
@@ -1474,6 +1480,12 @@ extern "C" void tag_resource_cache_new_update_zones(c_tag_resource_cache_new *ca
         cache->m_controller.update_required_resources((c_tag_resource_address_cache_control_interface *)&cache->m_resource_address_cache);
         cache->publish_necessary_resources(false, true);
     }
+    // (the original Xbox, build 105: the pages this zone set's first minute needs, from a list of the last time)
+    if (success)
+        xbox_pager_learn(global_zone_set_index);
+    // (the original Xbox, build 99: what the zone set leaves empty goes to the pager meanwhile)
+    if (success)
+        xbox_page_cache_lend(&cache->m_page_table);
     cache->m_resource_thread_access_lock.unlock_for_write();
     cache->m_thread_access_locked = false;
     if (success)
@@ -1504,10 +1516,11 @@ void c_tag_resource_cache_new::attempt_to_resize(bool force)
     // pager backs, beyond the memory, and the memory is left to the GPU's pages. (The manager's resize gives no more
     // than that room; "full size" stays what the map asked for.)
     bool result = false;
-    if (xbox_page_cache_memory_end())
+    const unsigned long spare_size = xbox_page_cache_memory_end() ? 0x08000000UL : xbox_page_cache_spare();
+    if (spare_size)
     {
         bool split_full = false;
-        result = m_page_table.m_lruv_cache.resize(necessary_size, extra_size + 0x08000000UL, m_resize_flags, true, &split_full);
+        result = m_page_table.m_lruv_cache.resize(necessary_size, extra_size + spare_size, m_resize_flags, true, &split_full);
         if (result)
             m_full_size = m_page_table.m_lruv_cache.m_buffer.m_size >= necessary_size + extra_size;
     }

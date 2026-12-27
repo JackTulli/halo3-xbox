@@ -249,6 +249,9 @@ static void sample(int index)
 	unsigned long first = 0;
 	int words;
 
+	/* (a thread that is counted and not yet named: nx_profile_register) */
+	if (!thread)
+		return;
 	if (thread->State != THREAD_READY && thread->State != THREAD_STANDBY && thread->State != THREAD_RUNNING)
 	{
 		entry->waiting++;

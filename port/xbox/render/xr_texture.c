@@ -73,9 +73,46 @@ static struct
 	unsigned long used, count, evictions;
 } cache;
 
+/* (build 105) the view cache (xr_internal.h): its memory, its textures in address order, and slots of its own in its first
+part (the pool's are few for a level's textures and vertex buffers together). given_*: what the pager gave, taken at the
+next frame's start; leave: it wants the memory back */
+#define VIEW_SLOTS 4096
+static struct
+{
+	unsigned char *base;
+	unsigned long physical, bytes;
+	struct xr_texture *lowest;
+	struct xr_texture *slots;
+	unsigned long aged, next, made, made_kb, evicted, refused, deferred;
+	/* the time the renderer may still wait for the disk: 2 s at a map's start, then up to an eighth of a second, 2 ms more a
+	frame (a turn of the head, a cut in a cutscene: the most of what comes into view is there at once) */
+	long patience;
+	volatile int on, given, leave;
+	unsigned char *given_base;
+	unsigned long given_physical, given_bytes;
+} view;
+
+int xr_view_cache_on(void)
+{
+	return view.on;
+}
+
+/* where the GPU finds bytes of it (0: not its memory) */
+unsigned long xr_view_cache_physical(const void *memory)
+{
+	const unsigned long offset = (unsigned long)((const unsigned char *)memory - view.base);
+
+	return view.on && offset < view.bytes ? view.physical + offset : 0;
+}
+
 /* set when the processor may have written texels into the cache: the next bind writes its caches back first
 (xr_core.c xr_state_texture) */
 int xr_texture_cache_written;
+void xbox_pager_copy_out(void *to, const void *from, unsigned long bytes); /* nx_pager.c */
+int xbox_pager_copy_ready(const void *from, unsigned long bytes);
+int xbox_pager_copy_start(void *to, const void *from, unsigned long bytes, volatile unsigned char *state);
+void xbox_pager_copy_cancel(volatile unsigned char *state);
+static unsigned long frame_now(void);
 
 int xr_format_is_blocks(int format)
 {
@@ -262,10 +299,29 @@ void xr_texture_cache_usage(unsigned long *bytes, unsigned long *count, unsigned
 	*evictions = cache.evictions;
 }
 
+static int view_slot_wanted;
+
 static struct xr_texture *free_slot(void)
 {
 	static unsigned long next;
 	unsigned long tries;
+
+	/* (the view cache's own first: only what it can evict is asked for with them, create()) */
+	if (view_slot_wanted && view.on)
+	{
+		for (tries = 0; tries < VIEW_SLOTS; tries++)
+		{
+			struct xr_texture *texture = &view.slots[(view.next + tries) % VIEW_SLOTS];
+
+			if (!texture->in_use)
+			{
+				view.next = (view.next + tries + 1) % VIEW_SLOTS;
+				memset(texture, 0, sizeof(*texture));
+				return texture;
+			}
+		}
+		return NULL;
+	}
 
 	for (tries = 0; tries < TEXTURE_MAXIMUM; tries++)
 	{
@@ -282,27 +338,41 @@ static struct xr_texture *free_slot(void)
 }
 
 /* the first gap of this many bytes, and the texture below it (NULL: none) */
-static unsigned char *find_room(unsigned long bytes, struct xr_texture **below)
+static unsigned char *find_room_in(int region, unsigned long bytes, struct xr_texture **below)
 {
-	unsigned char *cursor = cache.base;
+	unsigned char *const base = region ? view.base : cache.base, *cursor = base;
+	const unsigned long size = region ? view.bytes : cache.bytes;
 	struct xr_texture *previous = NULL, *texture;
 
-	for (texture = cache.lowest; texture; previous = texture, texture = texture->higher)
+	for (texture = region ? view.lowest : cache.lowest; texture; previous = texture, texture = texture->higher)
 	{
 		if ((unsigned long)(texture->memory - cursor) >= bytes)
 			break;
 		cursor = texture->memory + texture->bytes;
 	}
-	if (!texture && (unsigned long)(cache.base + cache.bytes - cursor) < bytes)
+	if (!texture && (unsigned long)(base + size - cursor) < bytes)
 		return NULL;
 	*below = previous;
 	return cursor;
+}
+
+/* (the view cache's memory is for what can be evicted: the pager takes it back) */
+static unsigned char *find_room(unsigned long bytes, struct xr_texture **below, int evictable, int *region)
+{
+	unsigned char *memory;
+
+	/* (the cache's own is left to what cannot be evicted: the water's ripples, the skies) */
+	*region = view.on && evictable;
+	memory = find_room_in(*region, bytes, below);
+	return memory;
 }
 
 static void unlink_texture(struct xr_texture *texture)
 {
 	if (texture->lower)
 		texture->lower->higher = texture->higher;
+	else if (texture->region && view.lowest == texture)
+		view.lowest = texture->higher;
 	else if (cache.lowest == texture)
 		cache.lowest = texture->higher;
 	if (texture->higher)
@@ -346,22 +416,380 @@ static int evict_one(void)
 	return 1;
 }
 
-static struct xr_texture *create(unsigned long width, unsigned long height, unsigned long levels, int format,
-	struct xr_texture **owner)
+static void evict(struct xr_texture *texture)
 {
-	struct xr_texture *texture, *below = NULL;
-	unsigned long bytes = 0, level, most_levels;
-	unsigned char *memory;
+	if (texture->loading)
+		xbox_pager_copy_cancel(&texture->loading);
+	xr_fence_wait(texture->fence);
+	*texture->owner = NULL;
+	unlink_texture(texture);
+	texture->in_use = 0;
+	cache.evictions++;
+	view.evicted++;
+}
 
-	if (!cache.base || format < 0 || format >= XR_FORMAT_COUNT || !width || !height || width > 4096 || height > 4096)
-		return NULL;
+/* The view cache: room for bytes by putting out neighbours, the run of them whose most recently drawn one was drawn
+longest ago (one at a time from the oldest leaves holes of a texture's size, and a mesh's vertices are a hundred of
+those). 0: what this frame draws is in the way everywhere. */
+static int view_make_room(unsigned long bytes)
+{
+	struct xr_texture *first, *best = NULL;
+	unsigned long best_used = 0xffffffffUL, now = frame_now();
+
+	for (first = view.lowest; first; first = first->higher)
+	{
+		unsigned char *const from = first->lower ? first->lower->memory + first->lower->bytes : view.base;
+		struct xr_texture *last = first;
+		unsigned long used = 0;
+
+		for (;;)
+		{
+			unsigned char *end;
+
+			if (!last->owner || last->used_frame == now || last->loading)
+			{
+				used = 0xffffffffUL;
+				break;
+			}
+			if (last->used_frame > used)
+				used = last->used_frame;
+			if (used >= best_used)
+				break;
+			end = last->higher ? last->higher->memory : view.base + view.bytes;
+			if ((unsigned long)(end - from) >= bytes)
+				break;
+			if (!(last = last->higher))
+			{
+				used = 0xffffffffUL;
+				break;
+			}
+		}
+		if (used < best_used)
+		{
+			best_used = used;
+			best = first;
+		}
+	}
+	if (!best)
+		return 0;
+	{
+		unsigned char *const from = best->lower ? best->lower->memory + best->lower->bytes : view.base;
+
+		while (best)
+		{
+			struct xr_texture *const higher = best->higher;
+			unsigned char *const end = higher ? higher->memory : view.base + view.bytes;
+
+			evict(best);
+			if ((unsigned long)(end - from) >= bytes)
+				break;
+			best = higher;
+		}
+	}
+	return 1;
+}
+
+/* a slot for a texture of an owner (evictable) or none */
+static struct xr_texture *slot_for(struct xr_texture **owner)
+{
+	struct xr_texture *texture;
+
+	view_slot_wanted = owner != NULL;
 	texture = free_slot();
 	if (!texture)
 	{
 		/* (every slot taken: one eviction frees one) */
-		if (!evict_one() || !(texture = free_slot()))
-			return NULL;
+		if (view_slot_wanted && view.on)
+		{
+			struct xr_texture *oldest = NULL, *at;
+
+			for (at = view.lowest; at; at = at->higher)
+				if (at->used_frame != frame_now() && !at->loading && (!oldest || at->used_frame < oldest->used_frame))
+					oldest = at;
+			if (oldest)
+			{
+				evict(oldest);
+				texture = free_slot();
+			}
+		}
+		else if (evict_one())
+			texture = free_slot();
 	}
+	view_slot_wanted = 0;
+	return texture;
+}
+
+/* memory of the cache for a slot, and its place in the list; 0: no room */
+static int place(struct xr_texture *texture, unsigned long bytes, struct xr_texture **owner)
+{
+	struct xr_texture *below = NULL, **lowest;
+	unsigned char *memory;
+	int region = 0;
+
+	while (!(memory = find_room(bytes, &below, owner != NULL, &region)))
+	{
+		if (view.on && owner ? !view_make_room(bytes) : !evict_one())
+			return 0;
+	}
+	texture->memory = memory;
+	texture->bytes = bytes;
+	texture->region = (unsigned char)region;
+	texture->physical = region ? view.physical + (unsigned long)(memory - view.base) :
+		cache.physical + (unsigned long)(memory - cache.base);
+	if (region)
+		xbox_pager_view_take(texture->physical, bytes);
+	texture->owner = owner;
+	/* (made for the frame being built: not evicted before its first draw) */
+	texture->used_frame = frame_now();
+	lowest = region ? &view.lowest : &cache.lowest;
+	texture->lower = below;
+	texture->higher = below ? below->higher : *lowest;
+	if (below)
+		below->higher = texture;
+	else
+		*lowest = texture;
+	if (texture->higher)
+		texture->higher->lower = texture;
+	texture->in_use = 1;
+	cache.used += bytes;
+	cache.count++;
+	view.made++;
+	view.made_kb += bytes >> 10;
+	return 1;
+}
+
+struct xr_texture *xr_texture_create_block(unsigned long bytes, struct xr_texture **owner)
+{
+	struct xr_texture *texture = view.on && owner ? slot_for(owner) : NULL;
+
+	if (!texture)
+		return NULL;
+	texture->block = 1;
+	if (place(texture, (bytes + TEXTURE_ALIGNMENT - 1) & ~(unsigned long)(TEXTURE_ALIGNMENT - 1), owner))
+		return texture;
+	view.refused++;
+	return NULL;
+}
+
+void xr_view_cache_load(struct xr_texture *texture, const void *from, unsigned long bytes)
+{
+	if (view.on && !xbox_pager_copy_ready(from, bytes))
+	{
+		if (view.patience <= 0 && xbox_pager_copy_start(texture->memory, from, bytes, &texture->loading))
+		{
+			view.deferred++;
+			return;
+		}
+		{
+			const unsigned long long began = nx_microseconds();
+
+			xbox_pager_copy_out(texture->memory, from, bytes);
+			view.patience -= (long)(nx_microseconds() - began);
+		}
+	}
+	else
+		xbox_pager_copy_out(texture->memory, from, bytes);
+	xr_texture_cache_written = 1;
+}
+
+void xr_texture_keep(struct xr_texture *texture)
+{
+	texture->used_frame = frame_now();
+}
+
+/* ---------- the view cache's memory, given and taken back (nx_pager.c, the game's thread) */
+
+void xr_view_cache_begin(void *memory, unsigned long physical, unsigned long bytes)
+{
+	view.given_base = memory;
+	view.given_physical = physical;
+	view.given_bytes = bytes;
+	view.leave = 0;
+	view.given = 1;
+}
+
+static void view_drop(void)
+{
+	unsigned long index;
+
+	view.given = 0;
+	if (!view.on)
+		return;
+	xr_mesh_streamed(0, 0xffffffffUL);
+	while (view.lowest)
+		evict(view.lowest);
+	for (index = 0; index < VIEW_SLOTS; index++)
+		if (view.slots[index].in_use)
+			evict(&view.slots[index]);
+	view.on = 0;
+	xr_log("view cache: given up");
+}
+
+/* the memory goes back to the pager: dropped by the renderer's thread at its next frame, or, when no frame comes (a
+map's load draws none), here */
+void xr_view_cache_end(void)
+{
+	int waited;
+
+	view.leave = 1;
+	for (waited = 0; view.on && waited < 60; waited++)
+		Sleep(5);
+	if (view.on || view.given)
+		view_drop();
+	view.leave = 0;
+}
+
+/* (build 105) The view cache's memory that nothing is in goes to the pager's frames (nx_pager.c), but for its lowest
+VIEW_RESERVE_BYTES, where the next placements land first; and, while the pager reads from the disk, what was not drawn
+for VIEW_KEEP_MS to twice that goes too, a few at a time: a page of the game's stays that long only when it is used.
+HALO3_XBOX_VIEW_LEND=0: neither. */
+#define VIEW_RESERVE_BYTES 0xC0000L
+#define VIEW_KEEP_MS 15000UL
+#define VIEW_RANGES 48
+static void view_lend(void)
+{
+	static int wanted = -1;
+	static unsigned long mark, marked_at, marked_frame, reads;
+	static unsigned long ranges[2 * VIEW_RANGES];
+	const unsigned long now = GetTickCount();
+	struct xr_texture *texture, *higher;
+	unsigned char *cursor = view.base;
+	unsigned long count = 0;
+	long reserve = VIEW_RESERVE_BYTES;
+
+	if (wanted < 0)
+	{
+		const char *setting = port_xbox_getenv("HALO3_XBOX_VIEW_LEND");
+
+		wanted = !(setting && setting[0] == '0');
+	}
+	if (!wanted)
+		return;
+	if (now - marked_at >= VIEW_KEEP_MS)
+	{
+		const unsigned long all = xbox_pager_reads();
+
+		/* (mark: the frame up to which a last draw is too long ago; 0: the disk is quiet, or a new map) */
+		mark = marked_frame && frame_now() > marked_frame && all >= reads + 30 && now - marked_at < 4 * VIEW_KEEP_MS ? marked_frame : 0;
+		reads = all;
+		marked_frame = frame_now();
+		marked_at = now;
+	}
+	if (mark)
+	{
+		int gone = 0;
+
+		for (texture = view.lowest; texture && gone < 8; texture = higher)
+		{
+			higher = texture->higher;
+			if (texture->owner && !texture->loading && texture->used_frame < mark)
+			{
+				evict(texture);
+				view.aged++;
+				gone++;
+			}
+		}
+	}
+	for (texture = view.lowest; ; texture = texture->higher)
+	{
+		unsigned char *const end = texture ? texture->memory : view.base + view.bytes;
+		long gap = (long)(end - cursor);
+
+		if (gap > 0 && reserve > 0)
+		{
+			const long kept = gap < reserve ? gap : reserve;
+
+			cursor += kept;
+			gap -= kept;
+			reserve -= kept;
+		}
+		if (gap >= 0x8000 && count < VIEW_RANGES)
+		{
+			ranges[2 * count] = view.physical + (unsigned long)(cursor - view.base);
+			ranges[2 * count + 1] = view.physical + (unsigned long)(end - view.base);
+			count++;
+		}
+		if (!texture)
+			break;
+		cursor = texture->memory + texture->bytes;
+	}
+	xbox_pager_view_free(ranges, count);
+}
+
+void xr_view_cache_service(void)
+{
+	static unsigned long reported;
+
+	if (view.leave)
+	{
+		view_drop();
+		return;
+	}
+	if (view.given && !view.on)
+	{
+		const unsigned long slots = (VIEW_SLOTS * sizeof(struct xr_texture) + 4095) & ~4095UL;
+
+		view.given = 0;
+		if (view.given_bytes < slots + 0x100000UL)
+			return;
+		view.slots = (struct xr_texture *)view.given_base;
+		memset(view.slots, 0, slots);
+		view.base = view.given_base + slots;
+		view.physical = view.given_physical + slots;
+		view.bytes = view.given_bytes - slots;
+		view.lowest = NULL;
+		view.next = view.made = view.made_kb = view.evicted = view.refused = 0;
+		view.deferred = 0;
+		view.patience = 2000000;
+		view.on = 1;
+		xr_log("view cache: %lu KB at physical %08lx for the textures and vertices in view, %d slots", view.bytes / 1024,
+			view.physical, VIEW_SLOTS);
+	}
+	if (view.on && xr_frame_count() % 32 == 0)
+		view_lend();
+	view.patience += 2000;
+	if (view.patience > 120000 && xr_frame_count() % 64 == 0)
+		view.patience = 120000;
+	if (view.on && xr_frame_count() - reported >= 300)
+	{
+		struct xr_texture *texture;
+		unsigned long textures = 0, texture_kb = 0, blocks = 0, block_kb = 0, now_kb = 0, now = frame_now();
+
+		reported = xr_frame_count();
+		for (texture = view.lowest; texture; texture = texture->higher)
+		{
+			if (texture->block)
+			{
+				blocks++;
+				block_kb += texture->bytes >> 10;
+			}
+			else
+			{
+				textures++;
+				texture_kb += texture->bytes >> 10;
+			}
+			if (texture->used_frame + 1 >= now)
+				now_kb += texture->bytes >> 10;
+		}
+		xr_log("view cache: %lu textures (%lu KB) and %lu vertex buffers (%lu KB) of %lu KB, %lu KB drawn last frame; since "
+			"the last line %lu made (%lu KB; %lu by the loader), %lu put out (%lu not drawn for long), %lu found no room", textures,
+			texture_kb, blocks, block_kb, view.bytes / 1024, now_kb, view.made, view.made_kb, view.deferred, view.evicted, view.aged,
+			view.refused);
+		view.aged = view.deferred = view.made = view.made_kb = view.evicted = view.refused = 0;
+	}
+}
+
+static struct xr_texture *create(unsigned long width, unsigned long height, unsigned long levels, int format,
+	struct xr_texture **owner)
+{
+	struct xr_texture *texture;
+	unsigned long bytes = 0, level, most_levels;
+
+	if (!cache.base || format < 0 || format >= XR_FORMAT_COUNT || !width || !height || width > 4096 || height > 4096)
+		return NULL;
+	texture = slot_for(owner);
+	if (!texture)
+		return NULL;
 	texture->width = (unsigned short)width;
 	texture->height = (unsigned short)height;
 	texture->format = (unsigned char)format;
@@ -383,40 +811,20 @@ static struct xr_texture *create(unsigned long width, unsigned long height, unsi
 	for (level = 0; level < levels; level++)
 		bytes += level_bytes(texture, level);
 	bytes = (bytes + TEXTURE_ALIGNMENT - 1) & ~(unsigned long)(TEXTURE_ALIGNMENT - 1);
-	while (!(memory = find_room(bytes, &below)))
+	if (!place(texture, bytes, owner))
 	{
-		if (!evict_one())
-		{
-			static int reports;
+		static int reports;
 
-			if (reports++ < 8)
-				xr_log("texture cache: no room for %lux%lu (%lu KB): %lu KB of %lu in use, %lu textures", width, height,
-					bytes / 1024, cache.used / 1024, cache.bytes / 1024, cache.count);
-			return NULL;
-		}
+		if (reports++ < 8)
+			xr_log("texture cache: no room for %lux%lu (%lu KB): %lu KB of %lu in use, %lu textures", width, height,
+				bytes / 1024, cache.used / 1024, (cache.bytes + (view.on ? view.bytes : 0)) / 1024, cache.count);
+		return NULL;
 	}
-	texture->memory = memory;
-	texture->bytes = bytes;
-	texture->physical = cache.physical + (unsigned long)(memory - cache.base);
 	if (texture->linear)
 		texture->format_word = FORMAT_WORD_BASE | ((unsigned long)formats[format].linear << 8) | (1UL << 16);
 	else
 		texture->format_word = FORMAT_WORD_BASE | ((unsigned long)formats[format].swizzled << 8) | (levels << 16) |
 			(log2_of(width) << 20) | (log2_of(height) << 24);
-	texture->owner = owner;
-	/* (made for the frame being built: not evicted before its first draw) */
-	texture->used_frame = frame_now();
-	texture->lower = below;
-	texture->higher = below ? below->higher : cache.lowest;
-	if (below)
-		below->higher = texture;
-	else
-		cache.lowest = texture;
-	if (texture->higher)
-		texture->higher->lower = texture;
-	texture->in_use = 1;
-	cache.used += bytes;
-	cache.count++;
 	return texture;
 }
 
@@ -541,8 +949,7 @@ struct xr_texture *xr_texture_copy_levels(const void *texels, unsigned long widt
 	/* (create() keeps the sides of a power of two: its levels are the source's from the first on) */
 	for (level = 0; level < texture->levels; level++)
 		bytes += level_bytes(texture, level);
-	memcpy(texture->memory, from, bytes);
-	xr_texture_cache_written = 1;
+	xr_view_cache_load(texture, from, bytes);
 	return texture;
 }
 
@@ -565,7 +972,7 @@ struct xr_texture *xr_texture_copy_rows(const void *texels, unsigned long width,
 		return NULL;
 	row_bytes = width * formats[format].bytes;
 	for (row = 0; row < height; row++)
-		memcpy(texture->memory + row * texture->pitch, from + row * pitch, row_bytes);
+		xbox_pager_copy_out(texture->memory + row * texture->pitch, from + row * pitch, row_bytes);
 	xr_texture_cache_written = 1;
 	return texture;
 }
@@ -574,6 +981,8 @@ void xr_texture_destroy(struct xr_texture *texture)
 {
 	if (!texture || !texture->in_use)
 		return;
+	if (texture->loading)
+		xbox_pager_copy_cancel(&texture->loading);
 	/* its memory is free for the next texture: not while the GPU draws
 	with it. (AUDIT 72: a texture wrapped where its texels lie owns no cache
 	memory: no wait, which drained the GPU mid-frame) */
@@ -740,19 +1149,15 @@ static unsigned long cube_face_bytes(const struct xr_texture *texture)
 
 struct xr_texture *xr_texture_create_cube(unsigned long side, unsigned long levels, int format)
 {
-	struct xr_texture *texture, *below = NULL;
+	struct xr_texture *texture;
 	unsigned long bytes, most_levels;
-	unsigned char *memory;
 
 	if (!cache.base || format < 0 || format >= XR_FORMAT_COUNT || formats[format].blocks || !power_of_two(side) ||
 		side > 512)
 		return NULL;
-	texture = free_slot();
+	texture = slot_for(NULL);
 	if (!texture)
-	{
-		if (!evict_one() || !(texture = free_slot()))
-			return NULL;
-	}
+		return NULL;
 	texture->width = texture->height = (unsigned short)side;
 	texture->format = (unsigned char)format;
 	most_levels = log2_of(side) + 1;
@@ -762,28 +1167,10 @@ struct xr_texture *xr_texture_create_cube(unsigned long side, unsigned long leve
 		levels = most_levels;
 	texture->levels = (unsigned char)levels;
 	bytes = 6 * cube_face_bytes(texture);
-	while (!(memory = find_room(bytes, &below)))
-	{
-		if (!evict_one())
-			return NULL;
-	}
-	texture->memory = memory;
-	texture->bytes = bytes;
-	texture->physical = cache.physical + (unsigned long)(memory - cache.base);
+	if (!place(texture, bytes, NULL))
+		return NULL;
 	texture->format_word = FORMAT_WORD_BASE | 4UL | ((unsigned long)formats[format].swizzled << 8) | (levels << 16) |
 		(log2_of(side) << 20) | (log2_of(side) << 24);
-	texture->used_frame = frame_now();
-	texture->lower = below;
-	texture->higher = below ? below->higher : cache.lowest;
-	if (below)
-		below->higher = texture;
-	else
-		cache.lowest = texture;
-	if (texture->higher)
-		texture->higher->lower = texture;
-	texture->in_use = 1;
-	cache.used += bytes;
-	cache.count++;
 	return texture;
 }
 

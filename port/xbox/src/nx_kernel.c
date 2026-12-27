@@ -2342,6 +2342,7 @@ static unsigned long pager_block_area(unsigned long window_begin, unsigned long 
 static void pager_large_pool(void);
 
 static unsigned long demand_growth;
+static void scratch_window_below(unsigned long address);
 
 unsigned long xbox_demand_pool_growth(void)
 {
@@ -2433,7 +2434,9 @@ static void reserve_pool(void)
 	demand_growth = demand && demand_growth && size > demand_growth ? size - demand_growth : 0;
 	/* a console of 64 MB that pages: the window larger than the memory, the addresses above it empty for the tags,
 	and an area below it, outside the pool, for the blocks the pager takes (nx_pager.c) */
-	if (pool_small && (extra = xbox_pager_extra()) && !prepare_window(XBOX_WINDOW_END - extra, extra))
+	if (pool_small && (extra = xbox_pager_extra()))
+		scratch_window_below(XBOX_WINDOW_END - extra - size);
+	if (pool_small && extra && !prepare_window(XBOX_WINDOW_END - extra, extra))
 	{
 		nx_print("halo3-xbox:   no page tables for the tags' paging: the pool without it\n");
 		extra = 0;
@@ -2495,7 +2498,12 @@ unsigned long xbox_pool_physical_address(const void *address)
 	/* (a tag page of a console of 64 MB that is on the disk, or the hole below the tags, has none; the page cache's
 	processor part, when the cache is split, has the pager's frames, lent and never the GPU's: nx_pager.c) */
 	if (!(entry & PAGE_PRESENT) || xbox_pager_gpu_refused((unsigned long)address))
-		return 0;
+	{
+		/* (build 99: an empty page of the cache's memory part that is lent to the pager: its own memory) */
+		const unsigned long lent = xbox_pager_lent_physical((unsigned long)address);
+
+		return lent ? lent | ((unsigned long)address & 0xFFFUL) : 0;
+	}
 	return (entry & 0xFFFFF000UL) | ((unsigned long)address & 0xFFFUL);
 }
 
@@ -3000,6 +3008,17 @@ whatever was last written anywhere in the window. */
 static unsigned long scratch_window_base = SCRATCH_WINDOW_BASE_DEFAULT;
 #define SCRATCH_WINDOW_BASE scratch_window_base
 #define SCRATCH_WINDOW_BYTES 0x01000000UL
+
+/* (the deep paging, nx_pager.c: a pool window whose addresses reach the scratch window's place, with the pager's blocks
+below it: the scratch window below both) */
+static void scratch_window_below(unsigned long address)
+{
+	const unsigned long blocks = xbox_pager_blocks();
+
+	address = (address & ~0x3FFFFFUL) - blocks;
+	if (address < SCRATCH_WINDOW_BASE_DEFAULT + SCRATCH_WINDOW_BYTES)
+		scratch_window_base = address - SCRATCH_WINDOW_BYTES;
+}
 
 /* The pager's block area (nx_pager.c): below the pool's window, in page directory entries of its own (none shared
 with the window's), and below the scratch window where the two would meet. */
@@ -3587,6 +3606,21 @@ int nx_write_file_ex(void *file, const void *buffer, unsigned long size, void *o
 	layout->status.Information = 0;
 	offset.LowPart = layout->offset;
 	offset.HighPart = (LONG)layout->offset_high;
+	/* (the deep paging: from the pager's own buffer) */
+	{
+		const void *copy = xbox_pager_write_copy(buffer, size);
+
+		if (copy)
+		{
+			const NTSTATUS status = NtWriteFile(file, request->event, NULL, NULL, &layout->status, (PVOID)copy, size,
+				&offset);
+
+			if (status == STATUS_PENDING)
+				xbox_pager_io_wait((volatile long *)&layout->status.Status);
+			xbox_pager_write_copy_end();
+			return io_started(request, status);
+		}
+	}
 	/* (IO GUARD: as a read's) */
 	if (xbox_pager_io_begin(buffer, size, 0))
 	{
@@ -3847,4 +3881,12 @@ unsigned long nx_random(void)
 	}
 	state = state * 1664525UL + 1013904223UL;
 	return state;
+}
+
+/* (720p on 128 MB makes a multiplayer map's page cache a little larger: not this program.) A campaign map of the deep
+paging: its page cache as large as its window, which costs addresses alone: one that shrank to the next area's exact size
+kept the pages both areas have where they were, and the largest page of the new ones found no hole (Halo's third area) */
+unsigned long xbox_page_cache_spare(void)
+{
+	return xbox_pager_deep_active() ? 0x08000000UL : 0;
 }

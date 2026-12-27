@@ -52,6 +52,7 @@ __declspec(thread) game_time_globals_definition *game_time_globals;
 
 // The original Xbox: the console's limit of ticks a pass (the game's own is two) and its pace (port/xbox/src/nx_pace.c)
 extern "C" long xbox_pace_frame_ticks(void);
+extern "C" long xbox_pace_cutscene_ticks(void);
 extern "C" void xbox_pace_frame(long game_time, int running, long ticks, int limited, long dropped_hundredths,
     long blank_microseconds);
 extern "C" void xbox_pace_tick(void);
@@ -547,6 +548,27 @@ bool game_time_update(float world_seconds_elapsed, float *game_seconds_elapsed_o
 
         game_seconds_elapsed = world_seconds_elapsed * globals->rate_scale;
         game_ticks = game_seconds_elapsed * (float)globals->ticks_per_second + globals->leftover_ticks;
+        // (port/xbox, build 102) in a cutscene Halo runs every tick that real time asks for, as many as five seconds of
+        // them, before the next picture, to keep it with its sound. Where a tick costs nearly a tick's time that never
+        // ends: 150 ticks a picture, one picture in five seconds. The console's limit for those too (nx_pace.c); the ticks
+        // it holds back are owed, sixty at most, and run as soon as there is time for them
+        static float port_xbox_ticks_owed = 0.0f;
+        const long cutscene_ticks = unrestricted_time && !match_remote_time ? xbox_pace_cutscene_ticks() : 0;
+        if (cutscene_ticks > 0)
+        {
+            game_ticks += port_xbox_ticks_owed;
+            port_xbox_ticks_owed = 0.0f;
+            if (game_ticks_limit > cutscene_ticks)
+                game_ticks_limit = cutscene_ticks;
+            if (game_ticks > (float)game_ticks_limit + 1.0f)
+            {
+                port_xbox_ticks_owed = game_ticks - (float)game_ticks_limit;
+                if (port_xbox_ticks_owed > 60.0f)
+                    port_xbox_ticks_owed = 60.0f;
+            }
+        }
+        else
+            port_xbox_ticks_owed = 0.0f;
         game_ticks_target = (long)game_ticks;
         if (match_remote_time)
         {

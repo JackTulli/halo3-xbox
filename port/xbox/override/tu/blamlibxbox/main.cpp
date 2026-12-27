@@ -965,6 +965,7 @@ void main_set_active_zone_set(int actor_index)
 
 
 extern "C" void nx_log_quiet(const char *text);
+extern "C" int xbox_pager_deep_active(void);
 extern "C" unsigned long __stdcall GetTickCount();
 
 // @address 0x1aa1d0 ?main_switch_zone_set_private@@YAXXZ
@@ -2790,6 +2791,7 @@ static __forceinline void closed_caption_update()
         }
     }
 }
+extern "C" void xbox_report_no_ticks(void);
 // @address 0x1a8ed8 ?main_loop_body@@YAXXZ
 void main_loop_body()
 {
@@ -2889,6 +2891,7 @@ void main_loop_body()
         }
         else
         {
+            xbox_report_no_ticks(); /* (the original Xbox: why no tick runs, in the log) */
             if (g_simulation_globals.initialized && simulation_starting_up() && g_simulation_globals.watcher->need_to_generate_updates())
             {
                 struct simulation_update update;
@@ -3159,6 +3162,7 @@ extern "C" void hs_object_teleport_to_position(long object_index, const real_poi
 long tag_resources_lock_game(void);
 void tag_resources_unlock_game(long &locked);
 
+bool game_safe_to_save_internal(bool unused);
 static long main_probe_tour_player_unit()
 {
     c_data_iterator<player_datum> iterator;
@@ -3352,6 +3356,44 @@ static void main_probe_camera_update()
     }
 }
 
+// the player into the middle of the volume of a zone set; the place in centimetres
+static bool main_probe_tour_place(long stop, long *volume_out, long *x_out, long *y_out, long *z_out)
+{
+    const long volume_index = main_probe_tour_volume_for(stop);
+    const long unit = main_probe_tour_player_unit();
+    long x_cm = 0, y_cm = 0, z_cm = 0;
+    bool placed = false;
+    if (volume_index != -1 && unit != -1) {
+        const s_scenario_zone_set_switch_trigger_volume *entry =
+            &((const s_scenario_zone_set_switch_trigger_volume *)global_scenario->zone_set_switch_trigger_volumes.address)[volume_index];
+        const scenario_trigger_volume *volume = &((const scenario_trigger_volume *)global_scenario->trigger_volumes.address)[entry->trigger_volume];
+        real_matrix4x3 matrix;
+        if (trigger_volume_get_matrix(volume, &matrix)) {
+            const float x = volume->extents.x * 0.5f;
+            const float y = volume->extents.y * 0.5f;
+            const float z = volume->extents.z * 0.5f; // (the volumes begin far under the ground)
+            real_point3d position;
+            position.x = matrix.position.x + matrix.forward.i * x + matrix.left.i * y + matrix.up.i * z;
+            position.y = matrix.position.y + matrix.forward.j * x + matrix.left.j * y + matrix.up.j * z;
+            position.z = matrix.position.z + matrix.forward.k * x + matrix.left.k * y + matrix.up.k * z;
+            // outside the game tick the main thread holds no tag-resource access (the animation code then reads a
+            // null per-thread resource table): take it as game_update and the checkpoint code do
+            long resource_lock = tag_resources_lock_game();
+            hs_object_teleport_to_position(unit, &position, &matrix.forward, &matrix.up, true, true);
+            tag_resources_unlock_game(resource_lock);
+            x_cm = (long)(position.x * 100.0f);
+            y_cm = (long)(position.y * 100.0f);
+            z_cm = (long)(position.z * 100.0f);
+            placed = true;
+        }
+    }
+    *volume_out = volume_index;
+    *x_out = x_cm;
+    *y_out = y_cm;
+    *z_out = z_cm;
+    return placed;
+}
+
 static void main_probe_tour_update()
 {
     static long period_ms = -2;
@@ -3401,34 +3443,8 @@ static void main_probe_tour_update()
         return;
     }
     if (step == 0) {
-        const long volume_index = main_probe_tour_volume_for(stop);
-        const long unit = main_probe_tour_player_unit();
-        long x_cm = 0, y_cm = 0, z_cm = 0;
-        bool placed = false;
-        if (volume_index != -1 && unit != -1) {
-            const s_scenario_zone_set_switch_trigger_volume *entry =
-                &((const s_scenario_zone_set_switch_trigger_volume *)global_scenario->zone_set_switch_trigger_volumes.address)[volume_index];
-            const scenario_trigger_volume *volume = &((const scenario_trigger_volume *)global_scenario->trigger_volumes.address)[entry->trigger_volume];
-            real_matrix4x3 matrix;
-            if (trigger_volume_get_matrix(volume, &matrix)) {
-                const float x = volume->extents.x * 0.5f;
-                const float y = volume->extents.y * 0.5f;
-                const float z = volume->extents.z * 0.5f < 1.0f ? volume->extents.z * 0.5f : 1.0f;
-                real_point3d position;
-                position.x = matrix.position.x + matrix.forward.i * x + matrix.left.i * y + matrix.up.i * z;
-                position.y = matrix.position.y + matrix.forward.j * x + matrix.left.j * y + matrix.up.j * z;
-                position.z = matrix.position.z + matrix.forward.k * x + matrix.left.k * y + matrix.up.k * z;
-                // outside the game tick the main thread holds no tag-resource access (the animation code then reads a
-                // null per-thread resource table): take it as game_update and the checkpoint code do
-                long resource_lock = tag_resources_lock_game();
-                hs_object_teleport_to_position(unit, &position, &matrix.forward, &matrix.up, true, true);
-                tag_resources_unlock_game(resource_lock);
-                x_cm = (long)(position.x * 100.0f);
-                y_cm = (long)(position.y * 100.0f);
-                z_cm = (long)(position.z * 100.0f);
-                placed = true;
-            }
-        }
+        long volume_index = -1, x_cm = 0, y_cm = 0, z_cm = 0;
+        const bool placed = main_probe_tour_place(stop, &volume_index, &x_cm, &y_cm, &z_cm);
         if (placed)
             csnzprintf(text, sizeof(text), "halo3-xbox: tour: stop %ld of %ld: zone set %ld, into volume %ld at %ld %ld %ld cm (zone set was %ld)\n",
                 stop + 1, stops, stop, volume_index, x_cm, y_cm, z_cm, global_zone_set_index);
@@ -3437,16 +3453,28 @@ static void main_probe_tour_update()
                 stop + 1, stops, stop, global_zone_set_index);
         main_switch_zone_set(stop);
     } else if (step == 1) {
-        main_globals.reset_requested = true;
-        csnzprintf(text, sizeof(text), "halo3-xbox: tour: stop %ld of %ld: checkpoint save requested (zone set %ld)\n", stop + 1, stops,
-            global_zone_set_index);
+        // (build 105) once more now that the area is there: put in before, the player falls through ground not loaded yet
+        long volume_index = -1, x_cm = 0, y_cm = 0, z_cm = 0;
+        const bool placed = main_probe_tour_place(stop, &volume_index, &x_cm, &y_cm, &z_cm);
+        csnzprintf(text, sizeof(text), "halo3-xbox: tour: stop %ld of %ld: %s (zone set %ld)\n", stop + 1, stops,
+            placed ? "into the volume again" : "no volume to go back to", global_zone_set_index);
+    } else if (step == 2) {
+        // (build 105) only where the game itself would: a save of a player dying outside the level came back dead for ever,
+        // and the rest of the tour saw nothing
+        long resource_lock = tag_resources_lock_game();
+        const bool safe = main_probe_tour_player_unit() != -1 && game_safe_to_save_internal(false);
+        tag_resources_unlock_game(resource_lock);
+        if (safe)
+            main_globals.reset_requested = true;
+        csnzprintf(text, sizeof(text), "halo3-xbox: tour: stop %ld of %ld: checkpoint save %s (zone set %ld)\n", stop + 1, stops,
+            safe ? "requested" : "left out, not safe here", global_zone_set_index);
     } else {
         main_globals.revert_requested = true;
         csnzprintf(text, sizeof(text), "halo3-xbox: tour: stop %ld of %ld: checkpoint revert requested (zone set %ld)\n", stop + 1,
             stops, global_zone_set_index);
     }
     nx_log_quiet(text);
-    if (++step == 3) {
+    if (++step == 4) {
         step = 0;
         stop++;
     }
@@ -3573,8 +3601,19 @@ void main_loop_process_global_state_changes()
         game_state_load_from_compressed_buffer(&game_state_globals.compressed, 1, 1, 0);
         main_globals.play_requested = 0;
     }
-    if (game_state_globals.compressed.acquire_requested != 0)
-        game_state_try_and_get_compressed_buffer(&game_state_globals.compressed);
+    // (the original Xbox, build 105: a campaign level on 64 MB has no 4 MB for the packed game state, which only another
+    // console joining the game is sent. Its own game, one console's, goes on without it instead of asking for ever)
+    if (game_state_globals.compressed.acquire_requested != 0
+        && !game_state_try_and_get_compressed_buffer(&game_state_globals.compressed)
+        && xbox_pager_deep_active() && g_simulation_globals.initialized && g_simulation_globals.world->is_authority())
+    {
+        game_state_globals.compressed.compressed_buffer = 0;
+        game_state_globals.compressed.compressed_size = 0;
+        game_state_globals.compressed.extra = 0;
+        game_state_globals.compressed.active = 1;
+        game_state_globals.compressed.acquire_requested = 0;
+        nx_log_quiet("halo3-xbox: the session starts without the 4 MB for joining consoles\n");
+    }
     if (main_globals.stop_requested != 0)
         main_globals.stop_requested = 0;
     if (main_globals.active_flag != 0)

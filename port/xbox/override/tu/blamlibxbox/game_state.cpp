@@ -452,6 +452,11 @@ void game_state_restore_internal(long game_state_index)
 }
 
 
+// (BUILD 77) a checkpoint's parts in milliseconds, for its log line: the copy, the checksum, the write to the profile
+static unsigned long port_checkpoint_times[3];
+static bool port_checkpoint_written;
+extern "C" void nx_log_quiet(const char *text);
+
 // @address 0x19b310 ?game_state_save@@YAXXZ
 void game_state_save()
 {
@@ -468,10 +473,16 @@ void game_state_save()
     else
     {
         g_game_state_async_file_state.memory_save_valid = false;
+        const unsigned long port_copy_start = GetTickCount();
         memcpy(g_game_state_async_file_state.memory_save_address,
             g_game_state_async_file_state.primary_buffer_address, g_game_state_async_file_state.save_buffer_size);
         g_game_state_async_file_state.memory_save_size = g_game_state_async_file_state.save_buffer_size;
+        const unsigned long port_checksum_start = GetTickCount();
         game_state_update_hash(0, g_game_state_async_file_state.memory_save_address);
+        port_checkpoint_times[0] = port_checksum_start - port_copy_start;
+        port_checkpoint_times[1] = GetTickCount() - port_checksum_start;
+        port_checkpoint_times[2] = 0;
+        port_checkpoint_written = false;
         g_game_state_async_file_state.memory_save_valid = true;
     }
     game_state_unlock_and_resume_render_thread(0x200);
@@ -483,13 +494,25 @@ void game_state_save()
             && g_game_state_async_file_state.memory_save_valid
             && game_state_should_autosave_checkpoint())
         {
+            const unsigned long port_write_start = GetTickCount();
             saved_game_files_write_saved_game_state(
                 (const game_state_header *)g_game_state_async_file_state.memory_save_address,
                 sizeof(s_game_state_header),
                 g_game_state_async_file_state.memory_save_address,
                 k_game_state_file_size);
+            port_checkpoint_times[2] = GetTickCount() - port_write_start;
+            port_checkpoint_written = true;
         }
         g_game_state_checkpoint_autosave_armed = false;
+        {
+            // (BUILD 77) the checkpoint's parts, in the log beside main.cpp's 'checkpoint save' line
+            char port_text[192];
+            csnzprintf(port_text, sizeof(port_text), "halo3-xbox: checkpoint: the state copied in %lu ms, its "
+                "checksum %lu ms, %s %lu ms\n", port_checkpoint_times[0], port_checkpoint_times[1],
+                port_checkpoint_written ? "written to the profile in" : "not written to the profile,",
+                port_checkpoint_times[2]);
+            nx_log_quiet(port_text);
+        }
     }
     g_game_state_autosave_rollback_pending = false;
     main_time_reset();
@@ -604,6 +627,80 @@ bool game_state_saved_game_header_valid(const game_state_header *header)
 
 // 0x19bcb0
 
+// (BUILD 77) The game state's checksum, the port's own. The game hashed its 8 MB state with SHA-1 at every checkpoint
+// (game_state_update_hash) and again to check one (game_state_verify_hash: a revert, a load): about a second each on
+// this processor, most of a checkpoint's pause in Sierra 117 (1.2 to 2.5 s in build 76's log). Now four lanes of
+// xxHash32's round go over the state's words (a few milliseconds), each lane finished alone, into the digest's last 16
+// bytes, after a mark ("H3XF") that tells it from a SHA-1 digest; a state whose digest has no mark (a save of an
+// earlier build) is still checked with SHA-1. It finds a damaged file as SHA-1 did; the console's saves are its own.
+#include "cseries/cseries.h"
+static const unsigned long k_port_game_state_digest_mark = 0x46583348UL;   // "H3XF", as a little-endian word
+// (build 105) a campaign level on 64 MB, whose state is mostly on the hard disk: the checksum of the state's first 64 KB
+// (its header and scenario) alone, after a mark of its own, "H3XH"; the write's own count tells of a cut file
+static const unsigned long k_port_game_state_header_mark = 0x48583348UL;
+static const unsigned long k_port_game_state_header_bytes = 0x10000UL;
+extern "C" int xbox_pager_deep_active(void);
+static __forceinline unsigned long port_game_state_digest_rotl(unsigned long value, int bits)
+{
+    return (value << bits) | (value >> (32 - bits));
+}
+static void port_game_state_digest(const char *buffer, unsigned long size, s_network_http_request_hash *hash)
+{
+    const unsigned long prime1 = 2654435761UL, prime2 = 2246822519UL, prime3 = 3266489917UL;
+    // (xxHash32's seeds for seed 0: prime1 + prime2 and 0 - prime1, as 32-bit words)
+    unsigned long lanes[4] = { 0x24234428UL, prime2, 0UL, 0x61C8864FUL };
+    const unsigned char *at = (const unsigned char *)buffer;
+    unsigned long left = size;
+    unsigned long lane0 = lanes[0], lane1 = lanes[1], lane2 = lanes[2], lane3 = lanes[3];
+    while (left >= 16)
+    {
+        unsigned long words[4];
+        __builtin_memcpy(words, at, 16);
+        lane0 = port_game_state_digest_rotl(lane0 + words[0] * prime2, 13) * prime1;
+        lane1 = port_game_state_digest_rotl(lane1 + words[1] * prime2, 13) * prime1;
+        lane2 = port_game_state_digest_rotl(lane2 + words[2] * prime2, 13) * prime1;
+        lane3 = port_game_state_digest_rotl(lane3 + words[3] * prime2, 13) * prime1;
+        at += 16;
+        left -= 16;
+    }
+    for (; left; left--, at++)
+        lane0 = port_game_state_digest_rotl(lane0 + (unsigned long)*at * prime3, 11) * prime1;
+    lanes[0] = lane0;
+    lanes[1] = lane1;
+    lanes[2] = lane2;
+    lanes[3] = lane3;
+    unsigned long words[5];
+    words[0] = k_port_game_state_digest_mark;
+    for (long index = 0; index < 4; index++)
+    {
+        unsigned long value = lanes[index] ^ (size + (unsigned long)index * prime3);
+        value ^= value >> 15;
+        value *= prime2;
+        value ^= value >> 13;
+        value *= prime3;
+        value ^= value >> 16;
+        words[index + 1] = value;
+    }
+    __builtin_memcpy(hash->hash, words, 20);
+}
+static bool port_game_state_digest_is_headers(const s_network_http_request_hash *hash)
+{
+    unsigned long mark;
+    __builtin_memcpy(&mark, hash->hash, 4);
+    return mark == k_port_game_state_header_mark;
+}
+static void port_game_state_header_digest(const char *buffer, s_network_http_request_hash *hash)
+{
+    port_game_state_digest(buffer, k_port_game_state_header_bytes, hash);
+    __builtin_memcpy(hash->hash, &k_port_game_state_header_mark, 4);
+}
+static __forceinline bool port_game_state_digest_is_ours(const s_network_http_request_hash *hash)
+{
+    unsigned long mark;
+    __builtin_memcpy(&mark, hash->hash, 4);
+    return mark == k_port_game_state_digest_mark;
+}
+
 void game_state_update_hash(unsigned char clear_header, void *address)
 {
     char *buffer;
@@ -636,10 +733,12 @@ void game_state_update_hash(unsigned char clear_header, void *address)
         payload->tail = 0;
         s_network_http_request_hash *hash = (s_network_http_request_hash *)payload;
         s_network_http_request_hash computed;
-        if (security_calculate_hash(buffer, k_game_state_file_size, true, &computed))
-        {
-            *hash = computed;
-        }
+        // (BUILD 77) the port's own checksum, not SHA-1 (port_game_state_digest)
+        if (xbox_pager_deep_active())
+            port_game_state_header_digest(buffer, &computed);
+        else
+            port_game_state_digest(buffer, k_game_state_file_size, &computed);
+        *hash = computed;
     }
 }
 
@@ -707,7 +806,19 @@ extern "C" bool game_state_verify_hash(s_game_state_header *external_header, boo
         game_state_digest_payload *digest = &header->scenario.digest_payload;
         memcpy(&saved, digest, sizeof(saved));
         memset(digest, 0, sizeof(saved));
-        valid = text_group_verify_digest(buffer, k_game_state_file_size, true, &saved, &actual);
+        // (BUILD 77) the port's own checksum when the digest carries its mark, else SHA-1 (an earlier build's save)
+        if (port_game_state_digest_is_headers(&saved))
+        {
+            port_game_state_header_digest(buffer, &actual);
+            valid = memcmp(&actual, &saved, sizeof(saved)) == 0;
+        }
+        else if (port_game_state_digest_is_ours(&saved))
+        {
+            port_game_state_digest(buffer, k_game_state_file_size, &actual);
+            valid = memcmp(&actual, &saved, sizeof(saved)) == 0;
+        }
+        else
+            valid = text_group_verify_digest(buffer, k_game_state_file_size, true, &saved, &actual);
         memcpy(digest, &saved, sizeof(saved));
     }
     if (valid)
@@ -822,6 +933,12 @@ extern "C" bool game_state_compress_buffer(s_game_state_compressed_buffer *conte
         compression_level = (e_zlib_compression_level)_rotl(1, 0);
     }
     context->last = result;
+    if (!context->compressed_buffer) // (build 105: a session without the block, main.cpp)
+    {
+        context->extra = 0;
+        context->last = 4;
+        return false;
+    }
     memset(context->compressed_buffer, 0, context->compressed_size);
     memcpy(context->compressed_buffer->header_copy, data, sizeof(context->compressed_buffer->header_copy));
     unsigned long compressed_size;
