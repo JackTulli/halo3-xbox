@@ -432,6 +432,8 @@ class Converter:
             stamp["animations"] = recipes.animation_options(self.job.console, name)
             if recipes.plant_options(self.job.console, name):
                 stamp["plants"] = recipes.plant_options(self.job.console, name)
+            if recipes.paint_options(name):
+                stamp["paint"] = recipes.paint_options(name)
         return stamp
 
     def _is_done(self, path, stamp):
@@ -453,15 +455,21 @@ class Converter:
             self.log(f"{name}: kept from the last run")
             self._end(weight, skipped=True)
             return False
-        if "plants" in stamp and self._is_done(out, {k: v for k, v in stamp.items() if k != "plants"}):
-            # a map that 1.10.0 or earlier made, today's but for its plants: only those are thinned out
+        for missing in (("paint",), ("plants",), ("plants", "paint")):
+            # a map that 1.11.0 (no paint) or 1.10.0 or earlier (its plants whole too) made, today's but for that: only
+            # that is done to it
+            if not all(k in stamp for k in missing) or not self._is_done(
+                    out, {k: v for k, v in stamp.items() if k not in missing}):
+                continue
             self._begin(weight)
             os.makedirs(os.path.join(self.work, "tmp"), exist_ok=True)
-            thinned = self._thin_plants(name, out, salt_path)
+            changed = self._thin_plants(name, out, salt_path) if "plants" in missing else out
+            changed = self._paint(name, changed) if "paint" in missing else changed
             _remove(out + ".json")      # (stopped between these lines, the map is made again, not thinned out twice)
-            os.replace(thinned, out)
+            os.replace(changed, out)
             self._mark_done(out, stamp)
-            self.log(f"{name}: kept from the last run, its small plants thinned out")
+            self.log(f"{name}: kept from the last run, " + " and ".join(
+                {"plants": "its small plants thinned out", "paint": "its Wraiths painted"}[k] for k in missing))
             self._end(weight, skipped=True)
             return False
         self._begin(weight)
@@ -487,6 +495,9 @@ class Converter:
         # the small plants thinned out (build 103)
         if recipes.plant_options(self.job.console, name):
             packed = self._thin_plants(name, packed, salt_path)
+        # the Wraiths painted (build 104)
+        if recipes.paint_options(name):
+            packed = self._paint(name, packed)
         os.replace(packed, out)
         shutil.rmtree(temp, ignore_errors=True)
         self._mark_done(out, stamp)
@@ -504,6 +515,17 @@ class Converter:
         if not os.path.exists(thinned):
             raise ConvertError(f"{recipes.NAMES.get(name, name)}: thinning the plants made no map (see the log)")
         return thinned
+
+    def _paint(self, name, source):
+        """The map with a colour on the materials that are black but for reflections (recipes.paint_options), a new file
+        in the work folder's tmp."""
+        painted = os.path.join(self.work, "tmp", f"{name}.painted.map")
+        _remove(painted)
+        self._run_tool("h3x_paint", [source, painted] + recipes.paint_options(name),
+                       os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.paint.log"))
+        if not os.path.exists(painted):
+            raise ConvertError(f"{recipes.NAMES.get(name, name)}: painting the Wraiths made no map (see the log)")
+        return painted
 
     def _make_bank(self, disc, name, weight):
         options = recipes.sound_options(name)

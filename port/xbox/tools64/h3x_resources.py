@@ -54,7 +54,7 @@ import h3x_textures  # noqa: E402
 import h3x_albedo  # noqa: E402  (build 98: ../tools, as h3x_display and h3x_tint)
 import h3x_tagpack  # noqa: E402
 import h3x_trim
-import h3x_objcut  # 64 MB: objects cut out (fit64)  # noqa: E402
+import h3x_objcut  # objects cut out (fit64; build 104: ../tools, as h3x_albedo)  # noqa: E402
 from h3x_map import HEADER_SIZE, MAXIMUM_FILE_SIZE, PAGE, MapError, MapFile  # noqa: E402
 
 DEFLATE_CODEC = bytes.fromhex("7eda2ab480cf49059343a8bda0c7b36c")

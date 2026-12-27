@@ -1,0 +1,9 @@
+# isolation, 128 MB: the vehicles' pictures (build 104): what the map places as sharp as its memory allows
+# (each was 64 to 256 on a side). FIRST among the options: the first --side that names a picture counts.
+--side=objects\vehicles\mongoose\bitmaps\mongoose=512
+--side=objects\vehicles\mongoose\bitmaps\wheels=256
+--side=objects\vehicles\mongoose\bitmaps\wheels_alpha=256
+--side=objects\vehicles\ghost\bitmaps\ghost=512
+--side=objects\vehicles\ghost\bitmaps\ghost_illum=256
+--side=objects\vehicles\ghost\bitmaps\blown_open=256
+--side=objects\vehicles\ghost\bitmaps\torn_up=256

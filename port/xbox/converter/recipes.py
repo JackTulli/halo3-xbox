@@ -2,9 +2,9 @@
 with), the console programs and the settings of each kind of disc.
 
 Options are h3x_resources.py's (port/xbox/tools, or tools64 for a 64 MB console: map_tool), run in port/xbox/tools
-(option files are read from look/ there); then h3x_animpack.py packs the map's animations (animation_options)
-and h3x_plants.py thins out its small plants (plant_options). A map's stamp in the work folder holds its options,
-environment, animation and plant options, so a work folder from an earlier version makes again only what changed;
+(option files are read from look/ there); then h3x_animpack.py packs the map's animations (animation_options),
+h3x_plants.py thins out its small plants (plant_options) and h3x_paint.py gives a Wraith its colour (paint_options). A
+map's stamp in the work folder holds all of these, so a work folder from an earlier version makes again only what changed;
 RECIPE_VERSION is for a change none of those show (it is in the banks' stamps too: raising it makes every bank
 again)."""
 
@@ -193,6 +193,31 @@ _SKY_DOMES = {
 }
 
 
+# (build 104) the maps whose vehicles have pictures of their own sizes, and the 64 MB maps with vehicles nothing places
+_VEHICLES104 = ("riverworld", "deadlock", "zanzibar", "shrine", "cyberdyne", "isolation", "snowbound")
+_CUT104 = ("riverworld", "chill", "snowbound", "isolation", "construct", "guardian", "cyberdyne", "shrine", "deadlock", "zanzibar")
+
+
+def _vehicles104(console, name):
+    """Build 104: the vehicles a map places as sharp as its memory allows (first: the first --side counts)."""
+    return [f"@look/b104/{name}.{console}.args"] if name in _VEHICLES104 else []
+
+
+def _unused104(console, name):
+    """Build 104: what a map carries and nothing in the game can show: the Elites' HUD, and on 64 MB, which has no Forge, what
+    only Forge could bring (vehicles and turrets the map does not place, the monitor's HUD)."""
+    if name not in dict(MULTIPLAYER):
+        return []
+    options = ["@look/unused104.args"]
+    if console == 128 and name in ("chill", "cyberdyne", "guardian", "isolation", "snowbound"):
+        options.append(f"@look/b104/{name}.dead.args")
+    if console == 64:
+        options.append("@look/mb64/noforge104.args")
+        if name in _CUT104:
+            options.append(f"@look/mb64/{name}104.args")
+    return options
+
+
 def map_options(console, name):
     """h3x_resources.py's options for a map on a console of 128 or 64 MB: build 98's look, the texture raises, then the
     recipe, then the options given once that build 98 changed (the last one counts)."""
@@ -202,7 +227,8 @@ def map_options(console, name):
     raises = [f"@look/raises/{name}.{console}.args"] if name in _RAISES.get(console, ()) else []
     # (build 99) the multiplayer Spartan's body on 64 MB
     spartan = ["@look/mb64/spartan99.args"] if console == 64 and name in dict(MULTIPLAYER) else []
-    return spartan + look + raises + _recipe(console, name) + _look98(console, name) + _look102(console, name)
+    return _vehicles104(console, name) + spartan + look + raises + _recipe(console, name) + _look98(console, name) + \
+        _look102(console, name) + _unused104(console, name)
 
 
 def _recipe(console, name):
@@ -266,6 +292,17 @@ def plant_options(console, name):
     return ["--none"] if console == 64 else ["--keep", "0.25", "--near", "0.6"]
 
 
+# the maps with a Wraith, whose own colour is black (h3x_paint.py): all of it is reflection, which the renderer does
+# not draw on a jointed model
+_PAINTED = ("riverworld", "deadlock", "shrine", "snowbound", "030_outskirts", "040_voi", "070_waste", "100_citadel",
+            "110_hc")
+
+
+def paint_options(name):
+    """h3x_paint.py's options (build 104), or None for a map it has nothing to do in."""
+    return ["--color", "0.43,0.55,0.83"] if name in _PAINTED else None
+
+
 def map_tool(console):
     """The converter that makes a map: a 64 MB console's maps are made by the tools they were made and tested with
     (port/xbox/tools64: the 64 MB work's own h3x_resources.py and the modules beside it, which have the options of
@@ -298,10 +335,11 @@ CPU_CHOICES = [
 # the console settings each disc carries (halo3-xbox.txt beside default.xbe)
 SETTINGS = {
     128: ["HALO3_XBOX_LARGE_PAGING=1"],
-    # (build 89) each map's tag memory from the 64 MB program's measured memory, never less than build 88 had but for
-    # Last Resort; the decorators off (they halve the 64 MB program's frame rate)
-    64: ["HALO3_XBOX_TAG_MEMORY_MAPS=chill=6720 construct=7168 cyberdyne=4928 deadlock=3840 guardian=6144 "
-         "isolation=5440 riverworld=7168 salvation=7168 shrine=4992 snowbound=3456 zanzibar=2816",
+    # (build 104) each map's tag memory: what its GPU pages leave of the 64 MB program's memory, less about 0.5 MB. It
+    # goes with build 104's maps: older ones need more GPU pages (build 89's list was 6720 7168 4928 3840 6144 5440 7168
+    # 7168 4992 3456 2816). The decorators off (they halve the 64 MB program's frame rate)
+    64: ["HALO3_XBOX_TAG_MEMORY_MAPS=chill=8384 construct=8384 cyberdyne=6400 deadlock=4608 guardian=8192 "
+         "isolation=7680 riverworld=6720 salvation=7296 shrine=7168 snowbound=6976 zanzibar=2816",
          "HALO3_XBOX_OBJECT_SHADING=0",
          "HALO3_XBOX_DECORATORS=0"],
 }

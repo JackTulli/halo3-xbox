@@ -1,0 +1,34 @@
+# shrine, 128 MB: the vehicles' pictures (build 104): what the map places as sharp as its memory allows
+# (each was 64 to 256 on a side). FIRST among the options: the first --side that names a picture counts.
+--side=objects\vehicles\warthog\bitmaps\warthog=512
+--side=objects\vehicles\warthog\bitmaps\tires=256
+--side=objects\vehicles\warthog\turrets\chaingun\bitmaps\chaingun=256
+--side=objects\vehicles\warthog\turrets\gauss\bitmaps\gauss=256
+--side=objects\vehicles\warthog\turrets\troop\bitmaps\troop=256
+--side=objects\vehicles\warthog\bitmaps\warthog_damage=256
+--side=objects\vehicles\warthog\bitmaps\displays=256
+--side=objects\vehicles\warthog\bitmaps\glass_damage=256
+--side=objects\vehicles\warthog\turrets\gauss\bitmaps\gauss_extra=256
+--side=objects\vehicles\warthog\bitmaps\hub=256
+--side=objects\vehicles\warthog\bitmaps\antenna=256
+--side=objects\vehicles\mongoose\bitmaps\mongoose=512
+--side=objects\vehicles\mongoose\bitmaps\wheels=256
+--side=objects\vehicles\mongoose\bitmaps\wheels_alpha=256
+--side=objects\vehicles\ghost\bitmaps\ghost=256
+--side=objects\vehicles\ghost\bitmaps\ghost_illum=32
+--side=objects\vehicles\ghost\bitmaps\blown_open=64
+--side=objects\vehicles\ghost\bitmaps\torn_up=64
+--side=objects\vehicles\hornet\bitmaps\hornet=256
+--side=objects\vehicles\hornet\bitmaps\hornet_damage=64
+--side=objects\vehicles\hornet\bitmaps\human_decals=64
+--side=objects\vehicles\mauler\bitmaps\mauler=256
+--side=objects\vehicles\mauler\bitmaps\blown_open_mauler=64
+--side=objects\vehicles\scorpion\bitmaps\scorpion_hull=256
+--side=objects\vehicles\scorpion\bitmaps\scorpion_treads=256
+--side=objects\vehicles\scorpion\turrets\cannon\bitmaps\turret_cannon=256
+--side=objects\vehicles\scorpion\turrets\anti_infantry\bitmaps\anti_infantry=256
+--side=objects\vehicles\scorpion\bitmaps\scorpion_guts=64
+--side=objects\vehicles\pelican\bitmaps\pelican_hull=64
+--side=objects\vehicles\pelican\bitmaps\pelican_instances=64
+--side=objects\vehicles\pelican\bitmaps\pelican_interior=64
+--side=objects\vehicles\pelican\bitmaps\pelican_decals=64

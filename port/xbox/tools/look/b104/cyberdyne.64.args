@@ -1,0 +1,13 @@
+# cyberdyne, 64 MB: the vehicles' pictures (build 104): what the map places as sharp as its memory allows
+# (each was 64 to 256 on a side). FIRST among the options: the first --side that names a picture counts.
+--side=objects\vehicles\warthog\bitmaps\warthog=512
+--side=objects\vehicles\warthog\bitmaps\tires=256
+--side=objects\vehicles\warthog\turrets\chaingun\bitmaps\chaingun=256
+--side=objects\vehicles\warthog\turrets\gauss\bitmaps\gauss=256
+--side=objects\vehicles\warthog\turrets\troop\bitmaps\troop=256
+--side=objects\vehicles\warthog\bitmaps\warthog_damage=256
+--side=objects\vehicles\warthog\bitmaps\displays=128
+--side=objects\vehicles\warthog\bitmaps\glass_damage=128
+--side=objects\vehicles\warthog\turrets\gauss\bitmaps\gauss_extra=128
+--side=objects\vehicles\warthog\bitmaps\hub=128
+--side=objects\vehicles\warthog\bitmaps\antenna=128

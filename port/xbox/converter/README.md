@@ -106,8 +106,13 @@ For each map the converter runs the repository's own tools with the options the 
 - [h3x_plants.py](../tools/h3x_plants.py) thins out the small plants, pebbles and litter: one in four stays on a 128 MB
   disc and fades at 0.6 of its distance, none on a 64 MB disc, whose program never drew them. Trees and the big bushes
   stay as they are, and so does the grass behind the main menu. On Guardian the plants were four of every five things the
-  console drew ([more](../notes/MEMORY_AND_SPEED.md)). In a work folder of 1.10.0 the maps are kept and only this step
-  is done, in minutes.
+  console drew ([more](../notes/MEMORY_AND_SPEED.md)).
+- Since 1.12.0 the multiplayer maps leave out what no match can bring up, and on 64 MB, which has no Forge, what only Forge
+  could place ([h3x_objcut.py](../tools/h3x_objcut.py), `look/unused104.args`, `look/b104`, `look/mb64`). Narrows keeps no
+  vehicle, Isolation only those it places. The room went to the vehicles, the Warthog and the Mongoose first.
+- [h3x_paint.py](../tools/h3x_paint.py) gives the Wraith a colour. Its own is black: on the Xbox 360 all of it is reflection,
+  which this renderer does not draw on vehicles. In a work folder of 1.11.0 the five campaign levels with a Wraith are kept
+  and only this step is done.
 - [h3x_sound.py](../tools/h3x_sound.py) transcodes the map's sounds into a bank the console streams.
 - The checksum salt the converted maps need is read from your disc's `default.xex`
   ([xex_salt.py](xex_salt.py)).
@@ -119,17 +124,16 @@ certificate, as [xbe_flags.py](../tools/xbe_flags.py) writes it at link time), a
 
 The pages are compressed with zlib 1.3 ([port/xbox/tools/zlib](../tools/zlib), zlib licence) on every system,
 so every copy of the converter writes the same files; only the ten levels' painted skies may differ in a few texels with
-another version of numpy. The converted maps and banks are byte for byte those of the build 103 discs (128 MB: build 102's
-campaign, build 98's multiplayer maps and build 88's Epilogue with their plants thinned out, build 88's main menu; 64 MB:
-build 99's multiplayer maps without plants, build 88's main menu), except the 128 MB main menu, where a newer tool keeps
+another version of numpy. The converted maps and banks are byte for byte those of the build 104 discs (its own multiplayer
+maps for both consoles; build 103's campaign, with the Wraith painted in five levels; build 88's main menu), except the 128 MB main menu, where a newer tool keeps
 one first-person plasma rifle texture a little larger (20 KB).
 
 ## Building the packages
 
 The converter runs from this folder as it is: `python3 converter_main.py`. The packages add the console
-programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.10.0
-build 102's for 128 MB, build 100's for 64 MB; build 102's go with the campaign maps of 1.10.0, older ones with either
-give the wrong light; since 1.5.0 the programs read the packed animations, older ones cannot; the multiplayer maps of 1.8.0 and
+programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.12.0
+build 104's; the 64 MB one goes with the 64 MB maps and the `halo3-xbox.txt` of 1.12.0; the 128 MB ones need the campaign
+maps of 1.10.0 or later, older ones give the wrong light; since 1.5.0 the programs read the packed animations, older ones cannot; the multiplayer maps of 1.8.0 and
 the programs of 1.8.0 go together: either with an older one gives the wrong light and colours) and the two
 libraries (`port/xbox/lib`: `h3x_sound_dsp` from [h3x_sound_dsp.c](../tools/h3x_sound_dsp.c) with
 `port/sdk/audio/xma_decoder.c`, and `h3x_deflate` from [h3x_deflate.c](../tools/h3x_deflate.c) with the zlib

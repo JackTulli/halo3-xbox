@@ -1,0 +1,2 @@
+# snowbound, 128 MB (build 104): vehicles in the level's own list that nothing places and neither Forge nor a game type can bring
+--drop=objects\vehicles\shade\*

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Objects cut out of a multiplayer map for a console of 64 MB (h3x_resources.py --cut, --cut-list, --repoint,
---cut-outside). What a cut object loses:
+"""Objects cut out of a multiplayer map (h3x_resources.py --cut, --cut-list, --repoint, --cut-outside; ../tools64 uses
+this file too). What a cut object loses:
 
   - every placement of it, of any of the scenario's fourteen placement kinds (scenery, bipeds, vehicles, equipment,
     weapons, machines, terminals, controls, sound scenery, giants, effect scenery, light volumes, crates, creatures):
@@ -28,7 +28,7 @@ scenery, crate, machine, sound scenery, effect scenery, light volume, giant or c
 --cut-forge-only GLOB: as --cut, for objects that only Forge offers (vehicles and equipment no game type places). The
 multiplayer globals (multiplayer_globals.mulg) name every vehicle and the equipment's deployed objects, so a plain
 --cut of one takes its Forge entry but keeps its data; here the globals' references to every matching tag are left out
-of the walk as the scenario's are. Two kinds of reference become none (handle -1, as in a retail map's selections of
+of the walk as the scenario's are, and an AI character's (generic.char names every vehicle). Two kinds of reference become none (handle -1, as in a retail map's selections of
 the vehicles it does not hold) so that nothing can make
 one without data: the globals' vehicle selections (what a game type's vehicle set swaps placed vehicles for: a set
 that would bring a cut vehicle places nothing there) and a kept model's variant objects (the Warthog's Gauss turret
@@ -39,6 +39,7 @@ Every kind's block and element size is checked against the swap tables (port/dat
 """
 
 import fnmatch
+import os
 import struct
 from collections import Counter, defaultdict
 
@@ -90,17 +91,18 @@ def wanted(options):
 
 def _check_sizes(m):
     """the fourteen kinds' element sizes and the sandbox lists' from the swap tables' scenario layout"""
-    import h3x_tagpack as tp
-    ops, structs, names, groups = tp.tables()
+    import h3refs
+    ops, structs, names, groups = h3refs.load_tables(os.path.join(os.environ.get("H3X_PORT_DATA") or os.path.normpath(
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "data")), "cache_swap_tables.inc"))
     size, first, count = structs[groups["scnr"]]
     sizes, cur = {}, 0
     for kind, cnt, arg in ops[first:first + count]:
-        if kind == tp.INLINE:
+        if kind == h3refs.INLINE:
             cur += structs[arg][0] * cnt
             continue
-        if kind == tp.BLOCK:
+        if kind == h3refs.BLOCK:
             sizes[cur] = structs[arg][0]
-        cur += tp.WIDTH[kind] * cnt
+        cur += h3refs.WIDTH[kind] * cnt
     for label, placed_at, palette_at, esize in KINDS:
         if sizes.get(placed_at) != esize or sizes.get(palette_at) != PALETTE_ENTRY:
             raise CutError(f"the scenario's {label} are not where this tool expects them (+{placed_at:#x}: "
@@ -301,7 +303,9 @@ def plan(m, options, log):
             if tag in seen:
                 continue
             seen.add(tag)
-            from_mulg = m.tag_groups.get(tag) == "mulg"
+            # (an AI character names every vehicle it may ride; no AI runs in a multiplayer game: Isolation's flood pods
+            # lead to one through their explosion)
+            from_mulg = m.tag_groups.get(tag) in ("mulg", "char")
             for target in edges.get(tag, ()):
                 if tag == scenario and target in skip:
                     continue

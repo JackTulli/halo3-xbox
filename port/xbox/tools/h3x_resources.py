@@ -50,6 +50,7 @@ import h3x_terrain  # noqa: E402
 import h3x_relief  # noqa: E402
 import h3x_display  # noqa: E402
 import h3x_tint  # noqa: E402
+import h3x_objcut  # noqa: E402  (build 104: objects cut out)
 import h3x_sky  # noqa: E402
 import h3x_zones  # noqa: E402
 import h3x_albedo  # noqa: E402  (mpvis: h3_albedo.py)
@@ -494,6 +495,14 @@ def drop_resources(m, parts, options, log):
         groups.append(("the painted skies' own tags", h3x_sky.own_tags(m, log)))
     if options.drop_unplaced_fp:
         groups.append(("first-person graphs of weapons not on the map", unplaced_weapon_graphs(m, options, log)))
+    if h3x_objcut.wanted(options):
+        # objects cut out of the map (h3x_objcut.py): placements, Forge's entries, the data only they lead to
+        try:
+            tags, more = h3x_objcut.plan(m, options, log)
+        except h3x_objcut.CutError as error:
+            raise MapError(f"--cut: {error}")
+        patches += more
+        groups.append(("the objects cut out (h3x_objcut.py)", tags))
     if not groups:
         return parts, set(), []
     owners = {}
@@ -978,6 +987,7 @@ def main():
     h3x_albedo.add_arguments(parser)    # (mpvis: h3_albedo.py)
     h3x_tint.add_arguments(parser)
     h3x_sky.add_arguments(parser)
+    h3x_objcut.add_arguments(parser)
     parser.add_argument("--ui-halve", type=int, default=0, metavar="N",
                         help="interface bitmaps are halved N more times after --ui-side, while their longer side is over 32 "
                              "(the console shows 640x480, the art was drawn for 1280x720); meter masks by box filter only")

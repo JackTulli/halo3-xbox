@@ -1,0 +1,14 @@
+# unused104.args (build 104), both consoles: the HUD of the Elites, who are not on the console's discs (every player is
+# a Spartan), and the membrane of an eye only their body had
+--drop=ui\chud\bitmaps\elite_480_middle
+--drop=ui\chud\bitmaps\elite_corner
+--drop=ui\chud\bitmaps\elite_left_480_corner
+--drop=ui\chud\bitmaps\elite_middle
+--drop=ui\chud\bitmaps\elite_shield_border
+--drop=ui\chud\bitmaps\elite_shield_flash_bleed
+--drop=ui\chud\bitmaps\elite_shield_meter
+--drop=ui\chud\bitmaps\elite_wipe
+--drop=ui\chud\bitmaps\scopes\elite_binocs
+--drop=ui\chud\bitmaps\scopes\elite_compass
+--drop=ui\chud\bitmaps\scopes\elite_pitch
+--drop=objects\characters\truth\bitmaps\eye_membrane
