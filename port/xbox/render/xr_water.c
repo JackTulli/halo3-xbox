@@ -801,6 +801,20 @@ static void *arena_take(unsigned long bytes, unsigned long *physical)
 	return NULL;
 }
 
+/* the last memory taken from a block goes back to it (build 105: a mesh whose second half found no room kept its first) */
+static void arena_give_back(const void *memory, unsigned long bytes)
+{
+	unsigned long index;
+
+	bytes = (bytes + 15UL) & ~15UL;
+	for (index = 0; index < ARENA_COUNT; index++)
+	{
+		if (water.arena[index] && water.arena_used[index] >= bytes &&
+			(const unsigned char *)memory == water.arena[index] + water.arena_used[index] - bytes)
+			water.arena_used[index] -= bytes;
+	}
+}
+
 /* every mesh forgotten: when the arrays of a level no longer drawn fill the room (the GPU has long passed them) */
 static void arena_reset(void)
 {
@@ -871,6 +885,46 @@ static int mesh_fill(struct water_mesh *mesh, const struct xr_game_water *source
 	return 1;
 }
 
+static int mesh_in_arena(const struct water_mesh *mesh, unsigned long arena)
+{
+	const unsigned char *const base = water.arena[arena];
+
+	return ((const unsigned char *)mesh->vertices >= base && (const unsigned char *)mesh->vertices < base + ARENA_BYTES) ||
+		((const unsigned char *)mesh->indices >= base && (const unsigned char *)mesh->indices < base + ARENA_BYTES);
+}
+
+/* (build 105) Room for a new mesh: a block of memory none of whose meshes was drawn in this frame or the last is emptied.
+Before, only all of them together were, so a level that kept one old piece of water in view never drew its new ones. */
+static int arena_evict(void)
+{
+	unsigned long arena, index, kept;
+
+	for (arena = 0; arena < ARENA_COUNT; arena++)
+	{
+		if (!water.arena[arena] || !water.arena_used[arena])
+			continue;
+		for (index = 0; index < water.mesh_count; index++)
+		{
+			if (mesh_in_arena(&water.meshes[index], arena) && water.meshes[index].used_frame + 2 > xr_frame_count())
+				break;
+		}
+		if (index < water.mesh_count)
+			continue;
+		for (index = 0, kept = 0; index < water.mesh_count; index++)
+		{
+			if (mesh_in_arena(&water.meshes[index], arena))
+				continue;
+			if (kept != index)
+				water.meshes[kept] = water.meshes[index];
+			kept++;
+		}
+		water.mesh_count = kept;
+		water.arena_used[arena] = 0;
+		return 1;
+	}
+	return 0;
+}
+
 static struct water_mesh *mesh_for(const struct xr_game_water *source)
 {
 	struct water_mesh *mesh = NULL;
@@ -899,7 +953,7 @@ static struct water_mesh *mesh_for(const struct xr_game_water *source)
 		}
 		return mesh;
 	}
-	for (attempt = 0; attempt < 2; attempt++)
+	for (attempt = 0; attempt < ARENA_COUNT + 2; attempt++)
 	{
 		if (water.mesh_count < WATER_MESHES)
 		{
@@ -923,10 +977,16 @@ static struct water_mesh *mesh_for(const struct xr_game_water *source)
 				mesh->vertices_physical = physical;
 				mesh->indices = indices;
 				if (!mesh_fill(mesh, source))
+				{
+					arena_give_back(indices, (unsigned long)source->triangle_count * 3UL * sizeof(unsigned short));
+					arena_give_back(vertices, (unsigned long)source->water_vertex_count * sizeof(struct water_vertex));
 					return NULL;
+				}
 				water.mesh_count++;
 				return mesh;
 			}
+			if (vertices)
+				arena_give_back(vertices, (unsigned long)source->water_vertex_count * sizeof(struct water_vertex));
 		}
 		/* no room: if nothing here was drawn in this frame or the last, it is all another level's */
 		for (index = 0; index < water.mesh_count; index++)
@@ -934,9 +994,12 @@ static struct water_mesh *mesh_for(const struct xr_game_water *source)
 			if (water.meshes[index].used_frame + 2 > xr_frame_count())
 				break;
 		}
-		if (index < water.mesh_count || !water.mesh_count)
+		if (!water.mesh_count)
 			break;
-		arena_reset();
+		if (index == water.mesh_count)
+			arena_reset();
+		else if (!arena_evict())
+			break;
 	}
 	if (!water.refused_logged)
 	{

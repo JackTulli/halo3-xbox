@@ -212,7 +212,8 @@ void xr_shadows_note(const struct xr_mesh *mesh)
 	unsigned long rows = mesh->node_count * 3UL;
 	int view;
 
-	if (!mesh->nodes || !mesh->node_count || mesh->index_count < 3 || mesh->vertex_count > 65535UL)
+	/* (build 105: of a part drawn in two windows of its nodes, the first one's triangles alone) */
+	if (!mesh->nodes || !mesh->node_count || mesh->node_first || mesh->index_count < 3 || mesh->vertex_count > 65535UL)
 		return;
 	x = mesh->nodes[3] - eye[0];
 	y = mesh->nodes[7] - eye[1];

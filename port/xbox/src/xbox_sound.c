@@ -1304,6 +1304,10 @@ void xbox_sound_map_loaded(const char *name)
 		sound.region_rings > 8 ? sound.region_rings : 8, 0, MAX_SLOTS);
 	if (!use_small && wanted_rings < 2)
 		wanted_rings = sound.region_rings > 8 ? sound.region_rings : 8;
+	/* (build 105) a campaign level (its name begins with its number) has 20 voices and more in a big fight: up to 8 rings
+	more in the heap */
+	if (!use_small && name[0] >= '0' && name[0] <= '9' && setting_number("HALO3_XBOX_SOUND_STREAMS", 0, 0, MAX_SLOTS) < 2)
+		wanted_rings = wanted_rings + 8 > MAX_SLOTS ? MAX_SLOTS : wanted_rings + 8;
 	/* port (night camp 02): the heap's part (the block's rings cost the kernel nothing) */
 	rings_bytes = (unsigned long)(wanted_rings > sound.region_rings ? wanted_rings - sound.region_rings : 0) *
 		sound.ring_bytes;

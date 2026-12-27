@@ -1144,6 +1144,152 @@ static const unsigned long program_mesh_skinned_shaded[] =
 /* and the optional stencil shadows */
 #include "xr_shadows.h"
 
+/* (build 105) A skinned part with more nodes than the table holds (Lord Hood's uniform on the Epilogue: 58): its triangles
+as two lists, those whose nodes are all among the first ones and those whose are all among the last ones, each drawn with
+that window of the nodes in the table. The lists are worked out once and kept while the same few parts are drawn. */
+#define MANY_NODES_PARTS 4
+static struct many_nodes
+{
+	const void *vertices;
+	const unsigned short *indices;
+	unsigned long index_count, node_count, window, generation, used;
+	unsigned long count[2];        /* indices of each list, the second after the first */
+	unsigned short *list;
+} many_nodes[MANY_NODES_PARTS];
+
+static int many_nodes_lists(struct many_nodes *entry, const struct xr_mesh *mesh, unsigned long window)
+{
+	const unsigned char *const vertices = mesh->vertices;
+	const unsigned long shift = mesh->node_count - window;
+	const int strip = mesh->primitive == XR_TRIANGLE_STRIP;
+	unsigned long pass, total = 0, left = 0, index, run;
+
+	for (pass = 0; pass < 2; pass++)
+	{
+		unsigned long begin = total;
+
+		for (index = 0, run = 0; index < mesh->index_count; index++)
+		{
+			unsigned long lowest = 255, highest = 0, corner, a, b, c;
+
+			if (strip && mesh->indices[index] == 0xFFFF)
+			{
+				run = 0;
+				continue;
+			}
+			run++;
+			if (strip ? run < 3 : run % 3)
+				continue;
+			a = mesh->indices[index - 2];
+			b = mesh->indices[index - 1];
+			c = mesh->indices[index];
+			if (a == b || b == c || a == c || a >= mesh->vertex_count || b >= mesh->vertex_count || c >= mesh->vertex_count)
+				continue;
+			for (corner = 0; corner < 3; corner++)
+			{
+				const unsigned char *const vertex = vertices + (corner == 0 ? a : corner == 1 ? b : c) * mesh->vertex_stride;
+				int slot;
+
+				for (slot = 0; slot < 4; slot++)
+				{
+					const unsigned long node = vertex[mesh->node_offset + slot];
+
+					if (!vertex[mesh->weight_offset + slot])
+						continue;
+					if (node < lowest)
+						lowest = node;
+					if (node > highest)
+						highest = node;
+				}
+			}
+			if (highest < window ? pass != 0 : pass != 1 || lowest < shift)
+			{
+				left += pass == 1 && highest >= window;
+				continue;
+			}
+			/* (every second triangle of a strip has its corners the other way round) */
+			if (strip && !(run & 1))
+			{
+				const unsigned long other = a;
+
+				a = b;
+				b = other;
+			}
+			entry->list[total++] = (unsigned short)a;
+			entry->list[total++] = (unsigned short)b;
+			entry->list[total++] = (unsigned short)c;
+		}
+		entry->count[pass] = total - begin;
+	}
+	return left == 0;
+}
+
+static int draw_many_nodes(const struct xr_mesh *mesh)
+{
+	extern unsigned long xbox_map_generation(void);
+	const unsigned long generation = xbox_map_generation();
+	struct many_nodes *entry = NULL, *oldest = &many_nodes[0];
+	struct xr_mesh part;
+	int index, drawn = 0;
+
+	if (!mesh->nodes || !mesh->vertices || !mesh->indices || mesh->index_count < 3 || mesh->index_count > 30000 ||
+		mesh->node_count > 2 * XR_MESH_NODE_MAXIMUM)
+		return 0;
+	for (index = 0; index < MANY_NODES_PARTS; index++)
+	{
+		struct many_nodes *const each = &many_nodes[index];
+
+		if (each->list && each->vertices == mesh->vertices && each->indices == mesh->indices &&
+			each->index_count == mesh->index_count && each->node_count == mesh->node_count && each->generation == generation)
+			entry = each;
+		if (each->used < oldest->used)
+			oldest = each;
+	}
+	if (!entry)
+	{
+		const unsigned long bytes = (mesh->primitive == XR_TRIANGLE_STRIP ? mesh->index_count * 3 : mesh->index_count) *
+			sizeof(unsigned short);
+		int whole;
+
+		entry = oldest;
+		if (entry->list)
+			free(entry->list);
+		memset(entry, 0, sizeof(*entry));
+		entry->list = (unsigned short *)malloc(bytes);
+		if (!entry->list)
+			return 0;
+		entry->vertices = mesh->vertices;
+		entry->indices = mesh->indices;
+		entry->index_count = mesh->index_count;
+		entry->node_count = mesh->node_count;
+		entry->generation = generation;
+		/* (few enough nodes in the table for the shaded program too, if every triangle has its place then) */
+		entry->window = XR_MESH_SHADE_NODE_MAXIMUM;
+		whole = many_nodes_lists(entry, mesh, entry->window);
+		if (!whole)
+		{
+			entry->window = XR_MESH_NODE_MAXIMUM;
+			whole = many_nodes_lists(entry, mesh, entry->window);
+		}
+		xr_log("mesh: a part of %lu nodes is drawn in two passes of %lu: %lu and %lu indices%s", mesh->node_count, entry->window,
+			entry->count[0], entry->count[1], whole ? "" : ", AND SOME OF ITS TRIANGLES ARE LEFT OUT");
+	}
+	entry->used = xr_frame_count() + 1;
+	part = *mesh;
+	part.primitive = XR_TRIANGLES;
+	part.node_count = entry->window;
+	for (index = 0; index < 2; index++)
+	{
+		part.indices = entry->list + (index ? entry->count[0] : 0);
+		part.index_count = entry->count[index];
+		part.node_first = index ? mesh->node_count - entry->window : 0;
+		part.nodes = mesh->nodes + 12 * part.node_first;
+		if (part.index_count)
+			drawn |= xr_mesh_draw(&part);
+	}
+	return drawn;
+}
+
 int xr_mesh_draw(const struct xr_mesh *mesh)
 {
 	const struct xr_viewport *viewport = xr_viewport();
@@ -1163,6 +1309,8 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 		return 0;
 	if (viewport->right <= viewport->left || viewport->bottom <= viewport->top)
 		return 0;
+	if (mesh->kind == XR_MESH_SKINNED && mesh->node_count > XR_MESH_NODE_MAXIMUM)
+		return draw_many_nodes(mesh);
 	stride = mesh->vertex_stride;
 	/* (the stride has eight bits of an array's format) */
 	if (!stride || stride > 255)
@@ -1350,7 +1498,8 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	/* ---------- the nodes */
 	if (mesh->kind == XR_MESH_SKINNED)
 	{
-		static const float skinning[4] = { 765.0f, -31.5f, 1.0f, 0.0f };   /* (z: the one the weights' sum is taken with) */
+		/* (z: the one the weights' sum is taken with; y: a window of the nodes begins at node_first's three rows) */
+		const float skinning[4] = { 765.0f, -31.5f - 3.0f * (float)mesh->node_first, 1.0f, 0.0f };
 
 		xr_state_constants(XR_MESH_CONSTANT_SKINNING, skinning, 1);
 		if (!meshes.nodes_loaded || meshes.frame != xr_frame_count() + 1 || meshes.nodes != mesh->nodes ||

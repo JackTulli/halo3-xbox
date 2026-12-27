@@ -1,4 +1,4 @@
-# Memory and speed: builds 98 to 104
+# Memory and speed: builds 98 to 105
 
 What the console's programs do to need less memory and less processor time, for whoever changes them next. Everything
 here gives the same game and the same picture as before, unless a line says otherwise. The figures are from the
@@ -214,6 +214,53 @@ the map is only about 25 units across, so nearly all in front of the player were
 - The emulator's hidden rig draws on the NVIDIA card (`MESA_D3D12_DEFAULT_ADAPTER_NAME`): on the Intel one, which also
   draws Windows' screen, Windows reset the graphics driver about every quarter of an hour, which blacks out or stops the
   emulator while the game goes on. Look for event 4101 before taking a black picture for the game's fault.
+
+## The campaign on 64 MB (build 105, the 64 MB game) - `nx_pager.c`, `xr_texture.c`, `cache_files.cpp`, `tag_resource_cache_paging.cpp`
+
+A campaign level has 14 to 53 MB of tags and up to 80 MB of resources in one zone set. A console of 64 MB has some 25 MB
+for them past the game's fixed blocks. All 11 levels start and play since build 105, on what the source calls the deep paging:
+
+- The tags are never all in memory. They are read a megabyte at a time, written to a swap file on the hard disk and put into
+  the processor's order through the pager's frames.
+- The whole page cache is the pager's, the pages the GPU would read too. The renderer has memory of its own, the view cache:
+  copies of the textures and vertices that are in view, the least recently drawn going out first. What it has free is lent to
+  the pager.
+- A copy that is not in memory is asked of a loader, a thread of its own, which takes the next one on in the file and reads
+  its neighbours along. What is still missing is not drawn for a moment. At a level's start the picture waits for up to two
+  seconds, later for up to an eighth of a second.
+- Learned pages: for each level and zone set the pager writes down which pages the first 45 seconds use, and reads them in one
+  sweep the next time. The disc carries such lists in `hot`. With a disk simulated at 9 ms a seek The Storm's start went from
+  22 to 13 seconds of waiting, the longest wait from 7 to 3. `HALO3_XBOX_LEARN=0`: none.
+- The swap files take about 220 MB: 144 on Z:, or in the title's folder on E: when Z: is full, and 76 on E:.
+- A checkpoint is written from a buffer of its own. Through the frames it had put out most of what the game was using.
+- A session started from the lobby waits, in the original, for a 4 MB block that consoles joining later need. It is not there,
+  so the session starts without it, and nobody can join a 64 MB console's campaign over the network.
+- Havok's pool grows as it is used (3.6 MB of addresses). The Covenant's fights ran out of the 512 KB a match needs.
+
+The levels are converted with the 128 MB game's options, without small plants and with their animations within 2 degrees of
+the original (cutscenes and first person 0.5). Textures come from the disk when they are drawn, so smaller ones would save no
+memory that is always taken, only reads.
+
+`HALO3_XBOX_DISK_TEST=<microseconds>` makes every seek of the swap files take that long, for the emulator, whose disk image
+is in the PC's memory. A real console's hard disk has not been measured.
+
+**Lists in the wrong byte order.** The fix of build 101 for tag blocks that share their bytes never worked in the 64 MB
+program, whose tree leaves out the table the fix reads: 5 to 34 short lists a map, in multiplayer too, stayed in another
+block's form. A compact table takes its place (`cache_swap.cpp`, FIRST OWNERS).
+
+## The campaign's pictures (build 105, both games) - `xr_game.c`, `render_mesh.cpp`, `xr_particles.c`, `xr_water.c`
+
+- Many shots of a cutscene carry an exposure of their own. The level's light goes down by it and the people's lamps go up by
+  the same, so that the people stay as they are in a dark room. That was ignored. `HALO3_XBOX_CUTSCENE_DARK=0` turns it off.
+- A variant's permutation of a region was ignored, and every soldier had the wounded face.
+- Smoke sheets whose bitmaps are in linear light came out black. They go through a palette in the display's terms now.
+- Skin (material model 6) has its diffuse and ambient coefficients.
+- A skinned part with more bones than the vertex program's table holds is drawn as two lists, each with its own window of the
+  bones. Lord Hood's uniform has 58.
+- Water: an area's new water stayed missing while any older water was in view, because its memory was only emptied as a whole.
+- The Epilogue was in none of the tables the other levels' looks come from (build 102, above). It has three skies of its own.
+- A picture the original's game fills with a camera's view (Crow's Nest's screens) has no pixels in the map. It is drawn as the
+  screen's own dim glow.
 
 ## Two options to try on a real console: the depth buffer
 

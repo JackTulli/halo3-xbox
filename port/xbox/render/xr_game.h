@@ -353,6 +353,7 @@ struct xr_game_particle_look
 	material's options: a palette, whether it fades where it meets the level (soft), takes the air's fog, and whether
 	it only bends what is behind it (distortion: not drawn) */
 	const void *palette_header;
+	int linear_base, linear_palette;     /* (build 105) their bitmaps' colours are linear light's, and the sprite covers */
 	float palette_row[XR_GAME_PARTICLE_SAMPLES];
 	float black_point[XR_GAME_PARTICLE_SAMPLES];
 	long soft, fogged, distortion;
@@ -433,6 +434,12 @@ int xr_game_shadow_only(int on);
 float xr_game_gloss(void);
 /* (build 98) how much of the light the level's lightmap holds: its conversion's --lightmap-k-scale */
 float xr_game_lightmap_level(void);
+/* (build 105) how much of the level's light a cutscene's shot leaves (1: all of it, outside cutscenes always). Halo 3's
+shots darken the level, its unlit surfaces, its sky and fog by a number of stops and turn their own lamps and the light
+they put on people up by as much (camera_fx_set_exposure). exposure: linear light
+(display: the same as the display shows it, exposure ^ (1 / 2.2)) */
+void xr_game_set_world_exposure(float exposure, float display);
+float xr_game_world_exposure(void);
 
 /* The view and projection for the meshes that follow (render_setup_window):
 sixteen floats, world to clip space, clip x the first four times (x, y, z,

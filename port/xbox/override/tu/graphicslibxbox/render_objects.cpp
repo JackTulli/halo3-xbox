@@ -1162,6 +1162,28 @@ extern "C" { const void *port_xbox_object_lighting = 0; }
 extern "C" { long port_xbox_object_bsp = -1; long port_xbox_view_bsp = -1; }
 // (h3_fpshade) the port's fixed exposure, for c_player_view::render below (render_mesh.cpp)
 extern "C" float port_xbox_view_exposure(void);
+// (build 105) a cutscene shot's darkening of the level (xr_game.h); HALO3_XBOX_CUTSCENE_DARK=0: none, as before
+#include "render/camera_fx_globals_types.h"
+extern "C" char *port_xbox_getenv(const char *name);
+extern "C" void xr_game_set_world_exposure(float exposure, float display);
+extern "C" float xr_game_world_exposure(void);
+static void port_xbox_world_exposure_update(void)
+{
+    static long enabled = -1;
+    if (enabled < 0)
+    {
+        const char *text = port_xbox_getenv("HALO3_XBOX_CUTSCENE_DARK");
+        enabled = !(text && text[0] == '0');
+    }
+    const float stops = enabled && camera_fx_globals ? camera_fx_globals->exposure_offset : 0.0f;
+    static float last_stops = 0.0f;
+    if (stops != last_stops)
+    {
+        last_stops = stops;
+        xr_game_set_world_exposure(stops == 0.0f ? 1.0f : (float)pow(2.0, (double)stops),
+            stops == 0.0f ? 1.0f : (float)pow(2.0, (double)stops / 2.2));
+    }
+}
 static void port_xbox_object_lighting_set(const render_lighting *lighting, long context_index)
 {
     port_xbox_object_bsp = context_index >= 0 && context_index < 1024 ? port_xbox_context_bsp[context_index] : -1;
@@ -2663,7 +2685,8 @@ void c_player_view::render()
     // bright as the renderer allows wherever it stood. The port's exposure is fixed: the level's lightmap white
     // (render_mesh.cpp, port_xbox_view_exposure)
     port_xbox_view_bsp = starting_cluster.bsp_index;
-    exposure = port_xbox_view_exposure();
+    port_xbox_world_exposure_update();
+    exposure = port_xbox_view_exposure() * xr_game_world_exposure();
 #endif
     render_objects_update_clip_planes(this);
     long light_owner = view_index;
@@ -2724,7 +2747,7 @@ void c_player_view::render()
         const rectangle2d *bounds = &rasterizer_camera.window_pixel_bounds;
         const float aspect = bounds->y1 > bounds->y0 ? (float)(bounds->x1 - bounds->x0) / (float)(bounds->y1 - bounds->y0)
             : 4.0f / 3.0f;
-        xr_game_atmosphere(values, atmosphere.valid && !shell, eye, forward, port_xbox_view_exposure());
+        xr_game_atmosphere(values, atmosphere.valid && !shell, eye, forward, exposure);
         xr_game_sky_camera(forward, up, rasterizer_camera.vertical_field_of_view, aspect);
         // (build 98) KEPT: the list of the dynamic lights near the view (explosions, muzzle flashes, plasma), which the
         // renderer adds to the level and the objects itself (port/xbox/render/xr_mesh_passes.h); the shader constants

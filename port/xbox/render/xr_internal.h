@@ -547,6 +547,7 @@ struct xr_mesh
 	const float *nodes;
 	unsigned long node_count;
 	unsigned long nodes_serial;
+	unsigned long node_first;           /* (build 105) the number of nodes' first one (xr_mesh.c, draw_many_nodes); else 0 */
 	const struct xr_texture *texture;   /* NULL: the colour alone */
 	int filter, address_u, address_v;
 	float color[4];                     /* red, green, blue, alpha: multiplies the texture */
