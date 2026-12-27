@@ -1,4 +1,4 @@
-# Memory and speed: builds 98 to 103
+# Memory and speed: builds 98 to 104
 
 What the console's programs do to need less memory and less processor time, for whoever changes them next. Everything
 here gives the same game and the same picture as before, unless a line says otherwise. The figures are from the
@@ -175,6 +175,45 @@ the map is only about 25 units across, so nearly all in front of the player were
 - Lists of copies that no part of a level names are left out. Some campaign levels have a lot of them (The Storm: 1.3 MB).
 - Guardian from six places in the emulator, the drawing thread's time for a frame: 46 ms before, 33 ms now, 31 ms with no
   plants at all. A map needs 8 to 328 KB less on 128 MB, a campaign area up to 1.2 MB, a 64 MB map up to 752 KB.
+
+## The multiplayer maps' speed, unused things, vehicles (build 104) - `saved_film.cpp`, `first_person_weapons.cpp`, `converter/recipes.py`
+
+- Theater is out of both programs. On 128 MB every match started from a lobby recorded a film: each step of the game was
+  encoded and written to the hard disk, for a menu this port could not play back. The recorder, its buffers (131 KB of
+  globals and more) and the menu entries are gone. On 64 MB it had been out before.
+- Forge stays on 128 MB. On 64 MB its editor was a stub already. What is left of its code there (map variants, which place
+  a match's weapons, and dead menus) is cold code: it is not in memory unless it runs (`nx_demand.c`).
+- The first person's node matrices are built only for the step of the game the next picture shows (`nx_ticks_left`): when
+  several steps run between two pictures the ones between were thrown away.
+- The governor that lets small pieces fade a little nearer while frames are slow (`nx_pace.c`, build 102) works in
+  multiplayer too, its drawing half only: nothing that changes how a match plays.
+- The 64 MB program has the speed work of builds 101 and 102 that concerns multiplayer, and waits asleep (`nx_spin_wait`).
+- Assets no match can bring up are out of the maps (`--drop`, `--cut`, `--cut-forge-only`: `look/unused104.args`,
+  `look/mb64/*104.args`, `look/b104/*.dead.args`). On 64 MB also what only Forge could place, so a custom game's vehicle
+  set cannot bring a vehicle there that the map does not have.
+- `h3x_objcut.py` is in `tools/` now and cuts objects out of 128 MB maps too (`look/b104/chill.dead.args`,
+  `isolation.dead.args`): Narrows keeps no vehicle, Isolation only those it places; Forge's list there loses the others.
+  An AI character's references (`generic.char` names every vehicle; Isolation's flood pods lead to it) are left out of the
+  walk: no AI runs in multiplayer.
+- The room went to the vehicles a map places, the Warthog and the Mongoose first (`look/b104/<map>.<console>.args`).
+- Processor time a picture, build 103 against 104, in the emulator from the same spot: 64 MB Isolation -35%, Sandtrap
+  -31%, Snowbound -30%, Guardian -12%, Construct -6%, High Ground and Epitaph -4%, The Pit -2%, the rest even. 128 MB The Pit
+  -17%, Isolation -10%, Construct -8%, Guardian and Snowbound -4%, Last Resort -2%, the rest even (two runs of one program
+  differ by up to about 6%). The film's recording cost a lobby match about 5% of its pictures (Sandtrap, one player).
+- The black shape beside a base of Valhalla was the Wraith, on both games and in build 103 too. The Wraith's materials
+  (hull, torn parts, mortar, small turret) have black as `albedo_color`: on the Xbox 360 all of their colour is the
+  two-lobed reflection's, `normal_specular_tint` (0.353 0.824 0.698) seen head on and `glancing_specular_tint` (0.510
+  0.275 0.953) from the side, and this renderer draws no reflection on a jointed model. `tools/h3x_paint.py` gives such a
+  material the mean of the two tints as its colour (12 bytes a material and the file's checksum, nothing else moves); the
+  converter runs it on the maps with a Wraith (`recipes.paint_options`).
+- The menu's pictures of the maps (Select Map, the lobby) came out as noise after a match. `xr_bitmap_texture` takes a
+  texture between the lowest and the highest streamed address for a streamed one, whose bytes are the Xbox 360's; after a
+  match that span reached over the interface's own pool, where the game decodes those pictures itself. The pool's place is
+  told to the renderer now (`xr_game_own_memory`). And a picture decoded into the memory of the one before it kept showing
+  the old one: `D3DXLoadSurfaceFromFileInMemory` announces its texture as changed.
+- The emulator's hidden rig draws on the NVIDIA card (`MESA_D3D12_DEFAULT_ADAPTER_NAME`): on the Intel one, which also
+  draws Windows' screen, Windows reset the graphics driver about every quarter of an hour, which blacks out or stops the
+  emulator while the game goes on. Look for event 4101 before taking a black picture for the game's fault.
 
 ## Two options to try on a real console: the depth buffer
 

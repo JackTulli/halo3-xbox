@@ -436,6 +436,10 @@ private:
 
 extern "C" {
 
+#if defined(PORT_XBOX)
+void xr_game_host_texture_changed(const void *texture_header);
+#endif
+
 HRESULT WINAPI D3DXGetImageInfoFromFileInMemory(LPCVOID pSrcData, UINT SrcDataSize, D3DXIMAGE_INFO *pSrcInfo)
 {
     if (pSrcInfo != 0)
@@ -578,6 +582,12 @@ HRESULT WINAPI D3DXLoadSurfaceFromFileInMemory(LPDIRECT3DSURFACE9 pDestSurface, 
         }
     }
     free(image);
+#if defined(PORT_XBOX)
+    // The original Xbox's renderer draws a copy of the texture, and keeps it while the header and its memory are the
+    // same: the menus' pictures reuse both, so a new one showed the one before it (port/xbox/render/xr_bitmap.c).
+    if (pDestSurface->Common & D3DCOMMON_SURFACE_FROM_TEXTURE)
+        xr_game_host_texture_changed(pDestSurface->Parent);
+#endif
     return S_OK;
 }
 

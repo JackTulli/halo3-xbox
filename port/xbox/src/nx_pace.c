@@ -206,8 +206,8 @@ It moves one step at most once a second, and back only when the frames are clear
 int nx_pace_strain;
 
 /* (build 102) and the drawing with it: how far away the models' full detail, the level's small pieces and the grass
-reach, 1 (all of it) down to 0.7. It moves a hundredth a frame, so that they go one by one. 1 outside the campaign and
-in its cinematics (nx_pace_eases, set each tick by objects.cpp) */
+reach, 1 (all of it) down to 0.7. It moves a hundredth a frame, so that they go one by one. 1 in cinematics
+(nx_pace_eases, set each tick by objects.cpp; build 104: in multiplayer too) */
 float nx_draw_ease = 1.0f;
 int nx_pace_eases;
 

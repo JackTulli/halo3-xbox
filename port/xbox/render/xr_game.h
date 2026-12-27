@@ -41,6 +41,8 @@ void xr_game_host_texture(const void *texture_header);
 void xr_game_host_texture_changed(const void *texture_header);
 /* the game freed it */
 void xr_game_host_texture_gone(const void *texture_header);
+/* memory only the game fills (the interface pool): its textures are never a map's */
+void xr_game_own_memory(const void *base, unsigned long size);
 
 /* ---------- screen geometry
 

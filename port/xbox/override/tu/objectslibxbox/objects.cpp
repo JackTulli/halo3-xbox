@@ -6169,7 +6169,7 @@ static void port_xbox_lod_snapshot()
     }
     s_port_xbox_lod.campaign = game_is_campaign();
     s_port_xbox_lod.cinematic = cinematic_in_progress();
-    nx_pace_eases = s_port_xbox_lod.campaign && !s_port_xbox_lod.cinematic;
+    nx_pace_eases = !s_port_xbox_lod.cinematic;     // (build 104: multiplayer too; it is drawing alone)
     s_port_xbox_lod.player_in_vehicle = false;
     s_port_xbox_lod.player_count = 0;
     for (long player_index = ::data_next_index(player_data, -1); player_index != -1;

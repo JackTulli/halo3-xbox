@@ -160,6 +160,8 @@ static struct
 	/* the memory the resource pager has streamed into, as one span: what is
 	in it is in the Xbox 360's byte order */
 	unsigned long streamed_low, streamed_high;
+	/* the interface pool (xr_game_own_memory) */
+	unsigned long own_low, own_bytes;
 } bitmaps; /* (no initializer: it would put the whole table in the executable) */
 
 #define DEFAULT_MAXIMUM_SIDE 256
@@ -957,6 +959,15 @@ static int is_host_texture(const void *header)
 	return 0;
 }
 
+/* The streamed range is one span, from the lowest to the highest address: after a match it has grown over the main
+menu's interface pool too, and the map list's pictures, decoded there, were byte-swapped: noise. So an address in
+that pool (xr_game_own_memory) counts as the last there is, which no page is streamed to. (A function of its own:
+its user keeps the shape its profile was taken with, or the compiler takes it for one that seldom runs.) */
+static __attribute__((noinline)) unsigned long streamed_address(unsigned long at)
+{
+	return at - bitmaps.own_low < bitmaps.own_bytes ? ~0UL : at;
+}
+
 struct xr_texture *xr_bitmap_texture(const void *header)
 {
 	return xr_bitmap_texture_capped(header, 0);
@@ -988,7 +999,7 @@ struct xr_texture *xr_bitmap_texture_capped(const void *header, unsigned long si
 	the coverage in the green. */
 	if (!host)
 	{
-		const unsigned long at = (unsigned long)(described.base ? described.base : described.mip);
+		const unsigned long at = streamed_address((unsigned long)(described.base ? described.base : described.mip));
 
 		host = at && (at < bitmaps.streamed_low || at >= bitmaps.streamed_high);
 	}
@@ -1690,6 +1701,15 @@ void xr_game_host_texture_gone(const void *texture_header)
 		forget_entry_texture(entry);
 		entry->base = entry->mip = NULL;
 	}
+}
+
+/* Memory only the game itself fills, wherever it lies: the interface pool, where the menus' pictures (JPEG files)
+are decoded. Told each time the pool is made; (0, 0): it is gone. */
+void xr_game_own_memory(const void *base, unsigned long size)
+{
+	bitmaps.own_bytes = 0;
+	bitmaps.own_low = (unsigned long)base;
+	bitmaps.own_bytes = size;
 }
 
 /* The pager's thread: only a note of the range. The renderer's thread
