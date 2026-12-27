@@ -13,7 +13,7 @@ import engine
 import recipes
 
 TITLE = "Halo 3 for the original Xbox - disc converter"
-VERSION = "1.12.0"
+VERSION = "1.13.0"
 
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD
@@ -139,9 +139,9 @@ class App:
         box = self._section(outer, "2   Your console")
         row = ttk.Frame(box)
         row.pack(fill="x")
-        ttk.Radiobutton(row, text="128 MB of memory: campaign and multiplayer", variable=self.console, value=128,
+        ttk.Radiobutton(row, text="128 MB of memory (upgraded)", variable=self.console, value=128,
                         command=self.refresh).pack(anchor="w")
-        ttk.Radiobutton(row, text="64 MB of memory (as it came from the shop): multiplayer only",
+        ttk.Radiobutton(row, text="64 MB of memory (as it came from the shop): smaller textures, slower campaign",
                         variable=self.console, value=64, command=self.refresh).pack(anchor="w")
         row = ttk.Frame(box)
         row.pack(fill="x", pady=(6, 0))
@@ -334,7 +334,7 @@ class App:
         running = self.thread is not None
         is128 = self.console.get() == 128
         self.cpu_box.configure(state="readonly" if is128 and not running else "disabled")
-        self.campaign_check.configure(state="normal" if is128 and not running else "disabled")
+        self.campaign_check.configure(state="disabled" if running else "normal")
         self.hd_check.configure(state="normal" if is128 and not running else "disabled")
         for entry, on in ((self.iso_entry, self.make_iso.get()), (self.folder_entry, self.make_folder.get())):
             # (the colour as well: sv_ttk draws a disabled entry's text as bright as an enabled one's)
@@ -363,9 +363,7 @@ class App:
             return "Choose where the disc image goes."
         if self.make_folder.get() and not self.folder.get().strip():
             return "Choose where the hard-disk folder goes."
-        if self.console.get() == 64 and not self.multiplayer.get():
-            return "A 64 MB console plays multiplayer only: tick Multiplayer."
-        if self.console.get() == 128 and not self.campaign.get() and not self.multiplayer.get():
+        if not self.campaign.get() and not self.multiplayer.get():
             return "Tick the campaign, multiplayer or both."
         return None
 

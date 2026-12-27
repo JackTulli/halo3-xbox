@@ -49,6 +49,7 @@ def main():
     p.add_argument("--size", default="2048x512"); p.add_argument("--el", default="-10,80"); p.add_argument("--list", action="store_true")
     p.add_argument("--sky", type=int, default=-1); p.add_argument("--skip", default=""); p.add_argument("--only", default=""); p.add_argument("--light", type=float, default=1.0); p.add_argument("--cull", type=int, default=1); p.add_argument("--maps-dir", default="")
     p.add_argument("--preview", action="store_true")
+    p.add_argument("--samples", default="2x4", help="(build 105) rays a pixel, across x up: averaged, for smooth outlines")
     o = p.parse_args(); W, H = map(int, o.size.split("x")); el0, el1 = map(float, o.el.split(",")); eye = np.array(list(map(float, o.eye.split(","))))
     import h3x_resources
     m = MapFile(o.map); mats = h3mat.Materials(o.map); names = h3x_terrain.template_names(m)
@@ -155,6 +156,7 @@ def main():
                     " ".join("%s(%s)" % (n, ",".join("%.3g" % v for v in vv)) for n, vv in x["constants"].items())))
         if o.list: continue
         # the picture
+        across, up = map(int, o.samples.split("x")); W0, H0 = W, H; W, H = W * across, H * up
         az = math.pi - (np.arange(W) + 0.5) / W * 2 * math.pi; el = np.radians(el1 - (np.arange(H) + 0.5) / H * (el1 - el0))
         ca, sa, ce, se = np.cos(az), np.sin(az), np.cos(el), np.sin(el)
         colour = np.zeros((H, W, 3), np.float32); alpha = np.zeros((H, W), np.float32); depth = np.full((H, W), np.inf)
@@ -220,6 +222,7 @@ def main():
         ramp = np.clip((np.arange(H) + 0.5) / (H * 5.0 / (el1 - el0)), 0, 1); alpha = alpha * (ramp * ramp * (3 - 2 * ramp))[:, None]
         # (premultiplied: the renderer adds the picture's light and lets 1 - alpha of what is behind through)
         out = np.concatenate([np.clip(c * alpha[..., None], 0, 1), alpha[..., None]], -1)
+        W, H = W0, H0; out = out.reshape(H, up, W, across, 4).mean((1, 3), dtype=np.float64); alpha = out[..., 3]
         Image.fromarray((out * 255 + 0.5).astype(np.uint8), "RGBA").save("%s_%d.png" % (o.prefix, number))
         if o.preview:
             grey = np.clip(out[..., :3] + (1 - alpha[..., None]) * np.array([0.35, 0.45, 0.6]), 0, 1)

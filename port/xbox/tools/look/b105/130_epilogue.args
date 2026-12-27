@@ -1,0 +1,20 @@
+# 130_epilogue: its colours in the display's terms (the Marines' faces are stored for linear light: one was black, others
+# red) and the particles' larger pictures, as the other levels have since build 102
+--display-also=levels\*
+--display-also=objects\*
+--linear-colours=display
+--side=fx\particles\atmospheric\_bitmaps\rolling_smoke_plate=256
+--side=fx\particles\flare\_bitmaps\muzzle_flash_long_fiery=256
+--side=fx\particles\flare\_bitmaps\muzzle_flash_long_gaseous=256
+--side=fx\particles\atmospheric\_bitmaps\smoke_fiery_large=128
+--side=fx\particles\atmospheric\_bitmaps\soft_smoke_large=128
+--side=fx\particles\atmospheric\_bitmaps\thick_smoke_large=128
+--side=fx\particles\energy\_bitmaps\fire_large=128
+--side=fx\particles\atmospheric\_bitmaps\soft_smoke_small=128
+--side=fx\particles\atmospheric\_bitmaps\smoke_fiery_small=128
+--side=fx\particles\atmospheric\_bitmaps\wispy_smoke_small=128
+--side=fx\particles\energy\_bitmaps\fire_small=128
+--side=fx\particles\energy\_bitmaps\plasma_burst=128
+--side=fx\particles\flare\_bitmaps\flash_large=128
+--side=fx\particles\flare\_bitmaps\muzzle_flash_round_fiery=128
+--side=fx\particles\flare\_bitmaps\muzzle_flash_long_soft=128

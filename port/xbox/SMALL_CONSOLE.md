@@ -1,5 +1,9 @@
 # A console of 64 MB
 
+**Since then:** the multiplayer maps fit (first in build 66), and all 11 campaign levels since build 105, which page their tags and
+resources from the hard disk ([notes/MEMORY_AND_SPEED.md](notes/MEMORY_AND_SPEED.md), "The campaign on 64 MB"). What follows
+is the work as it was done, in its order.
+
 What the main menu costs in memory, what was cut to make it load on a stock console, and how it was
 measured. All figures are from the hidden rig (xemu, BIOS Complex 4627, `RIG_MEM=64`), 2026-11-30.
 A level (Valhalla) does not fit yet; the last section says by how much.

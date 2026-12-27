@@ -1,0 +1,25 @@
+# Build 105: the campaign's people, vehicles, weapons and props. Until build 104 only Sierra 117 had them sharper than 64
+# texels a side (campaign_look.args): on the ten other levels a Marine's face, a Pelican's hull, the Warthog, the Scarab
+# and the backdrops painted for the cutscenes were 64 x 64. Before @look/tier_a.args: the first match counts.
+# This file: Crow's Nest and Floodgate, which leave 4 to 5 MB with these.
+--raise=objects\cinematics\matte_paintings\*=512
+--raise=objects\giants\*=256
+--raise=objects\cinematics\*=256
+--raise=objects\characters\masterchief\*=128
+--raise=objects\characters\elite\*=128
+--raise=objects\characters\marine\*=256
+--raise=objects\characters\brute\*=256
+--raise=objects\characters\miranda\*=256
+--raise=objects\characters\lord_hood\*=256
+--raise=objects\characters\truth\*=256
+--raise=objects\characters\dervish\*=256
+--raise=objects\characters\*=128
+--raise=objects\vehicles\warthog\*=256
+--raise=objects\vehicles\pelican\*=256
+--raise=objects\vehicles\phantom\*=256
+--raise=objects\vehicles\cov_*=256
+--raise=objects\vehicles\*=128
+--raise=objects\weapons\*=128
+--raise=objects\equipment\*=128
+--raise=objects\levels\*=128
+--raise=objects\skies\*=256

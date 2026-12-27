@@ -1,0 +1,19 @@
+# Build 105: the campaign's people, vehicles, weapons and props. Until build 104 only Sierra 117 had them sharper than 64
+# texels a side (campaign_look.args): on the ten other levels a Marine's face, a Pelican's hull, the Warthog, the Scarab
+# and the backdrops painted for the cutscenes were 64 x 64. Before @look/tier_a.args: the first match counts.
+# This file: the levels whose largest zone set leaves 128 MB consoles 8 MB or more for pictures.
+--raise=objects\cinematics\matte_paintings\*=512
+--raise=objects\giants\*=512
+--raise=objects\cinematics\*=256
+--raise=objects\characters\masterchief\*=128
+--raise=objects\characters\elite\*=128
+--raise=objects\characters\*=256
+--raise=objects\vehicles\*=256
+--raise=objects\weapons\lod\*=128
+--raise=objects\weapons\*=128
+--raise=objects\equipment\*=128
+--raise=objects\powerups\*=128
+--raise=objects\gear\*=128
+--raise=objects\levels\*=128
+--raise=objects\skies\*=256
+--raise=objects\scenery\*=128

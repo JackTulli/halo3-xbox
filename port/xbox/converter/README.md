@@ -13,9 +13,8 @@ No game data comes with the converter. It reads everything from your copy of Hal
 - **Halo 3 for Xbox 360**: a disc image (`.iso`) of your disc, or a folder with the disc's files
   (`default.xex` and the `maps` folder).
 - **Free disk space**: about 7.5 GB for the whole game as a disc image (10.5 GB with the hard-disk folder as
-  well), or 3 GB for a multiplayer disc (the 64 MB console's). The converter says how much it needs before it
-  starts.
-- **Time**: about 2 to 3 hours for the whole game on a 4-core PC, and about an hour for multiplayer only.
+  well), or 3 GB for a multiplayer disc. The converter says how much it needs before it starts.
+- **Time**: about 3 hours for the whole game on a 4-core PC, and about an hour for multiplayer only.
   You can use the PC meanwhile. If you stop it, the maps already converted are kept, and the next run goes on
   from there.
 
@@ -42,7 +41,10 @@ first time with the Xcode command line tools (`xcode-select --install`).
 2. **Your console**:
    - **128 MB**: campaign and multiplayer. This is for consoles with upgraded memory, or for xemu set to 128 MB
      (xemu: Machine, Settings, System, Memory 128 MiB).
-   - **64 MB**: a console as it came from the shop. Multiplayer only, with smaller textures.
+   - **64 MB**: a console as it came from the shop. Multiplayer with smaller textures and, since 1.13.0, the whole
+     campaign: its levels are paged from the hard disk all the time, so they run slower than on 128 MB and stop for a
+     moment where something new comes into view. The campaign needs about 220 MB free on the console's hard disk (drives E:
+     and Z:) while it runs: 76 MB on E:, the rest on Z:, or on E: as well when Z: is full.
    - **Processor**: keep **733 MHz** unless your console has a CPU upgrade. Then choose its speed, so that the
      game's clock runs at the right rate.
    - **Campaign** and **Multiplayer**: leave one out to make a smaller disc in less time.
@@ -92,17 +94,22 @@ For each map the converter runs the repository's own tools with the options the 
   masks only where they fit (Guardian, Epitaph). Since 1.6.0 they have dual wielding again (its animations page
   from the hard disk like the rest) and the crosshairs at the 128 MB game's sizes; Last Resort's decorators, which
   the 64 MB disc never draws, keep their tags but no data.
-- Ten campaign levels (all but the Epilogue) have the original's colours since 1.10.0: the baked light at the exposure the
+- The campaign levels have the original's colours since 1.10.0 (the Epilogue since 1.13.0): the baked light at the exposure the
   camera has in each part of the level, the colour maps in the display's terms, and their skies.
   [h3x_sky.py](../tools/h3x_sky.py) has [h3x_skybake.py](../tools/h3x_skybake.py) paint each sky's own model (clouds,
   mountains, rings) into one picture as seen from the level, and leaves the model out of the map.
 - Each multiplayer map then raises some textures into the memory its smaller animations leave: the guns players
   start with, the arms and the Spartan first, then the level's own (`look/raises`, chosen for each map and console
   by what was left; on 64 MB only Construct, Guardian and Epitaph have room since the crosshairs and dual wielding).
+- The campaign's people, vehicles, weapons and props have sharper textures since 1.13.0 (`look/b105`): each level's as
+  sharp as the memory its largest area leaves on a 128 MB console. A 64 MB console draws from copies of them on the hard
+  disk, so its levels have the same textures.
 - [h3x_animpack.py](../tools/h3x_animpack.py) packs the map's animations smaller: multiplayer maps within 2 degrees
   and 10 mm of the original at every frame, first-person animations within a quarter of that (0.5 degree, 2.5 mm)
-  (codec 10), the campaign and the main menu without loss (codec 9). Its arithmetic is plain Python, float32 step by
-  step, so every computer writes the same bytes.
+  (codec 10), the campaign and the main menu without loss (codec 9). On a 64 MB console the campaign's are packed closer
+  too: within 2 degrees, cutscenes and first-person ones within 0.5. Its arithmetic is plain Python, float32 step by
+  step, so every computer writes the same bytes; the long cutscenes are worked out by the native library, which gives the
+  same bytes faster.
 - [h3x_plants.py](../tools/h3x_plants.py) thins out the small plants, pebbles and litter: one in four stays on a 128 MB
   disc and fades at 0.6 of its distance, none on a 64 MB disc, whose program never drew them. Trees and the big bushes
   stay as they are, and so does the grass behind the main menu. On Guardian the plants were four of every five things the
@@ -124,16 +131,16 @@ certificate, as [xbe_flags.py](../tools/xbe_flags.py) writes it at link time), a
 
 The pages are compressed with zlib 1.3 ([port/xbox/tools/zlib](../tools/zlib), zlib licence) on every system,
 so every copy of the converter writes the same files; only the ten levels' painted skies may differ in a few texels with
-another version of numpy. The converted maps and banks are byte for byte those of the build 104 discs (its own multiplayer
-maps for both consoles; build 103's campaign, with the Wraith painted in five levels; build 88's main menu), except the 128 MB main menu, where a newer tool keeps
-one first-person plasma rifle texture a little larger (20 KB).
+another version of numpy. The converted maps and banks are byte for byte those of the build 105 discs (its own campaign
+levels for both consoles; build 104's multiplayer maps; build 88's main menu), except the 128 MB main menu, where a newer
+tool keeps one first-person plasma rifle texture a little larger (20 KB).
 
 ## Building the packages
 
 The converter runs from this folder as it is: `python3 converter_main.py`. The packages add the console
-programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.12.0
-build 104's; the 64 MB one goes with the 64 MB maps and the `halo3-xbox.txt` of 1.12.0; the 128 MB ones need the campaign
-maps of 1.10.0 or later, older ones give the wrong light; since 1.5.0 the programs read the packed animations, older ones cannot; the multiplayer maps of 1.8.0 and
+programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.13.0
+build 105's; the 64 MB one goes with the 64 MB maps and the `halo3-xbox.txt` of 1.12.0 or later, and needs the 64 MB
+campaign maps of 1.13.0; the 128 MB ones need the campaign maps of 1.10.0 or later, older ones give the wrong light; since 1.5.0 the programs read the packed animations, older ones cannot; the multiplayer maps of 1.8.0 and
 the programs of 1.8.0 go together: either with an older one gives the wrong light and colours) and the two
 libraries (`port/xbox/lib`: `h3x_sound_dsp` from [h3x_sound_dsp.c](../tools/h3x_sound_dsp.c) with
 `port/sdk/audio/xma_decoder.c`, and `h3x_deflate` from [h3x_deflate.c](../tools/h3x_deflate.c) with the zlib

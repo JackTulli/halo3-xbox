@@ -165,12 +165,14 @@ _SKY_EYES = {
     "100_citadel": ["--sky-eye=-36,179,10"],
     "110_hc": ["--sky-eye=-86,-62,15"],
     "120_halo": ["--sky-eye=-305,-371,0"],
+    # (build 105) the ceremony at sunset, the ocean the ship falls into, space
+    "130_epilogue": ["--sky-eye=2,0,200", "--sky-eye-for=sky_01=306,228,0", "--sky-eye-for=sky_02=0,0,0", "--sky-light-for=sky_02=0.2"],
 }
 
 
 def _look102(console, name):
-    """(build 102) after a campaign level's recipe"""
-    if console != 128 or name not in _SKY_EYES:
+    """(build 102) after a campaign level's recipe (since build 105 on both consoles)"""
+    if name not in _SKY_EYES:
         return []
     # (one light word a vertex, the colour: the other was never drawn; the last --geometry-light-words counts)
     return (["--geometry-light-words=1", "--lightmap-exposure=camera", "--lightmap-k-scale=0.56"] + _SKY
@@ -190,6 +192,7 @@ _SKY_DOMES = {
     "100_citadel": ["--sky-dome=sky_00=64789E,8E9AAC", "--sky-dome=sky_02=64789E,8E9AAC", "--sky-dome=sky_01=5E5668,9C8C82",
                     "--sky-dome=sky_03=5E5668,9C8C82", "--sky-dome=high_charity=5E5668,9C8C82"],
     "120_halo": ["--sky-dome=sky_03=5C3A34,A05A44"],
+    "130_epilogue": ["--sky-dome=sky_00=8E6472,F0A458", "--sky-dome=sky_01=6E7898,B4B2C8", "--sky-dome=sky_02=000000,02060C"],
 }
 
 
@@ -218,20 +221,37 @@ def _unused104(console, name):
     return options
 
 
+# (build 105) the campaign's people, vehicles, weapons and props: how sharp, by the room the level's largest zone set leaves
+_OBJECTS105 = {name: "rich" for name in _SKY_EYES}
+_OBJECTS105.update({"130_epilogue": "rich", "020_base": "mid", "050_floodvoi": "mid", "030_outskirts": "tight", "040_voi": "tight"})
+
+
+def _objects105(name):
+    """After a campaign level's recipe: every first-person weapon at 256 texels and the ground's grain at 512, where there is room."""
+    return ["--fp-budget=3", "--policy=terrain=512"] if _OBJECTS105.get(name) == "rich" else []
+
+
 def map_options(console, name):
     """h3x_resources.py's options for a map on a console of 128 or 64 MB: build 98's look, the texture raises, then the
-    recipe, then the options given once that build 98 changed (the last one counts)."""
+    recipe, then the options given once that build 98 changed (the last one counts). A campaign level is the same on both
+    (build 105): on 64 MB its animations are packed closer (animation_options) and its small plants are gone."""
     look = [f"@look/b98/{name}.{console}.args"] if name in dict(MULTIPLAYER) else []
-    if console == 128 and name in _SKY_EYES:
+    if name in _SKY_EYES:
         look = [f"@look/b102/{name}.args"]
+    if name == "130_epilogue":
+        look = ["@look/b105/130_epilogue.args"]
+    if name in _OBJECTS105:
+        look = look + [f"@look/b105/{_OBJECTS105[name]}.args"]
     raises = [f"@look/raises/{name}.{console}.args"] if name in _RAISES.get(console, ()) else []
     # (build 99) the multiplayer Spartan's body on 64 MB
     spartan = ["@look/mb64/spartan99.args"] if console == 64 and name in dict(MULTIPLAYER) else []
     return _vehicles104(console, name) + spartan + look + raises + _recipe(console, name) + _look98(console, name) + \
-        _look102(console, name) + _unused104(console, name)
+        _look102(console, name) + _objects105(name) + _unused104(console, name)
 
 
 def _recipe(console, name):
+    if name in dict(CAMPAIGN):
+        return _CAMPAIGN + _CAMPAIGN_EXTRA.get(name, [])
     if console == 128:
         if name == "mainmenu":
             return ["@look/menu_base.args", "@look/menu_look.args"]
@@ -248,8 +268,6 @@ def _recipe(console, name):
                 options.append(f"@look/mp128_{name}.late.args")
             options += _LOOK128_EXTRA.get(name, [])
             return options + _GEOMETRY
-        if name in dict(CAMPAIGN):
-            return _CAMPAIGN + _CAMPAIGN_EXTRA.get(name, [])
     elif console == 64:
         if name == "mainmenu":
             return ["@look/mb64/mainmenu64.args"]
@@ -275,7 +293,10 @@ def map_environment(console, name):
 def animation_options(console, name):
     """h3x_animpack.py's options: multiplayer maps' animations within 2 degrees and 10 mm of the original, first-person
     ones within a quarter of that, 0.5 degree and 2.5 mm (codec 10, build 91), the campaign's and the main menu's packed
-    without loss (codec 9, build 88)."""
+    without loss (codec 9, build 88). On 64 MB the campaign's too are within 2 degrees, its cutscenes and first-person ones
+    within 0.5 (build 105)."""
+    if console == 64 and name in dict(CAMPAIGN):
+        return ["--lossy", "2.0", "--cutscene-factor", "0.25", "--span", "64"]
     return ["--lossy", "2.0"] if name in dict(MULTIPLAYER) else []
 
 
@@ -303,11 +324,12 @@ def paint_options(name):
     return ["--color", "0.43,0.55,0.83"] if name in _PAINTED else None
 
 
-def map_tool(console):
-    """The converter that makes a map: a 64 MB console's maps are made by the tools they were made and tested with
-    (port/xbox/tools64: the 64 MB work's own h3x_resources.py and the modules beside it, which have the options of
-    look/mb64: --cut, --keep, --repoint, --one-permutation, ...); a 128 MB console's by port/xbox/tools."""
-    return "h3x_resources64" if console == 64 else "h3x_resources"
+def map_tool(console, name):
+    """The converter that makes a map: a 64 MB console's multiplayer maps and menu are made by the tools they were made and
+    tested with (port/xbox/tools64: the 64 MB work's own h3x_resources.py and the modules beside it, which have the options
+    of look/mb64: --cut, --keep, --repoint, --one-permutation, ...); a 128 MB console's, and every campaign level, by
+    port/xbox/tools."""
+    return "h3x_resources64" if console == 64 and name not in dict(CAMPAIGN) else "h3x_resources"
 
 
 def sound_options(name):
@@ -367,6 +389,6 @@ def maps_for(console, campaign=True, multiplayer=True):
     names = ["mainmenu", "riverworld"]
     if multiplayer:
         names += [m for m, _ in MULTIPLAYER if m != "riverworld"]
-    if campaign and console == 128:
+    if campaign:
         names += [m for m, _ in CAMPAIGN]
     return names

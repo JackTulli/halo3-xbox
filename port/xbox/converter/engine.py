@@ -62,6 +62,7 @@ REFERENCE_SECONDS = {
 }
 BANK_SECONDS_PER_RETAIL_MB = 0.35
 PACK_SECONDS = {"lossy": 110, "lossless": 15}   # h3x_animpack.py after each map (codec 10 / codec 9)
+CAMPAIGN_PACK_SECONDS = 200                     # ... after a 64 MB console's campaign level (codec 10, long cutscenes)
 PLANT_SECONDS = 10                              # h3x_plants.py after that
 
 
@@ -82,7 +83,7 @@ class Job:
         self.console = console
         self.hd = hd and console == 128     # 720p: HALO3_XBOX_720P=1 in halo3-xbox.txt
         self.cpu = cpu if console == 128 else 733
-        self.campaign = campaign and console == 128
+        self.campaign = campaign
         self.multiplayer = multiplayer
         self.iso = iso
         self.folder = folder
@@ -198,7 +199,8 @@ def deflate_library(folder):
     out = os.path.join(folder, "h3x_deflate" + LIBRARY_SUFFIX)
     try:
         if not os.path.exists(out) or any(os.path.getmtime(s) > os.path.getmtime(out) for s in sources):
-            subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-I", zlib_dir, "-o", out] + sources, check=True,
+            subprocess.run(["cc", "-O2", "-ffp-contract=off", "-shared", "-fPIC", "-I", zlib_dir, "-o", out] + sources
+                           + ["-lm"], check=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return out
     except (OSError, subprocess.CalledProcessError):
@@ -355,6 +357,8 @@ class Converter:
         self.weights = [("shared", 30.0)]
         for m in maps:
             pack = PACK_SECONDS["lossy" if recipes.animation_options(job.console, m) else "lossless"]
+            if job.console == 64 and m in dict(recipes.CAMPAIGN):
+                pack = CAMPAIGN_PACK_SECONDS
             pack += PLANT_SECONDS if recipes.plant_options(job.console, m) else 0
             self.weights.append((f"map {m}", float(REFERENCE_SECONDS.get(m, 400) + pack)))
             self.weights.append((f"bank {m}", max(10.0, disc.size(f"maps/{m}.map") / MB * BANK_SECONDS_PER_RETAIL_MB)))
@@ -426,7 +430,7 @@ class Converter:
         stamp = {"kind": kind, "map": name, "console": self.job.console, "recipe": recipes.RECIPE_VERSION,
                  "options": options}
         if kind == "map" and self.job.console == 64:
-            stamp["tool"] = recipes.map_tool(64)    # (1.0.0 made a 64 MB main menu with the wrong tools)
+            stamp["tool"] = recipes.map_tool(64, name)  # (1.0.0 made a 64 MB main menu with the wrong tools)
         if kind == "map":
             stamp["environment"] = recipes.map_environment(self.job.console, name)
             stamp["animations"] = recipes.animation_options(self.job.console, name)
@@ -480,14 +484,15 @@ class Converter:
         made = os.path.join(temp, f"{name}.map")
         args = [retail, made, "--jobs", str(self.job.jobs), "--maps-dir", self.retail_dir, "--salt-file", salt_path]
         args += options + ["--report", os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.report.txt")]
-        self._run_tool(recipes.map_tool(self.job.console), args,
+        self._run_tool(recipes.map_tool(self.job.console, name), args,
                        os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.log"),
                        recipes.map_environment(self.job.console, name))
         if not os.path.exists(made):
             raise ConvertError(f"{recipes.NAMES.get(name, name)}: the converter made no map (see the log)")
         # the animations packed smaller (codec 9 without loss, codec 10 within 0.1 degree: builds 88 and 89)
         packed = os.path.join(temp, f"{name}.packed.map")
-        args = [made, packed, "--salt-file", salt_path] + recipes.animation_options(self.job.console, name) + [
+        args = [made, packed, "--salt-file", salt_path, "--jobs", str(self.job.jobs)]
+        args += recipes.animation_options(self.job.console, name) + [
             "--report", os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.animations.txt")]
         self._run_tool("h3x_animpack", args, os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.animations.log"))
         if not os.path.exists(packed):
@@ -620,6 +625,12 @@ class Converter:
         for m in maps:
             for path in (os.path.join(self.maps_dir, f"{m}.map"), os.path.join(self.banks_dir, f"{m}.h3s")):
                 files.append((f"maps/{os.path.basename(path)}", os.path.getsize(path), path))
+        # (build 105) the 64 MB program's lists of the pages each part of a campaign level uses first: it reads them in one pass
+        hot = os.path.join(os.path.dirname(program), "hot")
+        for name in sorted(os.listdir(hot)) if os.path.isdir(hot) else ():
+            if any(name.startswith(f"h{m[:12]}_") for m in maps):
+                path = os.path.join(hot, name)
+                files.append((f"hot/{name}", os.path.getsize(path), path))
         return files
 
     def _write_folder(self, files, folder):

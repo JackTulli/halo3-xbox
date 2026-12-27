@@ -41,13 +41,14 @@ alone: under an hour and 3 GB). No game data comes with it.
   `_PERCEPTION` and `_LOD` in `halo3-xbox.txt` change it; `HALO3_XBOX_AI_LOD=0` gives every actor every tick), and
   what is far away moves in small steps. When the game is slow it eases further
   ([how](port/xbox/notes/MEMORY_AND_SPEED.md)).
-- **Stock 64 MB consoles**: the main menu and multiplayer maps (Valhalla, Epitaph, Last Resort, Snowbound...) with
-  smaller textures. A few features are cut to fit. The campaign needs 128 MB.
+- **Stock 64 MB consoles**: the main menu, the multiplayer maps with smaller textures, and every campaign level. A level's
+  data is up to twice what the console holds, so the campaign is paged from the hard disk all the time: it runs slower
+  than on 128 MB and stops for a moment where something new comes into view. A few features are cut to fit.
   [port/xbox/SMALL_CONSOLE.md](port/xbox/SMALL_CONSOLE.md) has the details. This build lives on the
   [`xbox-64mb`](https://github.com/JackTulli/halo3-xbox/tree/xbox-64mb) branch.
 - **Rendering**: the renderer in [port/xbox/render](port/xbox/render) is an NV2A renderer fed from the game's own
   data. It uses baked lightmaps, simplified shaders, Halo CE-sized textures, particles, effects that light up what is
-  around them, water and skies, with the colours of every multiplayer map and campaign level (but the Epilogue) fitted
+  around them, water and skies, with the colours of every multiplayer map and campaign level fitted
   to the original's. Sharp stencil shadows
   are an option (`HALO3_XBOX_SHADOWS=stencil`). It renders at 640x480 with 480p and 16:9, on 128 MB also at
   [1280x720](port/xbox/screenshots/valhalla-720p.jpg) (`HALO3_XBOX_720P=1`, with the component cable), and has a
