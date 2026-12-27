@@ -150,6 +150,22 @@ static const char *const console_defaults[][2] =
 	{ "HALO3_XBOX_FPS_COUNTER", "0" },
 	/* the level's baked lightmap as a second texture over its surfaces (a converted map's): 0 off */
 	{ "HALO3_XBOX_LIGHTMAP", "1" },
+	/* (build 102) the second time the game submits an opaque surface (for the lighting this renderer has no pass for)
+	it is left out before its matrices and state are set, not after; the picture is the same. 0: as build 101 */
+	{ "HALO3_XBOX_EARLY_PASS", "1" },
+	/* (build 102) how many lens flares a frame have the line to them tested against the level; only those in the picture
+	are. 12: as build 101, those behind the camera too */
+	{ "HALO3_XBOX_FLARE_TESTS", "4" },
+	/* (build 104) while the frames are slow (over about 45, 60 and 75 ms) the models' full detail, the level's small
+	pieces and the grass reach a little less far, to 0.7 (nx_pace.c); 0: always as far */
+	{ "HALO3_XBOX_GOVERNOR", "1" },
+	/* (build 102) a bullet's or a blast's mark that would be less than this many pixels across is not made (0: made) */
+	{ "HALO3_XBOX_SMALL_DECALS", "6" },
+	/* (build 102) an object less than this many pixels across is not drawn (0: drawn) */
+	{ "HALO3_XBOX_SMALL_OBJECTS", "4" },
+	/* (build 102) a model gives way to its simpler one at this share (hundredths) of its tag's distance: 480 lines are
+	three quarters of the 640 the distances were chosen for (100: at the tag's distance) */
+	{ "HALO3_XBOX_MODEL_LOD", "75" },
 	/* the first person arms' hand-on-the-weapon adjustment (first_person_weapons.cpp's override): 0 off */
 	{ "HALO3_XBOX_FP_IK", "1" },
 	/* the field of view a profile has until it chooses one in Settings > Game Controls > FIELD OF VIEW (xbox_fov.c):

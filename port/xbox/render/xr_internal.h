@@ -397,6 +397,8 @@ void xr_state_alpha_test(long reference);
 void xr_state_combine(int combine, int textured);
 /* the stage constants XR_COMBINE_CHANGE_COLOR_2 and _4 multiply by: two or four colours */
 void xr_state_combine_change_colors(int count, const float colors[4][3]);
+/* (build 102) XR_COMBINE_THREE_CHANNEL's colours: the red's, the green's and the blue's (0 to 1; the sum is doubled) */
+void xr_state_combine_channels(const float colors[3][3]);
 /* (build 93) XR_COMBINE_CHUD_SIMPLE's colours: primary, secondary, highlight (red, green, blue, 0 to 1) */
 void xr_state_combine_chud_colors(const float colors[3][3]);
 /* binds the texture to the stage (NULL: none) with its filter and addressing */
@@ -592,6 +594,8 @@ struct xr_mesh
 	const struct xr_texture *change_texture;
 	int change_count;                   /* 2 or 4 */
 	float change_colors[4][3];
+	/* (build 102) XR_COMBINE_THREE_CHANNEL: what the first texture's red, green and blue each add, half of it */
+	float channel_colors[3][3];
 	float change_scale[2], change_shift[2];   /* its own transform of the texture coordinates */
 	/* (mpvis: h3_particle_alpha.py) or an alpha map at the first texture's coordinates (XR_COMBINE_ALPHA_MAP and
 	the like): only with a colour a vertex, no lightmap, and both textures addressed alike (else the first alone) */
@@ -641,13 +645,14 @@ struct xr_mesh
 
 /* (build 98) the view's dynamic lights, the strongest first (xr_game_lights): where, the colour in the display's terms
 (half of what a surface at the light takes), and the distance at which exp(-1) of it is left */
-#define XR_LAMP_MAXIMUM 4
+#define XR_LAMP_MAXIMUM 8
+#define XR_LAMP_LEVEL_MAXIMUM 4        /* of those that light the level: a pass each */
 struct xr_lamp
 {
 	float position[3], color[3], reach;
 };
 extern struct xr_lamp xr_lamps[XR_LAMP_MAXIMUM];
-extern int xr_lamp_count;
+extern int xr_lamp_count, xr_lamp_level_count;
 /* since the last call: the polish's draws, those without normals, the lights' draws and their indices */
 void xr_mesh_pass_statistics(unsigned long *gloss, unsigned long *gloss_refused, unsigned long *lamp, unsigned long *lamp_indices);
 /* (xr_shadows.h) HALO3_XBOX_SHADOWS=stencil; a view begins (on: with shadows, if the setting is); its shadows, after its
@@ -671,6 +676,8 @@ int xr_fog_active(void);
 const float *xr_fog_constants(void);
 unsigned long xr_fog_at(const float *point);
 unsigned long xr_fog_sky(const float *direction, unsigned long background);
+/* (build 102) how much of the sky the whole air lets through in a direction (unit), 0 to 1 (1 without fog) */
+float xr_fog_sky_through(const float *direction);
 /* the views the atmosphere was given so far (a new view: a new number) */
 unsigned long xr_fog_view(void);
 

@@ -754,6 +754,44 @@ void xr_state_combine_chud_colors(const float colors[3][3])
 	}
 	xr_push_end(p);
 }
+/* (build 102) XR_COMBINE_THREE_CHANNEL's stage constants: stage 0 the dot products' (1, 0, 0) and (0, 1, 0), stage 1
+the red's and the green's colours, stage 2 the blue's */
+void xr_state_combine_channels(const float colors[3][3])
+{
+	unsigned long factors[2][8], packed[3], *p;
+	int stage, index, channel;
+
+	for (index = 0; index < 3; index++)
+	{
+		packed[index] = 0xFFUL << 24;
+		for (channel = 0; channel < 3; channel++)
+		{
+			float value = colors[index][channel];
+
+			value = !(value > 0.0f) ? 0.0f : value > 1.0f ? 1.0f : value;
+			packed[index] |= (unsigned long)(value * 255.0f + 0.5f) << (16 - 8 * channel);
+		}
+	}
+	memset(factors, 0, sizeof(factors));
+	factors[0][0] = 0xFFFF0000UL;
+	factors[1][0] = 0xFF00FF00UL;
+	factors[0][1] = packed[0];
+	factors[1][1] = packed[1];
+	factors[0][2] = packed[2];
+	if (state.factors_known && !memcmp(factors, state.factors, sizeof(factors)))
+		return;
+	memcpy(state.factors, factors, sizeof(factors));
+	state.factors_known = 1;
+	p = xr_push_begin(18);
+	for (index = 0; index < 2; index++)
+	{
+		p[0] = XR_METHOD(8, index ? NV097_SET_COMBINER_FACTOR1 : NV097_SET_COMBINER_FACTOR0);
+		for (stage = 0; stage < 8; stage++)
+			p[1 + stage] = factors[index][stage];
+		p += 9;
+	}
+	xr_push_end(p);
+}
 /* XR_COMBINE_LIGHTMAP's second stage: 2 * R0 * colour; the alpha is R0's (times one) */
 static const unsigned long lightmap_second[4] = { 0x0C040000UL, 0x1C300000UL, 0x000100C0UL, 0x000000C0UL };
 
@@ -813,6 +851,29 @@ void xr_state_combine(int combine, int textured)
 		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_ICW + 8, 0);
 		p = xr_push1(p, NV097_SET_COMBINER_COLOR_OCW + 8, 0x00000C00UL);
 		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_OCW + 8, 0);
+		p = push_final(p, 0x00001C80UL);
+		xr_push_end(p);
+		return;
+	}
+	/* (build 102) a glow of three channels (Halo's "3 channel self illumination"): the map's red, green and blue each
+	times a colour, summed, twice over. Stage 0: R0 = T0.(1, 0, 0), R1 = T0.(0, 1, 0), R0.a = T0's blue; stage 1: R0 =
+	R0 * colour 0 + R1 * colour 1; stage 2: R0 = 2 * (R0 * one + R0.a * colour 2), R0.a = one */
+	if (combine == XR_COMBINE_THREE_CHANNEL)
+	{
+		p = xr_push_begin(29);
+		p = xr_push1(p, NV097_SET_COMBINER_CONTROL, 3UL | 0x1000UL | 0x10000UL);
+		p = xr_push1(p, NV097_SET_COMBINER_COLOR_ICW, 0x08010802UL);
+		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_ICW, 0x08300000UL);
+		p = xr_push1(p, NV097_SET_COMBINER_COLOR_OCW, 0x000030CDUL);
+		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_OCW, 0x000000C0UL);
+		p = xr_push1(p, NV097_SET_COMBINER_COLOR_ICW + 4, 0x0C010D02UL);
+		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_ICW + 4, 0);
+		p = xr_push1(p, NV097_SET_COMBINER_COLOR_OCW + 4, 0x00000C00UL);
+		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_OCW + 4, 0);
+		p = xr_push1(p, NV097_SET_COMBINER_COLOR_ICW + 8, 0x0C201C01UL);
+		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_ICW + 8, 0x30300000UL);
+		p = xr_push1(p, NV097_SET_COMBINER_COLOR_OCW + 8, 0x00010C00UL);
+		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_OCW + 8, 0x000000C0UL);
 		p = push_final(p, 0x00001C80UL);
 		xr_push_end(p);
 		return;

@@ -183,10 +183,14 @@ extern "C" int xr_game_sky_is_gradient(void);
 extern "C" int xr_game_sky_layers(void);               // (HALO3_XBOX_SKY=layers: port/xbox/render/SKY.md)
 extern "C" const void *port_xbox_sky_materials;        // (render_mesh.cpp's hook)
 extern "C" void xr_game_sky_gradient(float forward_up);
+extern "C" void xr_game_sky_panorama(const void *texture_header);   // (build 102)
+extern "C" void xr_game_sky_object_colors(unsigned long colors);
+extern "C" const void *port_xbox_sky_picture(long object_index, unsigned long *colors);    // (render_mesh.cpp)
 // (build 84) the view's atmosphere and the camera the sky is painted for (port/xbox/render/xr_game.h)
 extern "C" void xr_game_atmosphere(const float *values, int valid, const float *eye, const float *forward, float exposure);
 extern "C" void xr_game_sky_camera(const float *forward, const float *up, float vertical_field_of_view, float aspect);
-extern "C" void xr_game_lights(const float *lights, long count, float exposure);
+extern "C" void xr_game_lights(const float *lights, long count, float exposure, long cutscene);
+bool cinematic_in_progress();
 extern "C" void xr_game_shadows(void);
 extern "C" void port_xbox_render_water();   // (render_water.cpp's hook)
 extern "C" void xr_game_particles_draw(const float *eye, const float *forward, const float *left, const float *up, float seconds);
@@ -546,6 +550,26 @@ void __tls_set_g_render_object_globals(void *globals)
   g_render_object_globals = (s_render_object_globals *)globals;
 }
 
+#ifdef PORT_XBOX_RENDER
+// (build 102) the BSP of each context's object: its root's place (a carried object's own is not kept up to date)
+static signed char port_xbox_context_bsp[1024];
+static void port_xbox_context_place(long context_index, long object_index)
+{
+    long bsp = -1;
+    if (context_index < 0 || context_index >= 1024)
+        return;
+    for (long depth = 0; object_index != NONE && depth < 8; depth++)
+    {
+        const object_datum *object = object_get(object_index);
+        if (!object)
+            break;
+        bsp = object->location.cluster_reference.bsp_index;
+        object_index = object->parent_object_index;
+    }
+    port_xbox_context_bsp[context_index] = (signed char)bsp;
+}
+#endif
+
 static __forceinline long render_objects_add_object_render_context()
 {
   s_render_object_globals *globals = g_render_object_globals;
@@ -562,6 +586,9 @@ static __forceinline long render_objects_add_object_render_context()
     context->lighting = 0;
     context->shader_extern_info = 0;
     context_index = globals->object_count++;
+#ifdef PORT_XBOX_RENDER
+    port_xbox_context_bsp[context_index] = -1;
+#endif
   }
   return context_index;
 }
@@ -1079,6 +1106,9 @@ void c_object_renderer::render_object_context_mesh_part(s_context_mesh_part *mes
       mesh_part->object_info->shader_extern_info);
 }
 
+#ifdef PORT_XBOX_RENDER
+extern "C" bool port_xbox_material_draws(const geometry_material *materials, long material_index, long mode);   // render_mesh.cpp
+#endif
 // @address 0x469e98 render_objects_render_clipped_mesh_part
 extern "C" void render_objects_render_clipped_mesh_part(s_context_mesh_part *part, long p1, long p2, long entry_point)
 {
@@ -1086,6 +1116,12 @@ extern "C" void render_objects_render_clipped_mesh_part(s_context_mesh_part *par
       (render_model_definition *)tag_get(0, part->object_info->definition_index);
   s_render_geometry *entries = &definition->render_geometry;
   s_mesh *entry = &((s_mesh *)entries->meshes.address)[part->mesh_index];
+#ifdef PORT_XBOX_RENDER
+  // (build 102) nothing is drawn of this material at this entry point: its matrices and state need not be set
+  if (definition->materials.count > 0 && !port_xbox_material_draws((const geometry_material *)definition->materials.address,
+      ((s_part *)entry->parts.address)[part->part_index].material_index, p1))
+    return;
+#endif
   c_object_renderer::render_object_context_mesh_part(part, (e_entry_point)entry_point);
   if (part->object_info->cinematic_clip_plane_mask != 0) {
     D3DXPLANE *plane = g_render_clip_planes;
@@ -1120,10 +1156,15 @@ extern "C" void render_objects_render_clipped_mesh_part(s_context_mesh_part *par
 // (mpvis: h3_objlight.py) the lighting of the object context being drawn (its root object's, or the cinematic light's
 // that replaces it, as render_objects_set_lighting_constants picks it), for render_mesh.cpp's hook; NULL outside one
 extern "C" { const void *port_xbox_object_lighting = 0; }
+// (build 102) the BSP the object being drawn stands in and the one the view is in (-1: not known). A campaign zone set
+// holds several, each converted at its own exposure (coefficients_map_scale[0]: Tsavo's tunnel eight times its road's),
+// and an object's light has to be shown at the exposure of the ground under it (render_mesh.cpp, port_xbox_light_bsp)
+extern "C" { long port_xbox_object_bsp = -1; long port_xbox_view_bsp = -1; }
 // (h3_fpshade) the port's fixed exposure, for c_player_view::render below (render_mesh.cpp)
 extern "C" float port_xbox_view_exposure(void);
-static void port_xbox_object_lighting_set(const render_lighting *lighting)
+static void port_xbox_object_lighting_set(const render_lighting *lighting, long context_index)
 {
+    port_xbox_object_bsp = context_index >= 0 && context_index < 1024 ? port_xbox_context_bsp[context_index] : -1;
     const render_lighting *entry = lighting;
     if (lighting)
     {
@@ -1180,7 +1221,7 @@ extern "C" void render_objects_render_transparent_part(s_object_render_context *
   render_objects_set_lighting_constants(pass->lighting, 0, 5);
   rasterizer_set_shadow_stencil_ref(pass->stencil_index, 0, 1, 0);
 #ifdef PORT_XBOX_RENDER
-  port_xbox_object_lighting_set(pass->lighting);
+  port_xbox_object_lighting_set(pass->lighting, (long)(pass - globals->contexts));
 #endif
   render_objects_render_clipped_mesh_part(&globals->mesh_parts[part_index], 8, 4, 0);
 #ifdef PORT_XBOX_RENDER
@@ -1199,7 +1240,7 @@ extern "C" void render_objects_render_object_context(long object_index, long ent
   if (entry_point >= 5)
     render_objects_set_lighting_constants(context->lighting, 0, entry_point);
 #ifdef PORT_XBOX_RENDER
-  port_xbox_object_lighting_set(context->lighting);
+  port_xbox_object_lighting_set(context->lighting, object_index);
 #endif
 
   if (g_decorator_albedo_active != 0) {
@@ -1910,6 +1951,9 @@ extern "C" void render_objects_submit_special_hierarchy(long *visibility_object_
                 {
                     context = &g_render_object_globals->contexts[context_index];
                     context->lighting = lighting;
+#ifdef PORT_XBOX_RENDER
+                    port_xbox_context_place(context_index, object_info->object_index);
+#endif
                     context->parameters = context_parameters;
                     context->shader_extern_info = (const s_shader_extern_info *)object_info->shader_extern_info;
                     context->mesh_parts.flag = render_objects_is_first_person_object(object_info->object_index);
@@ -1933,6 +1977,9 @@ extern "C" void render_objects_submit_special_hierarchy(long *visibility_object_
             {
                 context = &g_render_object_globals->contexts[context_index];
                 context->lighting = lighting;
+#ifdef PORT_XBOX_RENDER
+                port_xbox_context_place(context_index, object_info->object_index);
+#endif
                 context->parameters = context_parameters;
                 context->shader_extern_info = (const s_shader_extern_info *)object_info->shader_extern_info;
                 context->mesh_parts.flag = render_objects_is_first_person_object(object_info->object_index);
@@ -1983,6 +2030,9 @@ extern "C" void render_objects_submit_visible_hierarchy(long first_object, long 
         }
         s_object_render_context *context = &g_render_object_globals->contexts[context_index];
         context->lighting = lighting;
+#ifdef PORT_XBOX_RENDER
+        port_xbox_context_place(context_index, root_info->object_index);
+#endif
         context->parameters = context_parameters;
         context->mesh_parts.flag = render_objects_is_first_person_object(root_info->object_index);
         render_objects_submit_primary_hierarchy(&current_index, &current_count, object_flags, context, 0, submit_flags, &special_contexts);
@@ -2157,6 +2207,12 @@ void c_object_renderer::render_object_context_instances(
                 s_part *part = &static_cast<s_part *>(mesh->parts.address)[subpart->part_index];
                 const render_model_instance_placement *instance =
                     &static_cast<const render_model_instance_placement *>(model->instance_placements.address)[instance_index];
+#ifdef PORT_XBOX_RENDER
+                // (build 102) as in render_objects_render_clipped_mesh_part
+                if (model->materials.count <= 0 ||
+                    !port_xbox_material_draws((const geometry_material *)model->materials.address, part->material_index, entry_point))
+                    continue;
+#endif
                 real_matrix4x3 node_matrix;
                 real_matrix4x3 instance_matrix;
                 s_model_skinning_matrix skinning_matrix;
@@ -2201,6 +2257,7 @@ struct render_lights_state;
 // @address 0x73a15c g_render_method_submit_cached_definition_index
 // @address 0x73a184 g_water_interaction_last_time
 
+extern "C" void port_xbox_decals_seen_by(c_player_view *view);      // (port/xbox/override/tu/blamlibxbox/decals.cpp)
 // @address 0x745cd8 g_decal_distance_inverse
 // @address 0x825d8c g_water_camera_in_water
 // @address 0x832a84 g_main_render_gpu_fence
@@ -2397,7 +2454,9 @@ static struct
     unsigned char open[256];   // its last line test's answer
     long frames, drawn, tests;
     long cursor;           // the first entry to test next frame (the tests go round when there are more than 12)
+    long budget;           // (build 102) how many of the known ones a frame (HALO3_XBOX_FLARE_TESTS; 12 as build 101)
 } port_xbox_flares = { -1 };
+extern "C" int nx_ab_phase;
 
 static unsigned long port_xbox_flare_channel(float value)
 {
@@ -2411,7 +2470,12 @@ static void port_xbox_lens_flares_render(const render_camera *camera, long view_
     {
         const char *text = port_xbox_getenv("HALO3_XBOX_LENS_FLARES");
         port_xbox_flares.enabled = !(text && *text == '0');
-        xr_log("lens flares: %s (HALO3_XBOX_LENS_FLARES)", port_xbox_flares.enabled ? "drawn" : "not drawn");
+        text = port_xbox_getenv("HALO3_XBOX_FLARE_TESTS");
+        port_xbox_flares.budget = text && *text >= '0' && *text <= '9' ? atoi(text) : 12;
+        if (port_xbox_flares.budget < 1 || port_xbox_flares.budget > 12)
+            port_xbox_flares.budget = 12;
+        xr_log("lens flares: %s (HALO3_XBOX_LENS_FLARES), %ld lines tested a frame", port_xbox_flares.enabled ? "drawn" : "not drawn",
+            port_xbox_flares.budget);
     }
     if (!port_xbox_flares.enabled)
         return;
@@ -2423,6 +2487,7 @@ static void port_xbox_lens_flares_render(const render_camera *camera, long view_
         camera->window_pixel_bounds.y1 + camera->window_offset.y,
         c_rasterizer::render_globals.width, c_rasterizer::render_globals.height);
     long tests = 0, first = port_xbox_flares.cursor, next = -1;
+    const long budget = nx_ab_phase ? port_xbox_flares.budget : 12;
     for (long step = 0; step < 256; step++)
     {
         long index = (first + step) & 255;
@@ -2445,13 +2510,22 @@ static void port_xbox_lens_flares_render(const render_camera *camera, long view_
         float target = 1.0f;
         if (!(definition->occlusion_flags & 2))
         {
-            if (tests < 12 || port_xbox_flares.open[index] == 2)
+            real_vector3d offset;
+            offset.i = flare->position.x - camera->position.x;
+            offset.j = flare->position.y - camera->position.y;
+            offset.k = flare->position.z - camera->position.z;
+            float distance = sqrtf(offset.i * offset.i + offset.j * offset.j + offset.k * offset.k);
+            // (build 102) one that is not in the picture (more than 60 degrees from its middle) is not tested, and is new
+            // again when it comes into it
+            if (budget < 12 && distance > 2.0f &&
+                offset.i * camera->forward.i + offset.j * camera->forward.j + offset.k * camera->forward.k < 0.5f * distance)
             {
-                real_vector3d offset;
-                offset.i = flare->position.x - camera->position.x;
-                offset.j = flare->position.y - camera->position.y;
-                offset.k = flare->position.z - camera->position.z;
-                float distance = sqrtf(offset.i * offset.i + offset.j * offset.j + offset.k * offset.k);
+                port_xbox_flares.seen[index] = 0.0f;
+                port_xbox_flares.open[index] = 2;
+                continue;
+            }
+            if (tests < budget || (port_xbox_flares.open[index] == 2 && (budget == 12 || tests < 12)))
+            {
                 bool open = true;
                 if (distance > 0.2f)
                 {
@@ -2465,7 +2539,7 @@ static void port_xbox_lens_flares_render(const render_camera *camera, long view_
                 }
                 port_xbox_flares.open[index] = open ? 1 : 0;
                 tests++;
-                if (tests == 12)
+                if (tests == budget)
                     next = (index + 1) & 255;
             }
             target = port_xbox_flares.open[index] == 1 ? 1.0f : 0.0f;
@@ -2588,6 +2662,7 @@ void c_player_view::render()
     // it was infinite, and every lit object (the first person's weapon and arms, players, vehicles) was drawn as
     // bright as the renderer allows wherever it stood. The port's exposure is fixed: the level's lightmap white
     // (render_mesh.cpp, port_xbox_view_exposure)
+    port_xbox_view_bsp = starting_cluster.bsp_index;
     exposure = port_xbox_view_exposure();
 #endif
     render_objects_update_clip_planes(this);
@@ -2657,12 +2732,29 @@ void c_player_view::render()
         if (!shell)
         {
             const float whole = 1.0f;
-            lights->build_simple_light_draw_list(user_index, whole);
-            xr_game_lights(lights->simple_light_data, lights->simple_light_count, port_xbox_view_exposure());
+            // (build 102) in a cutscene the lights that cast shadows on the Xbox 360 too: its scenes turn a person's own
+            // light down to a fifth and put such lamps on them, without which they stood there black
+            static long lamps = -1;
+            if (lamps < 0)
+            {
+                const char *text = port_xbox_getenv("HALO3_XBOX_CUTSCENE_LAMPS");
+                lamps = !(text && text[0] == '0');
+            }
+            const bool cutscene = lamps && cinematic_in_progress();
+            render_lights_iterate_lights(lights, lights->user_index, user_index, g_player_render_tuning.simple_lighting_pass,
+                false, true, whole, render_lights_add_simple_light);
+            // (those follow the simple ones in the list: they light people and things, not the level, whose floor the
+            // narrow cone of one burnt white)
+            const long simple = lights->simple_light_count;
+            if (cutscene)
+                render_lights_iterate_lights(lights, lights->user_index, user_index, g_player_render_tuning.simple_lighting_pass,
+                    true, false, whole, render_lights_add_simple_light);
+            xr_game_lights(lights->simple_light_data, lights->simple_light_count, port_xbox_view_exposure(),
+                cutscene ? simple : -1);
             lights->clear_simple_light_draw_list();
         }
         else
-            xr_game_lights(0, 0, 1.0f);
+            xr_game_lights(0, 0, 1.0f, -1);
     }
 #endif
     rasterizer_set_default_render_targets();
@@ -2672,6 +2764,7 @@ void c_player_view::render()
     if (g_player_render_tuning.decal_distance != 0.0f)
     {
         g_decal_distance_inverse = 1.0f / g_player_render_tuning.decal_distance;
+        port_xbox_decals_seen_by(c_player_view::get_current());     // (build 102: decals.cpp, HALO3_XBOX_SMALL_DECALS)
         c_data_iterator<s_decals_cluster_request> iterator;
         iterator.m_iterator.absolute_index = -1;
         iterator.m_iterator.index = -1;
@@ -2688,7 +2781,20 @@ void c_player_view::render()
         const point2d *sky_offset = &get_rasterizer_camera()->window_offset;
         xr_game_set_window(sky_window->x0 + sky_offset->x, sky_window->y0 + sky_offset->y, sky_window->x1 + sky_offset->x,
             sky_window->y1 + sky_offset->y, c_rasterizer::render_globals.width, c_rasterizer::render_globals.height);
+        // (build 102) the sky's own model over the gradient, as the converter painted it, and the gradient's colours for it
+        const void *sky_picture = 0;
+        unsigned long sky_colors = 0;
+        if (c_visible_items::m_items.skies.count != 0)
+            sky_picture = port_xbox_sky_picture(c_visible_items::m_items.skies.entries[0], &sky_colors);
+        static long told_skies = -1;
+        if (c_visible_items::m_items.skies.count != told_skies)
+        {
+            told_skies = c_visible_items::m_items.skies.count;
+            xr_log("the view: %ld sky objects", told_skies);
+        }
+        xr_game_sky_object_colors(sky_colors);
         xr_game_sky_gradient(rasterizer_camera.forward.k);
+        xr_game_sky_panorama(sky_picture);
     }
 #endif
     // KEPT: the albedo stage. It submits the first person models, the objects and the structure at the albedo entry

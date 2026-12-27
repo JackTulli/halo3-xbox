@@ -30,6 +30,7 @@ unsigned int g_user_interface_memory_pool_size;
 extern "C" void xbox_tags_log(const char *step, unsigned long a, unsigned long b);
 extern "C" int xbox_memory_small(void);
 extern "C" void xbox_pager_announce(const char *what, unsigned long size);
+extern "C" void xr_game_own_memory(const void *base, unsigned long size);
 // the least the pool has had free since it was made, for the console's memory lines (xbox_report_interface)
 static unsigned long g_xbox_interface_least_free = 0xffffffff;
 
@@ -102,6 +103,8 @@ extern "C" void user_interface_memory_initialize(e_map_memory_configuration conf
 #endif
     g_user_interface_memory_pool_size = pool_size + sizeof(s_memory_pool);
     g_xbox_interface_least_free = pool_size;
+    // The original Xbox (port/xbox/render/xr_bitmap.c): what is decoded into this pool is never a map's texture.
+    xr_game_own_memory(pool, pool != 0 ? (unsigned long)g_user_interface_memory_pool_size : 0);
     if (pool != 0) {
         pool->reference_tracking_disabled = true;
         pool->allocation_from_anywhere = true;
@@ -110,6 +113,7 @@ extern "C" void user_interface_memory_initialize(e_map_memory_configuration conf
 void user_interface_memory_dispose()
 {
     if (g_user_interface_memory_pool) {
+        xr_game_own_memory(0, 0);
         memory_pool_dispose(g_user_interface_memory_pool);
         g_user_interface_memory_pool = 0;
     }

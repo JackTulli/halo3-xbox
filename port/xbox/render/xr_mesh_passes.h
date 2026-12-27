@@ -8,8 +8,11 @@ Both draw a part again where it stands (their vertex programs place a vertex as 
 depth tested and not written, adding to the frame.
 */
 
-/* a direct-mapped table of parts: which of their buffer's vertices they use, and the ball around those */
+/* a table of parts: which of their buffer's vertices they use, and the ball around those. (build 104) Four places for
+each number a part's address comes to: with one, two polished parts of a frame that came to the same place worked each
+other's vertices out again every frame (the hottest loop of Snowbound's drawing). */
 #define PART_RANGES (NORMAL_LARGE_ENTRIES >= 256 ? 512 : 256)
+#define PART_RANGE_WAYS 4
 struct part_range
 {
 	const unsigned short *indices; /* NULL: free */
@@ -24,12 +27,13 @@ static struct
 	struct part_range ranges[PART_RANGES];
 	struct xr_texture *mirror, *falloff;
 	int mirror_tried, falloff_tried;
+	unsigned long next_way;        /* (part_range_of) the place given up next */
 	/* since the statistics were last read */
 	unsigned long gloss_draws, gloss_refused, lamp_draws, lamp_indices;
 } passes;
 
 struct xr_lamp xr_lamps[XR_LAMP_MAXIMUM];
-int xr_lamp_count;
+int xr_lamp_count, xr_lamp_level_count;
 
 static const unsigned long program_mesh_gloss[] =
 {
@@ -72,7 +76,9 @@ static void part_position(const struct xr_mesh *mesh, unsigned long vertex, floa
 static const struct part_range *part_range_of(const struct xr_mesh *mesh)
 {
 	const unsigned long key = (unsigned long)mesh->indices;
-	struct part_range *range = &passes.ranges[((key >> 2) ^ (key >> 11) ^ (key >> 19)) & (PART_RANGES - 1)];
+	struct part_range *const ways = &passes.ranges[(((key >> 2) ^ (key >> 11) ^ (key >> 19)) &
+		(PART_RANGES / PART_RANGE_WAYS - 1)) * PART_RANGE_WAYS];
+	struct part_range *range;
 	const unsigned short *indices = mesh->indices;
 	const unsigned long count = mesh->index_count;
 	const unsigned long check = ((unsigned long)indices[0] | ((unsigned long)indices[count / 2] << 16)) ^
@@ -81,9 +87,17 @@ static const struct part_range *part_range_of(const struct xr_mesh *mesh)
 	float least[3], most[3], point[3];
 	int axis;
 
-	if (range->indices == indices && range->vertices == mesh->vertices && range->index_count == count &&
-		range->check == check)
-		return range;
+	for (range = ways; range < ways + PART_RANGE_WAYS; range++)
+	{
+		if (range->indices == indices && range->vertices == mesh->vertices && range->index_count == count &&
+			range->check == check)
+			return range;
+	}
+	/* (the free places first, then each in turn) */
+	for (range = ways; range < ways + PART_RANGE_WAYS && range->indices; range++)
+		;
+	if (range == ways + PART_RANGE_WAYS)
+		range = ways + (passes.next_way++ & (PART_RANGE_WAYS - 1));
 	for (i = 0; i < count; i++)
 	{
 		const unsigned long index = indices[i];
@@ -499,7 +513,7 @@ static void lamp_passes(const struct xr_mesh *mesh, const unsigned long *base_fo
 	if (!range || !texture)
 		return;
 	part_ball(mesh, range, centre, &radius);
-	for (index = 0; index < xr_lamp_count; index++)
+	for (index = 0; index < xr_lamp_level_count; index++)
 	{
 		const struct xr_lamp *lamp = &xr_lamps[index];
 		const float x = lamp->position[0] - centre[0], y = lamp->position[1] - centre[1], z = lamp->position[2] - centre[2];

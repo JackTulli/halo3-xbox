@@ -72,6 +72,7 @@
 #include "effects/decals_allocators.h"
 #include "structures/preplaced_decal_types.h"
 #include "render/views/player_view_types.h"
+#include "render/render_camera_projection.h"
 #include "memory/lruv_block_types.h"
 #include "geometry/render_geometry_parts.h"
 #include "geometry/render_geometry_types.h"
@@ -2540,12 +2541,48 @@ static __forceinline void decals_cluster_reference_initialize(s_cluster_referenc
         *reference = value;
 }
 
+// (port/xbox, build 102) HALO3_XBOX_SMALL_DECALS=6 (the default): a mark made during play (a bullet's, a scorch) that would be
+// less than this many pixels across in every view, or past the distance it fades out at, is not made: its mesh is cut from
+// the level's surfaces with rays and searches, which took a tenth of the render thread's time in a large fight. 0: all are
+extern "C" int nx_ab_phase;
+extern "C" char *port_xbox_getenv(const char *name);
+static c_player_view *s_port_xbox_decal_views[4];   // the last four views drawn
+extern "C" void port_xbox_decals_seen_by(c_player_view *view)
+{
+    static unsigned long next;
+    s_port_xbox_decal_views[next++ & 3] = view;
+}
+static bool port_xbox_decal_is_small(const s_decals_system_definition *definition, const real_point3d *point)
+{
+    static float pixels = -1.0f;
+    if (pixels < 0.0f)
+    {
+        const char *text = port_xbox_getenv("HALO3_XBOX_SMALL_DECALS");
+        long value = 0;
+        for (; text && *text >= '0' && *text <= '9'; text++)
+            value = value * 10 + (*text - '0');
+        pixels = (float)value;
+    }
+    if (pixels <= 0.0f || !nx_ab_phase || !s_port_xbox_decal_views[0])
+        return false;
+    for (long index = 0; index < 4; index++)
+    {
+        const c_player_view *view = s_port_xbox_decal_views[index];
+        if (view && decals_camera_distance(point, &view->rasterizer_camera.position) * g_decal_distance_inverse < definition->far_distance &&
+            render_camera_compute_projected_diameter(&view->render_projection_state, point, definition->radius_max) >= pixels)
+            return false;
+    }
+    return true;
+}
+
 // @address 0x22f218 decal_system_create
 extern "C" long decal_system_create(unsigned char type, long system_index, long definition_index, long ignore_object_index, bool preplaced,
     const real_point3d *point, const real_vector3d *forward, const real_vector3d *up)
 {
     const s_decals_system_definition *definition = s_decals_system_definition::get(definition_index);
     system_index = NONE;
+    if (!preplaced && port_xbox_decal_is_small(definition, point))      // (build 102)
+        return NONE;
     unsigned long count = *decals_get_current_system_count(preplaced);
     if (count < (preplaced ? 448UL : 256UL)
         && (preplaced || count + 1 <= g_effect_budget_limits->table->blocks[13].limits[(unsigned char)type].maximum_count))

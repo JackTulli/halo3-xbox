@@ -265,8 +265,8 @@ void xr_game_atmosphere(const float *values, int valid, const float *eye, const 
 	fog.sea = values[21];
 	fog.height_p = values[22] > 0.01f ? values[22] : 0.01f;
 	fog.height_m = values[23] > 0.01f ? values[23] : 0.01f;
-	fog.beta_m = luminance(values + 8) * density_setting();
-	fog.beta_p = luminance(values + 11) * density_setting();
+	fog.beta_m = luminance(values + 8) * density_setting() * xr_game_level_fog_density();
+	fog.beta_p = luminance(values + 11) * density_setting() * xr_game_level_fog_density();
 	if (fog.beta_m < 0.0f)
 		fog.beta_m = 0.0f;
 	if (fog.beta_p < 0.0f)
@@ -428,6 +428,11 @@ unsigned long xr_fog_at(const float *point)
 	light_toward(direction, color);
 	return (channel_byte(through) << 24) | (channel_byte(color[0]) << 16) | (channel_byte(color[1]) << 8) |
 		channel_byte(color[2]);
+}
+
+float xr_fog_sky_through(const float *direction)
+{
+	return fog.active ? transmittance(direction, fog.thickness - fog.bias) : 1.0f;
 }
 
 unsigned long xr_fog_sky(const float *direction, unsigned long background)
