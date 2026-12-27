@@ -16,7 +16,7 @@ Download the **disc converter** from the [releases](https://github.com/JackTulli
 program with a window: give it your Halo 3 for Xbox 360 disc image, choose your console (128 MB, or a stock
 64 MB), and it converts every map and sound bank and writes a disc image for xemu (or to burn), a folder for the
 console's hard disk, or both. It runs on Windows (unzip, run `Halo3XboxConverter.exe`), Linux and macOS
-(`python3 Halo3XboxConverter.py`). The whole game takes 2 to 3 hours and about 7.5 GB of free space (multiplayer
+(`python3 Halo3XboxConverter.py`). The whole game takes about 3 hours and about 7.5 GB of free space (multiplayer
 alone: under an hour and 3 GB). No game data comes with it.
 
 <img src="port/xbox/converter/screenshot.png" alt="The disc converter's window" width="560">
@@ -32,6 +32,19 @@ alone: under an hour and 3 GB). No game data comes with it.
 | Sierra 117 | Crow's Nest |
 | ![The Ark](port/xbox/screenshots/the-ark.jpg) | ![The Covenant](port/xbox/screenshots/the-covenant.jpg) |
 | The Ark | The Covenant |
+| ![The Epilogue: the ceremony](port/xbox/screenshots/epilogue-ceremony.jpg) | ![The Epilogue: Lord Hood](port/xbox/screenshots/epilogue.jpg) |
+| The Epilogue: the ceremony | The Epilogue: Lord Hood |
+
+The campaign on a stock 64 MB console:
+
+| | |
+|---|---|
+| ![The Covenant at 64 MB](port/xbox/screenshots/64mb-the-covenant.jpg) | ![The Ark at 64 MB](port/xbox/screenshots/64mb-the-ark.jpg) |
+| The Covenant | The Ark |
+| ![Crow's Nest at 64 MB](port/xbox/screenshots/64mb-crows-nest.jpg) | ![Sierra 117 at 64 MB](port/xbox/screenshots/64mb-sierra-117.jpg) |
+| Crow's Nest | Sierra 117 |
+
+All pictures are from the emulator, at the 640x480 pixels a console draws.
 
 ## What works
 
@@ -74,7 +87,7 @@ Multiplayer on a 128 MB console:
 | ![Snowbound](port/xbox/screenshots/snowbound.jpg) | ![Guardian](port/xbox/screenshots/guardian.jpg) |
 | Snowbound | Guardian |
 
-On a stock 64 MB console:
+Multiplayer on a stock 64 MB console:
 
 | | |
 |---|---|
@@ -134,16 +147,16 @@ python3 h3x_resources.py $R/010_jungle.map ../../../local/h3x/010_jungle.map --j
   "--side=ui\halox\common\common_bitmaps\emblems=32" \
   "--side=ui\halox\start_menu\panes\common\start_menu_emblems_ui=32" \
   --drop-flocks "--drop=objects\characters\dervish\fp\*" \
-  @look/b102/010_jungle.args @look/tier_a.args --geometry-strip all --geometry-light-words 1 --half-pairs none \
+  @look/b102/010_jungle.args @look/b105/rich.args @look/tier_a.args --geometry-strip all --geometry-light-words 1 --half-pairs none \
   --lightmap-exposure=camera --lightmap-k-scale=0.56 --sky-panorama=2048x256 --sky-eye=-9,175,5 \
-  --sky-skip=skydome,sky_dome,fx_,lightning --drop-painted-skies
+  --sky-skip=skydome,sky_dome,fx_,lightning --drop-painted-skies --fp-budget=3 --policy=terrain=512
 python3 h3x_sound.py $R/010_jungle.map ../../../local/h3x/010_jungle.h3s
 ```
 
 [port/xbox/tools/H3X_RESOURCES.md](port/xbox/tools/H3X_RESOURCES.md) explains the converter and its checkers
 (`h3x_verify.py`, `h3x_swapcheck.py`, `h3x_nativecheck.py`, `h3x_geometry_check.py`).
 [port/xbox/tools/look](port/xbox/tools/look) has the option sets for the main menu, the multiplayer maps and the
-campaign on 128 MB. A 64 MB console's maps are converted without them ([SMALL_CONSOLE.md](port/xbox/SMALL_CONSOLE.md)).
+campaign. A 64 MB console's multiplayer maps are converted with their own ([SMALL_CONSOLE.md](port/xbox/SMALL_CONSOLE.md)).
 
 ### Packing a disc
 
