@@ -7,6 +7,7 @@
                 overlap tail comes from a flush. (h3s_decode_stream: one stream of a multi-stream sound;
                 h3s_decode_folded: a quad or 5.1 sound's streams folded to stereo.)
    h3s_resample float PCM from one rate to another (windowed sinc, 16 taps a side, cut off below the lower Nyquist).
+   h3s_radio    a line as it sounds over the game's radio.
    h3s_adpcm    16-bit IMA ADPCM in the console's block layout (port/xbox/src/nx_sound.c decodes it): 64 frames a
                 block; a block holds, for each channel in turn, 4 bytes of state (the sample before the block,
                 little-endian int16, then the step index, then 0) and 32 bytes of 4-bit codes, low nibble first.
@@ -249,6 +250,72 @@ long h3s_resample(const float *in, long count, double rate_in, double rate_out, 
 		out[n] = (float)sum;
 	}
 	return produced;
+}
+
+/* A line as it sounds over the radio, in place, at 48 kHz: the game's radio effect (sound_xaudio_xenon.cpp,
+c_xaudio_reverb_voice_effect with the settings its environment voice is made with), sample by sample: brought to an even
+level (a 5 ms average) for a curve that bends its peaks, the line's own level given back, 1.6 times; then its equalizer
+(radio_qn, sdk/audio/waves_bypass.c: low cut 1037 Hz, a bell of 3 dB at 2327 Hz, high cut 5301 Hz). */
+void h3s_radio(float *samples, long count)
+{
+	static const double band[3][3] = { { 4, 1037.0, 0.0 }, { 0, 2327.0, 2.7 }, { 3, 5301.0, 0.0 } };
+	const double x = -0.33, y = 0.54, z = 0.54, knee = 0.88, most = 1.26, level = 0.57;
+	const double below = x * x * x * x - (x * x * x * 3 + x * z * 8) - x * z * z * 8 - x * x * x * z * 3 +
+		((z * 2 + 11) * z + 2) * x * x + z * z * 6;
+	const double c4 = (y * 3 + (y * z * 3 + (x * 4 - z * 3 - 3) - x * y * 4)) / below * -0.5;
+	const double c3 = (x * x * 3 + (y * z * 2 + (y * z * z * 2 - z * z * 2) - z * 2 - x * x * y * 3) + y * 2 - 2) / below;
+	const double c2 = (x * 9 + (y * z * 8 + (x * z * 9 + ((y * 8 - 8) * z * z - x * y * z * 9) - z * 8) - x * y * 9) - 8 +
+		y * 8) / below * x * -0.5;
+	const double c1 = ((z * 2 + 2) * x * x * y * z + ((y * 2 + x * x * y) * x * x + (x * x * z * 9 - x * z * z * 8) -
+		x * x * x * y * 3) - x * x * x * y * z * 3 - x * z * 8 + z * z * 6) / below;
+	double before[256] = { 0 }, after[256] = { 0 }, sum_before = 0.0, sum_after = 0.0;
+	long n;
+	int k;
+
+	for (n = 0; n < count; n++)
+	{
+		const int at = (int)(n & 255);
+		double sample = samples[n], size, bent, average, now;
+
+		sum_before += fabs(sample) - before[at];
+		before[at] = fabs(sample);
+		average = sum_before / 256.0;
+		size = fabs(level / (average + 0.0001) * sample);
+		bent = ((c4 * size + c3) * size + c2) * size * size + c1 * size;
+		bent = bent > most ? most : bent;
+		sample *= size > 0.0 ? (knee + 1.0) * bent / size : 0.0;
+		sum_after += fabs(sample) - after[at];
+		after[at] = fabs(sample);
+		now = sum_after / 256.0;
+		samples[n] = (float)(now > 1e-9 ? sample * average / now * 1.6 : 0.0);
+	}
+	for (k = 0; k < 3; k++)
+	{
+		const double w = 2.0 * M_PI * band[k][1] / 48000.0, s = sin(w), c = cos(w);
+		double b0, b1, b2, a0, a1 = -2.0 * c, a2, x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0;
+
+		if (band[k][0] == 0.0)
+		{
+			const double a = pow(10.0, 3.0 / 40.0), alpha = s / (2.0 * band[k][2]);
+
+			b0 = 1.0 + alpha * a, b1 = a1, b2 = 1.0 - alpha * a, a0 = 1.0 + alpha / a, a2 = 1.0 - alpha / a;
+		}
+		else
+		{
+			const double alpha = s * sqrt(0.5);
+
+			b0 = b2 = band[k][0] == 3.0 ? (1.0 - c) * 0.5 : (1.0 + c) * 0.5;
+			b1 = band[k][0] == 3.0 ? 2.0 * b0 : -2.0 * b0;
+			a0 = 1.0 + alpha, a2 = 1.0 - alpha;
+		}
+		for (n = 0; n < count; n++)
+		{
+			const double in = samples[n], out = (b0 * in + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2) / a0;
+
+			x2 = x1, x1 = in, y2 = y1, y1 = out;
+			samples[n] = (float)out;
+		}
+	}
 }
 
 static const int step_table[89] = {

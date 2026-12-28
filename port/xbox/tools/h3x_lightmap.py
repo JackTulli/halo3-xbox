@@ -22,14 +22,15 @@ What is written in its place, for every image of the coefficients bitmap: a 2D t
     It is written into the map as coefficients_map_scale[0] = 4 / k, so that coefficient0 =
     t * scale[0]: the console's renderer scales per-vertex lighting and probes by the same k.
     Valhalla's lightmap is not spread wide: a sunlit texel is t = 0.75 to 0.85 (0.88 to 0.92 as
-    a texel), a shadow 0.1 to 0.3. So the texture is nearly the display's light as it stands,
-    and the factor that makes the 90th percentile of the lit texels exactly 1 is written as
-    coefficients_map_scale[1] (1.085 for Valhalla): base * texel * scale[1], not * 4.
+    a texel), a shadow 0.1 to 0.3. So the texture is nearly the display's light as it stands.
+    coefficients_map_scale[1] is 1: until 2026-12-28 it was the factor that brought the 90th
+    percentile of the lit texels to 1, which undid the exposure k was chosen for (a dark area came
+    out as bright as a sunny one); the renderer does not read it any more.
   - gamma: the base maps the renderer multiplies it with are stored gamma-encoded, and so is
     the picture it draws; a product of two encoded values is the encoded product of the two
     lights, so the light must be encoded the same way. It also gives the shadows most of the
     code values, which a 5:6:5 texture needs. For a vertex or a probe the same light is
-    min(1, k * coefficient0 / 4) ^ (1 / gamma) * scale[1].
+    min(1, k * coefficient0 / 4) ^ (1 / gamma).
   - texels of the lightmap no surface uses (both alphas 0) take no part in the reduction and
     are filled from their neighbours afterwards, so that filtering at the edge of a chart does
     not pull in black.
@@ -348,11 +349,7 @@ def bake_image(texture, primary, scale, options, log, label, exposure=None, scal
         f"{at(0.9):.3f} / {at(0.99):.3f}; as texels (gamma {options.lightmap_gamma:g}): {at(0.5) ** gamma:.3f} / {at(0.75) ** gamma:.3f} / "
         f"{at(0.9) ** gamma:.3f} / {at(0.99) ** gamma:.3f}")
     log("   t in tenths, share of the lit texels: " + " ".join(f"{b * 100.0 / total:.0f}%" for b in bins))
-    sunlit = at(0.9) ** gamma
-    multiplier = 1.0 / sunlit if sunlit > 0 else 1.0
-    log(f"   the texel of the 90th percentile (a sunlit surface) is {sunlit:.3f}: multiply texels by {multiplier:.3f} for it to be 1; "
-        f"written as scale[1]")
-    return b"".join(out), width, height, count, h3x_native.format_word(name), (k, multiplier), picture
+    return b"".join(out), width, height, count, h3x_native.format_word(name), k, picture
 
 
 def apply(m, parts, retail, options, log, cuts=()):
@@ -368,7 +365,7 @@ def apply(m, parts, retail, options, log, cuts=()):
     by_segment = {(part.segment, part.tier): part for part in parts}
     by_resource = {cut.resource: cut for cut in cuts}
     patches = []
-    baked = {}       # coefficients bitmap tag -> (k, the renderer's multiplier)
+    baked = {}       # coefficients bitmap tag -> k
     lit = {}         # the lightmap's render geometry resource -> k
     stood_in = set()
     number = 0
@@ -431,12 +428,12 @@ def apply(m, parts, retail, options, log, cuts=()):
                     baked[index] = k
             if baked.get(index) is None:
                 continue
-            # coefficient0 = t * scale[0]; texel * scale[1] = 1 on a sunlit surface
-            patches.append((o + 8, struct.pack(">f", 4.0 / baked[index][0])))
-            patches.append((o + 8 + 0x18, struct.pack(">f", baked[index][1])))
+            # coefficient0 = t * scale[0]
+            patches.append((o + 8, struct.pack(">f", 4.0 / baked[index])))
+            patches.append((o + 8 + 0x18, struct.pack(">f", 1.0)))
             handle = m.u32(o + 0x130 + 0x7C)
             if handle != 0xFFFFFFFF:
-                lit[handle & 0xFFFF] = baked[index][0]
+                lit[handle & 0xFFFF] = baked[index]
             # the dominant light bitmap: one black block
             index = dominant & 0xFFFF
             if dominant != 0xFFFFFFFF and index in by_tag and index not in stood_in:

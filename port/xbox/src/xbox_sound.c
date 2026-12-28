@@ -86,6 +86,7 @@ int xbox_pool_leaves_low_memory(void);
 #define STREAM_SMALL 2
 #define STREAM_FULL 4
 #define STREAM_PRIORITY_SHIFT 4 /* bits 4-5 of a streamed stream's flags: its claim on a ring, 1 (ambience) to 3 */
+#define STREAM_OVER_RADIO 0x80  /* the next stream, its data right behind, is the same line over the radio */
 #define STREAM_PROMPT 0x40      /* worth playing only on time (a weapon's switch, a vehicle's door): CLAIM_PROMPT_MS */
 #define MAX_SLOTS 26            /* (a console of 128 MB: 12 at most) */
 #define REFILL_MS 300           /* a ring is read on when this much of it is left (or a quarter): a read costs the disc a
@@ -1513,6 +1514,17 @@ static int key_token(const bank_key *keys, unsigned long count, unsigned long ta
 			high = middle;
 	}
 	return 0;
+}
+
+int xbox_sound_token_radio(xbox_sound_token *token)
+{
+	if (!(token->flags & STREAM_OVER_RADIO))
+		return 0;
+	token->flags &= ~(unsigned long)STREAM_OVER_RADIO;
+	token->offset += stream_blocks(token) * 36 * token->channels;
+	token->stream++;
+	token->ticket = 0;
+	return 1;
 }
 
 int xbox_sound_token_current(const xbox_sound_token *token)

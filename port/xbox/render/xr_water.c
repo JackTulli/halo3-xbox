@@ -1036,6 +1036,7 @@ void xr_game_draw_water(const struct xr_game_water *source)
 {
 	const struct xr_viewport *viewport = xr_viewport();
 	static float gain = -1.0f, strength, speed, tile_world;
+	float light;
 	float constants[WATER_CONSTANT_END - WATER_CONSTANT_FIRST][4];
 #define CONSTANT(number) constants[(number) - WATER_CONSTANT_FIRST]
 	unsigned long formats[XR_SLOT_COUNT], offsets[XR_SLOT_COUNT];
@@ -1065,6 +1066,7 @@ void xr_game_draw_water(const struct xr_game_water *source)
 		speed = (float)setting_number("HALO3_XBOX_WATER_SPEED", 1.0, 0.0, 8.0);
 		tile_world = (float)setting_number("HALO3_XBOX_WATER_TILE", WAVE_TILE_WORLD, 0.5, 256.0);
 	}
+	light = gain * xr_game_view_light();    /* (the view's exposure) */
 	fresnel = source->fresnel < 0.0f ? 0.0f : source->fresnel > 1.0f ? 1.0f : source->fresnel;
 	if (source->sun_set)
 		sky_sun(source->sun);
@@ -1208,7 +1210,7 @@ void xr_game_draw_water(const struct xr_game_water *source)
 		xr_state_texture(3, textures.sky, XR_FILTER_LINEAR, XR_ADDRESS_CLAMP, XR_ADDRESS_CLAMP);
 		xr_state_stage_modes(0x01UL | (0x11UL << 5) | (0x11UL << 10) | (0x0CUL << 15), 0x111UL, 0UL);
 		xr_state_combiners(COMBINERS_WATER_FULL, 1, combiners_full, 0x0000000CUL, 0x00001C80UL);
-		xr_state_combiner_factors(color_word(source->color, gain), 0);
+		xr_state_combiner_factors(color_word(source->color, light), 0);
 	}
 	else
 	{
@@ -1216,7 +1218,7 @@ void xr_game_draw_water(const struct xr_game_water *source)
 		xr_state_texture(1, textures.ripple, XR_FILTER_TRILINEAR, XR_ADDRESS_WRAP, XR_ADDRESS_WRAP);
 		xr_state_texture(2, NULL, 0, 0, 0);
 		xr_state_combiners(COMBINERS_WATER_CHEAP, 2, combiners_cheap, 0x0000000CUL, 0x00001C80UL);
-		xr_state_combiner_factors(color_word(source->color, gain), 0xFF000000UL | textures.sky_color);
+		xr_state_combiner_factors(color_word(source->color, light), 0xFF000000UL | textures.sky_color);
 	}
 
 	/* ---------- the vertices and the triangles */

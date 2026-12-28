@@ -273,7 +273,7 @@ void xr_game_atmosphere(const float *values, int valid, const float *eye, const 
 		const float sum = values[8 + channel] + values[11 + channel];
 
 		/* ((build 87) times the level's own fog light, a channel: xr_game.c) */
-		scale = sum > 1e-7f ? light * xr_game_level_fog_light(channel) * values[channel] / sum : 0.0f;
+		scale = sum > 1e-7f ? light * values[channel] / sum : 0.0f;
 		fog.rayleigh[channel] = scale * values[14 + channel];
 		fog.mie[channel] = scale * values[17 + channel] * (1.0f - fog.g * fog.g);
 		if (fog.rayleigh[channel] < 0.0f)

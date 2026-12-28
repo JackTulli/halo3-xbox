@@ -447,7 +447,7 @@ class Converter:
         stamp = {"kind": kind, "map": name, "console": self.job.console, "recipe": recipes.RECIPE_VERSION,
                  "options": options}
         if kind == "bank":
-            stamp["sounds"] = 3     # (h3x_sound.py: every sound, a rate for each; banks of before are made again)
+            stamp["sounds"] = 4     # (h3x_sound.py: the radio's lines as the radio leaves them; banks of before are made again)
         if kind == "map" and recipes.map_tool(self.job.console, name) == "h3x_resources64":
             stamp["tool"] = "h3x_resources64"       # (1.0.0 made a 64 MB main menu with the wrong tools)
         if kind == "map" and self.job.console == 64 and name in dict(recipes.CAMPAIGN):

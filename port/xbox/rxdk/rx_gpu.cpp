@@ -13,6 +13,7 @@
 #include <hal/video.h>
 #include <xgraphics.h>
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -689,6 +690,52 @@ static void take_asked_screenshot(void)
         g_shot.state = capture_back_buffer_bgr(g_shot.dst, g_shot.max_bytes, g_shot.first_row, g_shot.full, &g_shot.width, &g_shot.height) ? 3 : 4;
 }
 
+/* (nx.h) The buffer the flip has just given back, before anything is drawn over it: the GPU was done with it long ago, so
+ * nothing waits. The processor reads it past its caches, one bus transaction a place. */
+static unsigned long g_picture[NX_PICTURE_ROWS * NX_PICTURE_COLUMNS];
+static int g_picture_taken;
+
+static void take_picture(void)
+{
+    static unsigned long half, reads, ticks;
+    const unsigned long start = (unsigned long)nx_microseconds();
+    IDirect3DSurface8 *surface = NULL;
+    D3DLOCKED_RECT locked;
+    unsigned long row, column;
+
+    if (!g_bb_width || !g_bb_height || FAILED(g_device->GetBackBuffer(0, D3DBACKBUFFER_TYPE_MONO, &surface)) || !surface)
+        return;
+    if (SUCCEEDED(surface->LockRect(&locked, NULL, D3DLOCK_NOOVERWRITE | D3DLOCK_READONLY | D3DLOCK_TILED)))
+    {
+        half ^= 1;
+        for (row = half; row < NX_PICTURE_ROWS; row += 2)
+        {
+            const unsigned long *line = (const unsigned long *)((const unsigned char *)locked.pBits +
+                (2 * row + 1) * g_bb_height / (2 * NX_PICTURE_ROWS) * (unsigned long)locked.Pitch);
+
+            for (column = 0; column < NX_PICTURE_COLUMNS; column++)
+                g_picture[row * NX_PICTURE_COLUMNS + column] =
+                    line[(2 * column + 1) * g_bb_width / (2 * NX_PICTURE_COLUMNS)] & 0xFFFFFFUL;
+        }
+        surface->UnlockRect();
+        g_picture_taken = 1;
+        ticks += (unsigned long)nx_microseconds() - start;
+        if (++reads == 600)
+        {
+            char line[96];
+
+            snprintf(line, sizeof(line), "halo3-xbox: display: reading the picture takes %lu microseconds a frame\n", ticks / reads);
+            nx_print(line);
+        }
+    }
+    surface->Release();
+}
+
+const unsigned long *nx_gpu_picture(void)
+{
+    return g_picture_taken ? g_picture : NULL;
+}
+
 int nx_gpu_finish(void)
 {
     if (!g_started || !g_device)
@@ -701,7 +748,23 @@ int nx_gpu_finish(void)
     D3D__DirtyFlags = 0;
     g_last_swap_fence = D3DDevice_InsertFence();
     refresh_back_buffer_info();
+    take_picture();
     return 0;
+}
+
+void nx_gpu_gamma(float exponent)
+{
+    D3DGAMMARAMP ramp;
+    char line[96];
+    int i;
+
+    if (!g_device)
+        return;
+    for (i = 0; i < 256; i++)
+        ramp.red[i] = ramp.green[i] = ramp.blue[i] = (BYTE)(255.0 * pow(i / 255.0, (double)exponent) + 0.5);
+    D3DDevice_SetGammaRamp(exponent == 1.0f ? D3DSGR_IMMEDIATE : 0, &ramp);
+    snprintf(line, sizeof(line), "halo3-xbox: display: a pixel's value to the power %ld/1000\n", (long)(exponent * 1000.0f + 0.5f));
+    nx_print(line);
 }
 
 void nx_gpu_wait_for_vblank(void)

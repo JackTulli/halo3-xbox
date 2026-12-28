@@ -577,6 +577,7 @@ struct xr_mesh
 	/* (mpvis: h3_tintgain.py) how many times brighter the converter stored that colour map (1, 2 or 4; 0 counts as
 	1): the first product is then 4 / that times T0 * T2 (xr_state_terrain_gain) */
 	int tint_gain;
+	int bright;                         /* the colour is half of what it says (xr_state_bright): a level's surface, lit past one */
 	/* (h3_terrain.py) with that colour map, the material's layers (xr_game.c, "a terrain's layers"). terrain_weights
 	(NULL: none, the one map of XR_COMBINE_TERRAIN): the renderer's texture of the blend map's weights
 	(xr_bitmap_terrain_weights), in the fourth stage at the vertex's own coordinate (terrain_weights_scale must be
@@ -708,6 +709,7 @@ void xr_state_stage_modes_release(void);
 outputs, alpha outputs: xr_core.c has how they are made), then the final combiner's two words. id names the set-up,
 so that it is sent only when another was in force; the two constant colours (0xAARRGGBB, sources 1 and 2, the same in
 every stage) are sent every time. */
+void xr_state_bright(int bright);
 void xr_state_combiners(unsigned long id, unsigned long count, const unsigned long (*stages)[4], unsigned long final0,
 	unsigned long final1);
 void xr_state_combiner_factors(unsigned long factor0, unsigned long factor1);

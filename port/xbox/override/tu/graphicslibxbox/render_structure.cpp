@@ -1741,7 +1741,7 @@ unsigned char g_breakable_surface_stencil_ref;
 //   2  a buffer of light a vertex (static_per_vertex_lighting): 20 bytes a vertex, of which the console's map
 //      converter makes the second word the lightmap's colour (h3x_lightmap.py; blue, green, red, alpha at byte 4);
 //   3  one light for the whole instance (a probe: 36 half floats, the first of each colour's nine its constant term).
-// The scales are the level lightmap's (coefficients_map_scale[0] and [1]).
+// The scale is the level lightmap's (coefficients_map_scale[0]).
 extern "C" {
 const void *xr_copy(const void *data, unsigned long bytes);   // where to draw a buffer from: port/xbox/render/xr_copies.c
 struct port_xbox_instance_light_data
@@ -1751,9 +1751,10 @@ struct port_xbox_instance_light_data
     long stride;
     long count;
     float color[3];
-    float scale0, scale1;
+    float scale0;
 };
 port_xbox_instance_light_data port_xbox_instance_light;
+float port_xbox_area_light(float scale0);     // (render_mesh.cpp)
 }
 
 static void port_xbox_instance_light_set(const s_scenario_lightmap_bsp_data *structure_lighting, const s_render_geometry *object_lighting,
@@ -1764,7 +1765,6 @@ static void port_xbox_instance_light_set(const s_scenario_lightmap_bsp_data *str
     if (!structure_lighting || instance_index < 0 || instance_index >= structure_lighting->instanced_geometry_lighting.count)
         return;
     light->scale0 = structure_lighting->coefficients_map_scale[0].scale;
-    light->scale1 = structure_lighting->coefficients_map_scale[1].scale;
     const s_structure_lighting_cluster *cluster =
         &((const s_structure_lighting_cluster *)structure_lighting->instanced_geometry_lighting.address)[instance_index];
     const c_rasterizer_vertex_buffer *buffer = NULL;
@@ -2298,7 +2298,7 @@ struct port_xbox_decorators
     float origin[3], step[3];
     float eye[3];
     float fade_scale, fade_offset;
-    float light_scale0, light_scale1;
+    float light_scale0, light_scale;
     float shade[2];
 };
 void xr_game_draw_decorators(const port_xbox_decorators *group);
@@ -2459,7 +2459,7 @@ void c_structure_renderer::render_decorators()
                 if (lighting)
                 {
                     draw.light_scale0 = lighting->coefficients_map_scale[0].scale;
-                    draw.light_scale1 = lighting->coefficients_map_scale[1].scale;
+                    draw.light_scale = port_xbox_area_light(draw.light_scale0);
                 }
                 draw.shade[0] = set->pixel_constants_13.i;
                 draw.shade[1] = set->pixel_constants_13.j;

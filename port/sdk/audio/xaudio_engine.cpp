@@ -189,7 +189,7 @@ struct s_voice {
     // the console's sound (xs_render): what each input channel reaches the two speakers with this frame (xs_stamp:
     // the frame they are of, plus one); the sound chip's voice that plays this one (-1: none) and the last block it
     // was given, of the stream xs_stream (xs_block -2: none yet); the frames a new sound may still wait for its first
-    // block; the step its pitch was worked out from
+    // block; the step its pitch was worked out from; whether its line is the one over the radio
     DWORD xs_stamp;
     float xs_gain[k_max_channels][2];
     int xs_chip;
@@ -198,6 +198,7 @@ struct s_voice {
     DWORD xs_wait;
     double xs_step;
     long xs_pitch;
+    bool xs_radio;
 #endif
 };
 
@@ -1225,10 +1226,12 @@ bool xs_source_allowed(DWORD channels)
 }
 
 // The speakers' gains (front left, front right) of each input channel of a voice this frame, after the volumes the
-// game set: a source voice's direct path only (its outputs 0, the speakers, and 4, the direct path's low-pass;
-// sound_xaudio_xenon_mix_master.cpp: 1, 2 and 5 are the reverbs' sends, 3 and 6 special effects'), on through the
-// submix voices and their volumes to the master's six channels, folded to two (the centre and rear at -3 dB each
-// side, the LFE left out).
+// game set: a source voice's direct path (its outputs 0, the speakers, and 4, the direct path's low-pass) and the radio
+// (6: all of a line heard over the radio alone, and of one whose speaker is in the level what the distance takes from
+// the direct path; without it only the static around the line is heard), sound_xaudio_xenon_mix_master.cpp: 1, 2 and 5
+// are the reverbs' sends, 3 a controller's headset. (The radio's own sound, its distortion and equalizer, is in the bank's
+// lines already: xs_choose_way.) On through the submix voices and their volumes to the master's six channels, folded to
+// two (the centre and rear at -3 dB each side, the LFE left out).
 void xs_voice_gains(s_voice *voice)
 {
     if (voice->xs_stamp == g_engine_frames + 1)
@@ -1245,7 +1248,7 @@ void xs_voice_gains(s_voice *voice)
         return;
     }
     for (DWORD r = 0; r < voice->output_count; r++) {
-        if (voice->type == k_voice_source && r != 0 && r != 4)
+        if (voice->type == k_voice_source && r != 0 && r != 4 && r != 6)
             continue;
         const s_route &route = voice->outputs[r];
         s_voice *destination = route.destination != 0 ? route.destination : g_master;
@@ -1274,6 +1277,11 @@ bool xs_token_packet(s_voice *voice, s_packet &packet, DWORD play_begin)
         token->magic != XBOX_SOUND_TOKEN_MAGIC || token->check != ~XBOX_SOUND_TOKEN_MAGIC || token->data_rate == 0)
         return false;
     packet.token = *token;
+    if (voice->packet_count == 0)
+        voice->xs_radio = false;
+    else if (voice->xs_radio)
+        xbox_sound_token_radio(&packet.token);
+    token = &packet.token;
     packet.is_token = true;
     packet.prepared = true;
     packet.bytes = sizeof(xbox_sound_token); // (nothing looks past the token for XMA frames)
@@ -1380,12 +1388,32 @@ void xs_play(s_voice *voice, const s_packet &packet, double position, double ste
     xbox_sound_prefetch(voice, &token, (unsigned long)last, 0);
 }
 
+// A line whose speaker is in the level and on the radio too is in the bank both ways (h3x_sound.py): it is the radio's
+// when that is most of what is heard of it as it starts, and stays what it was then. (An output's volume over the radio
+// reaches both speakers 1.2 times, one from a place about 0.3: xs_voice_gains.)
+void xs_choose_way(s_voice *voice)
+{
+    float place = 0.0f, radio = 0.0f;
+    for (DWORD r = 0; r < voice->output_count && r <= 6; r++)
+        if (r == 0 || r == 4 || r == 6)
+            for (DWORD k = 0; k < voice->outputs[r].count; k++)
+                (r == 6 ? radio : place) += fabsf(voice->outputs[r].entries[k].volume);
+    if (voice->xs_radio || radio * 4.0f <= place * voice->volume) // (the game has that volume in the radio's already)
+        return;
+    for (DWORD i = 0; i < voice->packet_count; i++) {
+        s_packet &packet = voice->packets[(voice->packet_head + i) % k_max_packets];
+        if (packet.is_token && xbox_sound_token_radio(&packet.token))
+            voice->xs_radio = true;
+    }
+}
+
 // One frame of a source voice of the light engine: its packets move on as they would play (callbacks and all, as
 // render_source + pull do while keeping time), and the stretches that are tokens go to the chip.
 void xs_render(s_voice *voice)
 {
     // (a sound whose first block is still being read waits for it, a while: it starts late, not without its start)
     if (voice->xs_wait != 0 && voice->packet_count != 0) {
+        xs_choose_way(voice);
         const s_packet &packet = voice->packets[voice->packet_head];
         voice->xs_wait--;
         if (g_xbox_sound && packet.is_token && xbox_sound_token_current(&packet.token)) {

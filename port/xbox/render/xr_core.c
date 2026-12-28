@@ -183,6 +183,7 @@ static struct
 	/* (mpvis: h3_tintgain.py) the terrain colour map's gain asked for, and the output shift the combiners now have */
 	int terrain_gain;
 	unsigned long combine_shift;
+	int bright, combine_bright;     /* xr_state_bright's, and what the combiners were set up with */
 	/* (build 84) the fog's mode (xr_state_fog) and the constant fog it last sent; the final combiner's second word the
 	combiners' set-up asks for, and the two words the GPU has (final_sent0 UNKNOWN: not known) */
 	int fog_mode;
@@ -202,6 +203,18 @@ static unsigned long terrain_shift(void)
 void xr_state_terrain_gain(int gain)
 {
 	state.terrain_gain = gain;
+}
+
+/* A surface lit more than the colour, one at most, can say: from here the set-ups of the level's surfaces (twice the
+texture times the colour, the lightmap's, the terrains') double once more, for a colour of half the light */
+void xr_state_bright(int bright)
+{
+	state.bright = bright;
+}
+
+static unsigned long brightened(unsigned long outputs)
+{
+	return state.bright ? (outputs & ~0x38000UL) | 0x20000UL : outputs;
 }
 
 static void forget_state(void)
@@ -780,9 +793,11 @@ void xr_state_combine(int combine, int textured)
 	if (!textured)
 		combine = XR_COMBINE_COLOR;
 	/* (mpvis: h3_tintgain.py) the terrain's set-up again when its first stage's shift is another */
-	if (state.combine == (unsigned long)combine && (combine != XR_COMBINE_TERRAIN || state.combine_shift == terrain_shift()))
+	if (state.combine == (unsigned long)combine && (combine != XR_COMBINE_TERRAIN || state.combine_shift == terrain_shift()) &&
+		state.combine_bright == state.bright)
 		return;
 	state.combine = (unsigned long)combine;
+	state.combine_bright = state.bright;
 	if (combine == XR_COMBINE_CHANGE_COLOR_2 || combine == XR_COMBINE_CHANGE_COLOR_4)
 	{
 		const unsigned long (*stages)[4] = combine == XR_COMBINE_CHANGE_COLOR_2 ? change_color_2 : change_color_4;
@@ -909,14 +924,15 @@ void xr_state_combine(int combine, int textured)
 	if (combine == XR_COMBINE_TERRAIN)
 		state.combine_shift = terrain_shift();
 	p = xr_push1(p, NV097_SET_COMBINER_COLOR_OCW, combine == XR_COMBINE_TERRAIN ?
-		(combiners[combine].color_outputs & ~0x38000UL) | state.combine_shift : combiners[combine].color_outputs);
+		(combiners[combine].color_outputs & ~0x38000UL) | state.combine_shift : combine == XR_COMBINE_MODULATE_2X ?
+		brightened(combiners[combine].color_outputs) : combiners[combine].color_outputs);
 	p = xr_push1(p, NV097_SET_COMBINER_ALPHA_OCW, combiners[combine].alpha_outputs);
 	if (combine == XR_COMBINE_LIGHTMAP)
 	{
 		/* (a stage's registers are four bytes after the stage before's) */
 		p = xr_push1(p, NV097_SET_COMBINER_COLOR_ICW + 4, lightmap_second[0]);
 		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_ICW + 4, lightmap_second[1]);
-		p = xr_push1(p, NV097_SET_COMBINER_COLOR_OCW + 4, lightmap_second[2]);
+		p = xr_push1(p, NV097_SET_COMBINER_COLOR_OCW + 4, brightened(lightmap_second[2]));
 		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_OCW + 4, lightmap_second[3]);
 	}
 	if (combine == XR_COMBINE_TERRAIN)
@@ -927,7 +943,7 @@ void xr_state_combine(int combine, int textured)
 		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_OCW + 4, terrain_second[3]);
 		p = xr_push1(p, NV097_SET_COMBINER_COLOR_ICW + 8, lightmap_second[0]);
 		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_ICW + 8, lightmap_second[1]);
-		p = xr_push1(p, NV097_SET_COMBINER_COLOR_OCW + 8, lightmap_second[2]);
+		p = xr_push1(p, NV097_SET_COMBINER_COLOR_OCW + 8, brightened(lightmap_second[2]));
 		p = xr_push1(p, NV097_SET_COMBINER_ALPHA_OCW + 8, lightmap_second[3]);
 	}
 	/* the final combiner, as the Halo CE device set it without fog: the
@@ -975,9 +991,10 @@ void xr_state_combine_terrain(int pass, unsigned long factors[2][8])
 	unsigned long stage, *p;
 
 	/* (mpvis: h3_tintgain.py) the first pass again when its second stage's shift is another */
-	if (state.combine != id || (!pass && state.combine_shift != terrain_shift()))
+	if (state.combine != id || (!pass && (state.combine_shift != terrain_shift() || state.combine_bright != state.bright)))
 	{
 		state.combine = id;
+		state.combine_bright = state.bright;
 		if (!pass)
 			state.combine_shift = terrain_shift();
 		p = xr_push_begin(8 + 8 * count);
@@ -987,7 +1004,8 @@ void xr_state_combine_terrain(int pass, unsigned long factors[2][8])
 			p = xr_push1(p, NV097_SET_COMBINER_COLOR_ICW + 4 * stage, stages[stage][0]);
 			p = xr_push1(p, NV097_SET_COMBINER_ALPHA_ICW + 4 * stage, stages[stage][1]);
 			p = xr_push1(p, NV097_SET_COMBINER_COLOR_OCW + 4 * stage, !pass && stage == 1 ?
-				(stages[stage][2] & ~0x38000UL) | state.combine_shift : stages[stage][2]);
+				(stages[stage][2] & ~0x38000UL) | state.combine_shift : !pass && stage == 3 ? brightened(stages[stage][2]) :
+				stages[stage][2]);
 			p = xr_push1(p, NV097_SET_COMBINER_ALPHA_OCW + 4 * stage, stages[stage][3]);
 		}
 		/* the final combiner: R0 (faded by the fog's mode), with R0's alpha (pass 0, as every other set-up) or T3's

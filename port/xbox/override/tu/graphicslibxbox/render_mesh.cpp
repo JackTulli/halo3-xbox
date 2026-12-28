@@ -188,7 +188,7 @@ struct port_xbox_instance_light_data
     long stride;
     long count;
     float color[3];
-    float scale0, scale1;
+    float scale0;
 };
 extern port_xbox_instance_light_data port_xbox_instance_light;
 extern long port_xbox_drawing_bsp;     // (render_structure.cpp: the BSP of the level part being drawn; h3_campaign.py)
@@ -764,8 +764,10 @@ static void port_xbox_shader_options(xr_game_mesh *draw, const c_render_method *
 // nodes last submitted, and of the material its diffuse map, its blend mode and its alpha test.
 // The level's baked light, as the console's map converter leaves it (h3x_lightmap.py): the lightmap's first image is
 // one 2D texture (the constant term of the Xbox 360's coefficients, encoded as the base maps are), to be multiplied
-// into the surface with the factor the converter put in coefficients_map_scale[1]. A map that was not converted has
+// into the surface. (The factor in coefficients_map_scale[1] is not taken: it brought every area's brightest tenth to
+// "one" and so undid the exposure the light was baked at, by up to four stops.) A map that was not converted has
 // eight layers there, which the renderer does not take: its surfaces stay unlit.
+extern "C" float port_xbox_area_light(float scale0);
 static bool port_xbox_level_lightmap(const void **texture_header, float *scale)
 {
     if (!global_scenario || global_scenario->lightmap.index == NONE)
@@ -788,14 +790,14 @@ static bool port_xbox_level_lightmap(const void **texture_header, float *scale)
         !texture_ref.valid())
         return false;
     *texture_header = texture_ref.get_d3d_texture();
-    *scale = data->coefficients_map_scale[1].scale;
+    *scale = port_xbox_area_light(data->coefficients_map_scale[0].scale);
     return true;
 }
 
 // (mpvis: h3_objlight.py) The light on an object's parts: the constant term of the light the game worked out for the
 // object (object_lights.cpp samples the level under it through geometry_sampling.cpp; render_objects.cpp's hook names it
 // while the object's parts are drawn), as a lightmap texel there would hold it (h3x_lightmap.py: min(1, c0 / scale[0])
-// ^ (1 / 2.2), times scale[1]), so that the object is as light as the level where it stands. The game's own minimum
+// ^ (1 / 2.2)), so that the object is as light as the level where it stands. The game's own minimum
 // (render_objects_set_lighting_constants: light_scale over the light's luminance) is kept.
 extern "C" const void *port_xbox_object_lighting;
 // (night render) HALO3_XBOX_OBJECT_LIGHT_LOG=1 (a test setting, off by default): 'object light: ...' lines (below)
@@ -986,12 +988,12 @@ static float port_xbox_gamma(float value)
 
 // (h3_fpshade) sh: the light's nine spherical harmonic coefficients a colour, for the renderer to shade the object's
 // surfaces by the way they face (xr_game.c, "shading"); boost: the game's minimum's factor
-// The exposure a cutscene's shot asks for (camera_fx_set_exposure): what is left of the level's light, linear.
-// render_objects_apply_cinematic_lighting has turned the actors' lamps up by as much.
+// The view's exposure over the one its level's light was baked at (render_objects.cpp, port_xbox_adapt_exposure), in stops;
+// a cutscene shot's own is in it (render_objects_apply_cinematic_lighting has turned the actors' lamps up by as much).
+extern "C" { float port_xbox_exposure_stops; }
 static float port_xbox_shot_exposure()
 {
-    const float stops = camera_fx_globals ? camera_fx_globals->exposure_offset : 0.0f;
-    return stops == 0.0f ? 1.0f : (float)pow(2.0, (double)stops);
+    return port_xbox_exposure_stops == 0.0f ? 1.0f : (float)pow(2.0, (double)port_xbox_exposure_stops);
 }
 
 static bool port_xbox_object_light_compute(float light[3], float sh[3][9], float *boost, bool first_person)
@@ -1009,8 +1011,8 @@ static bool port_xbox_object_light_compute(float light[3], float sh[3][9], float
     const s_scenario_lightmap_bsp_data *data = scenario_lightmap_find_bsp(global_scenario->lightmap.index, bsp);
     if (!data)
         return false;
-    const float scale0 = data->coefficients_map_scale[0].scale, scale1 = data->coefficients_map_scale[1].scale;
-    if (!(scale0 > 0.0f) || !(scale1 > 0.0f) || scale1 > 8.0f)
+    const float scale0 = data->coefficients_map_scale[0].scale;
+    if (!(scale0 > 0.0f))
         return false;
     const s_geometry_sample *sample = &lighting->sample;
     // (night render) the sample's terms, with a direction made up for a third-person object (above)
@@ -1048,7 +1050,7 @@ static bool port_xbox_object_light_compute(float light[3], float sh[3][9], float
     {
         float value = terms[channel] * scale / scale0;
         value = value > 0.0f ? (value < most ? value : most) : 0.0f;
-        light[channel] = port_xbox_gamma(value) * scale1;
+        light[channel] = port_xbox_gamma(value);
     }
     for (long i = 0; i < 9; i++)
     {
@@ -1131,23 +1133,46 @@ static bool port_xbox_object_light(float light[3], float sh[3][9], float *boost,
 // (h3_fpshade) The exposure the port's views carry (render_objects.cpp, c_player_view::render): the Xbox 360 measured
 // one each frame (the camera's effects and the tone curve, dropped here), and the objects' lighting still divides by it
 // (render_object_compute_light_scale: an object's minimum light, sqrt(value / exposure)). The port shows the level's
-// light as h3x_lightmap.py baked it, c0 / scale[0], times the renderer's light gain: its exposure is 1 / scale[0] of the
-// structure being drawn and that gain in linear light.
+// light as h3x_lightmap.py baked it, c0 / scale[0], times the renderer's light gain in linear light. The Xbox 360's
+// shaders make 0.282095 c0 of it and as much again of the linear terms, for a surface lit evenly from its half of the sky
+// (h3x_lightdir.py, along), times two to the exposure: that is the exposure the port's picture has, as the game counts it.
 extern "C" float xr_game_gain_exposure(void);   // (xr_game.h)
-extern "C" float port_xbox_view_exposure(void)
+static float port_xbox_view_scale(void)      // (the view's: its first BSP's)
 {
     if (!global_scenario || global_scenario->lightmap.index == NONE)
-        return 1.0f;
+        return 0.0f;
     long bsp = 0;
     while (bsp < 16 && !(g_active_structure_bsp_mask & (1ul << bsp)))
         bsp++;
     if (bsp >= 16)
-        return 1.0f;
+        return 0.0f;
     const s_scenario_lightmap_bsp_data *data = scenario_lightmap_find_bsp(global_scenario->lightmap.index, bsp);
-    if (!data)
+    const float scale0 = data ? data->coefficients_map_scale[0].scale : 0.0f;
+    return scale0 > 0.001f && scale0 < 1000.0f ? scale0 : 0.0f;
+}
+
+// What a BSP's light is multiplied by, as the display shows it, for the exposure of the whole view: each BSP's is baked at
+// an exposure of its own (up to four stops from its neighbour's), and the Xbox 360 draws all that is seen at one.
+extern "C" float port_xbox_area_light(float scale0)
+{
+    static float ratios[16], lights[16];
+    static long next;
+    const float view = port_xbox_view_scale();
+    const float ratio = view > 0.0f && scale0 > 0.001f && scale0 < 1000.0f ? scale0 / view : 1.0f;
+    if (ratio == 1.0f)
         return 1.0f;
-    const float scale0 = data->coefficients_map_scale[0].scale;
-    return scale0 > 0.001f && scale0 < 1000.0f ? xr_game_gain_exposure() * port_xbox_shot_exposure() / scale0 : 1.0f;
+    for (long i = 0; i < 16; i++)
+        if (ratios[i] == ratio)
+            return lights[i];
+    next = (next + 1) & 15;
+    ratios[next] = ratio;
+    return lights[next] = (float)pow((double)ratio, 1.0 / 2.2);
+}
+
+extern "C" float port_xbox_view_exposure(void)
+{
+    const float scale0 = port_xbox_view_scale();
+    return scale0 > 0.0f ? xr_game_gain_exposure() * port_xbox_shot_exposure() / (0.56419f * scale0) : 1.0f;
 }
 
 // (h3_terrain.py) A terrain material's layers, for the renderer to give each part of the terrain its own material's
@@ -2088,7 +2113,7 @@ static void port_xbox_render_mesh_part(const s_mesh *mesh, const s_part *part, i
             port_xbox_terrain_layers_fill(&draw, tag, postprocess, tag_index);
     }
     // An instance of the level (render_structure.cpp left what lights it): its own lightmap coordinates, a colour a
-    // vertex, or one light for all of it. The converter's light is min(1, c0 / scale0) ^ (1 / 2.2), times scale1.
+    // vertex, or one light for all of it. The converter's light is min(1, c0 / scale0) ^ (1 / 2.2).
     else if (port_xbox_instance_light.kind == 1 && port_xbox_instance_light.stride == 4 &&
         port_xbox_instance_light.count == (long)resource->get_vertex_count() &&
         port_xbox_level_lightmap(&draw.light_texture_header, &draw.light_scale))
@@ -2106,12 +2131,12 @@ static void port_xbox_render_mesh_part(const s_mesh *mesh, const s_part *part, i
         draw.light_kind = 2;
         draw.light_vertices = port_xbox_instance_light.vertices;
         draw.light_stride = port_xbox_instance_light.stride;
-        draw.light_scale = port_xbox_instance_light.scale1;
+        draw.light_scale = port_xbox_area_light(port_xbox_instance_light.scale0);
     }
     else if (port_xbox_instance_light.kind == 3 && port_xbox_instance_light.scale0 > 0.0f)
     {
         draw.light_kind = 3;
-        draw.light_scale = port_xbox_instance_light.scale1;
+        draw.light_scale = port_xbox_area_light(port_xbox_instance_light.scale0);
         for (long channel = 0; channel < 3; channel++)
         {
             float value = port_xbox_instance_light.color[channel] / port_xbox_instance_light.scale0;

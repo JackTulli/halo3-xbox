@@ -162,7 +162,7 @@ struct xr_game_mesh
 	const void *light_texture_header;
 	const void *light_vertices;
 	long light_stride;
-	float light_scale;
+	float light_scale;     /* what the light is multiplied by for the view's one exposure (render_mesh.cpp, port_xbox_area_light) */
 	/* (light_kind 2: a colour a vertex in light_vertices, four bytes (blue, green, red, alpha) in every light_stride
 	bytes: the last of the map's words, at byte 4 of 8, or its only one, at byte 0 of 4; 3: one colour for the whole part, light_color; both times light_scale) */
 	float light_color[3];
@@ -239,10 +239,15 @@ hard disk; 0 when there is no room for one */
 const void *xr_copy(const void *data, unsigned long bytes);
 /* (build 87) the map now loaded (its header's name: deadlock, guardian, ...), for the sky dome's colours */
 void xr_game_set_map(const char *name);
-float xr_game_level_fog_light(int channel);
-/* a view's exposure of its own, in stops: some shots of the cutscenes turn the level down by it (and the actors' lamps up
-by as much, so that they stay as they are in a darker place). Before the view's meshes */
-void xr_game_shot_exposure(float stops);
+/* a view's exposure, in stops: over the one its light was baked at (render_objects.cpp, port_xbox_adapt_exposure; a shot of
+a cutscene may have its own), and view: the exposure itself and the glows' (NULL: not known, all go by the first).
+Before the view's meshes */
+void xr_game_shot_exposure(float stops, const float view[2]);
+/* and what it makes of a thing nothing lights, as the display shows it */
+float xr_game_view_light(void);
+/* how bright a view's last finished picture is, as the Xbox 360's exposure measured it (stops, of linear light): its window
+(left, top, right, bottom, as parts of the screen), and the camera settings' exposure sensitivity; 0 without a picture */
+int xr_game_meter(const float window[4], float sensitivity, float *stops);
 /* the light gain (HALO3_XBOX_LIGHT_GAIN) in linear light: what it adds to the exposure the lightmap was baked at */
 float xr_game_gain_exposure(void);
 void xr_game_sky_colors(unsigned long *zenith, unsigned long *horizon);
@@ -277,7 +282,7 @@ struct xr_game_decorators
 	float origin[3], step[3];      /* a copy's position: origin + its numbers times step */
 	float eye[3];                  /* the camera */
 	float fade_scale, fade_offset; /* a copy's fade: its distance times the scale plus the offset (1 near; gone at 0.3) */
-	float light_scale0, light_scale1;   /* the level's lightmap's coefficients_map_scale[0] and [1] */
+	float light_scale0, light_scale;    /* the level's lightmap's coefficients_map_scale[0]; as a mesh's light_scale */
 	float shade[2];                /* the set's pixel_constants_13 (the shaded type's light: x + y * the sun's share) */
 };
 

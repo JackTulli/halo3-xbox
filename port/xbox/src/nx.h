@@ -307,6 +307,9 @@ lines are not drawn on it; shown again for a crash report, with the last
 lines replayed */
 void nx_print_screen_hidden(void);
 void nx_print_screen_shown(void);
+/* the text in the game's own font from here (hal/debug.h's glyphs; shell_xenon.cpp), over the whole screen: the
+start-up's squares are done */
+void nx_print_screen_font(const unsigned char (*glyphs)[16]);
 
 /* ---------- the display mode from the dashboard's settings (nx_video.c) */
 
@@ -390,6 +393,14 @@ void nx_gpu_reset(void);
 /* queues the flip to the frame just drawn at the next vertical blank and
 moves on to the next buffer; nonzero when the queue is full (try again) */
 int nx_gpu_finish(void);
+/* the video output's table, from the next frame on: a pixel's value (0 to 1) to this power; 1: as it is. The frame buffer, and
+so a picture taken of it (SHOT), is not changed */
+void nx_gpu_gamma(float exponent);
+/* the oldest finished frame (two or three back) at places spread evenly over it, a row after the other, 0x00RRGGBB; half of the
+rows are new each frame. NULL before the first */
+#define NX_PICTURE_COLUMNS 36
+#define NX_PICTURE_ROWS 20
+const unsigned long *nx_gpu_picture(void);
 void nx_gpu_wait_for_vblank(void);
 /* the same wait without the flush, for a thread other than the renderer */
 void nx_gpu_wait_for_vblank_only(void);

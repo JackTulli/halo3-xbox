@@ -442,6 +442,7 @@ void xr_fence_wait(unsigned long fence) { (void)fence; }
 void xr_log(const char *format, ...) { (void)format; }
 void xr_state_fog(int mode, unsigned long constant) { (void)mode; (void)constant; }
 void xr_state_terrain_gain(int gain) { (void)gain; }
+void xr_state_bright(int bright) { (void)bright; }
 void xr_state_overlay_program(const unsigned long *code, unsigned long count) { (void)code; (void)count; }
 void xr_state_combine_change_colors(int count, const float colors[4][3]) { (void)count; (void)colors; }
 void xr_state_combine_specular(int combine, int detail, int masked, const unsigned long reflection[3], int count,
@@ -457,7 +458,6 @@ int xr_texture_cache_vertex_space(unsigned char **memory, unsigned long *physica
 
 /* ---------- the fog (xr_fog.c, the real one), worked out by the program at a vertex and by the processor's model */
 
-float xr_game_level_fog_light(int channel) { (void)channel; return 1.0f; }
 char *port_xbox_getenv(const char *name) { (void)name; return NULL; }
 void xr_game_atmosphere(const float *values, int valid, const float *eye, const float *forward, float exposure);
 

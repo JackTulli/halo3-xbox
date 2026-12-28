@@ -21,6 +21,9 @@ void *nx_physical_alloc(unsigned long size, unsigned long physical_address, unsi
 void nx_physical_free(void *address);
 unsigned long long nx_microseconds(void);
 char *port_xbox_getenv(const char *name);
+#define NX_PICTURE_COLUMNS 36
+#define NX_PICTURE_ROWS 20
+const unsigned long *nx_gpu_picture(void);
 #endif
 STUB
 echo "#define PAGE_READWRITE 4" > stub/windows.h
@@ -42,3 +45,6 @@ clang "${FLAGS[@]}" -Wno-unused-function "$render/check/water_check.c" -o water_
 # the copies meshes are drawn from (xr_copies.c)
 clang "${FLAGS[@]}" "$render/check/copies_check.c" -o copies_check.exe -Xlinker -force:unresolved > copies_check.log 2>&1 || { cat copies_check.log; exit 1; }
 ./copies_check.exe
+# how bright a picture is, for the exposure (xr_exposure.c)
+clang "${FLAGS[@]}" "$render/check/exposure_check.c" "$render/xr_exposure.c" -o exposure_check.exe
+./exposure_check.exe

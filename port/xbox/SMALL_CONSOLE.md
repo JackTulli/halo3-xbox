@@ -1465,8 +1465,12 @@ them, and the other levels are drawn in place as before.
 
 In the emulator, all four toured through their areas and walked for a minute: no exception, nothing refused. The first picture
 of an area copies 1 to 5 MB. Walking, most new things are a few KB, the most in a frame was 1.2 MB. The log's `copies:` line
-says it every 300 frames. **Not measured: the console's drive**, on which such a copy is a read of 5 to 10 ms for each 32 KB.
-If the walk stutters, the next step is to read ahead what the engine's own visibility says the next clusters show.
+says it every 300 frames.
+
+On the console (a minute's walk in each, no exception, nothing refused): the first picture of an area takes 0.2 s (Tsavo) to
+0.6 s (The Storm: 4.2 MB in its worst frame); walking, the copies' worst frame was 23 to 65 ms. Tsavo ran at 12 to 27 frames a second,
+Floodgate at 10 to 29, The Storm at 6 to 20, Crow's Nest at 6 to 17. The stops of 2 to 7 s are the checkpoints' saves, which
+The Ark has as well.
 
 ## Six faults upstream's builds pointed at (2026-12-28)
 
@@ -1490,3 +1494,51 @@ none is upstream's code.
 
 **Tight levels, on a console**: it has 19,776 KB for the graphics, the emulator 19,136. With `HALO3_XBOX_SPLIT_TABLES_KB=384` the
 emulator has the console's. The stop's report now gives what all the required pages need (The Ark 19,308, Halo 19,232).
+
+## Voices over the radio, and how bright the display is (2026-12-28)
+
+- **Radio voices.** A line spoken over the radio leaves its voice twice: from its place (outputs 0 and 4 of the voice, the
+  front and rear submixes) and by the radio, with the distance's loss made up for (output 6, the `environment` submix, to
+  `m_radio_voice`: half to the left, half to the right). `xs_voice_gains` followed outputs 0 and 4 only, so a line that is all radio
+  (`flags` 0, most of them: 100 to 145 lines a level) was silent under the radio's static, and one that is both faded with distance.
+  It follows 6 too. The radio's effect (level, distortion, equalizer) changes a line's loudness by 0.98 to 1.03, measured on 48
+  lines, so there is no level of its own.
+- **The radio's sound** (a band of 1 to 5.3 kHz, distorted) is made when the banks are, not on the console: `h3s_radio` in
+  `tools/h3x_sound_dsp.c` is the game's own effect (`c_xaudio_reverb_voice_effect::process_samples` and the `radio_qn` equalizer).
+  A line heard over the radio alone is kept that way (22 to 145 a level); one heard from its speaker's place too (9 to 117) is kept
+  both ways, one behind the other, and the console plays the one that is most of what is heard as the line starts
+  (`xs_choose_way`). It does not change over when the speaker walks off in the middle of a line. No line's rate went up; a level's
+  bank grows by 0.2 to 3 MB on the disc, nothing in memory but 16 bytes a line kept twice.
+- **The display's curve.** The Xbox 360 shows linear light to the power 1 / (1.95 x the Brightness setting's scale)
+  (`c_rasterizer_LUT_control`); the converter and the renderer make pictures at 1 / 2.2, and they were sent as they were: middle
+  tones up to a fifth too bright, everywhere, and the Brightness setting did nothing. The rest, a power of 1.128 at the middle
+  setting, is now the video output's own table (`nx_gpu_gamma`, `D3DDevice_SetGammaRamp`), which costs nothing. The launcher gets the
+  table back as it was. A screenshot reads the frame before the table and does not show it.
+- **The light was lifted twice.** The converter bakes each area's light at an exposure of its choice, and then wrote one more factor
+  (`coefficients_map_scale[1]`) that brought the area's brightest tenth to full: it undid the choice. A dark hall came out as bright as
+  a sunny yard, 0.7 to 2.2 stops over on most levels and up to 4 in areas of Tsavo Highway and Halo, and nothing counted it. The
+  renderer no longer reads it and the converters write 1; maps made before are right as they are.
+- **One exposure a view.** Areas are baked at different exposures and a view shows several: `port_xbox_area_light` brings each to
+  that of the view's. `port_xbox_view_exposure` is now what the light really has (3.644 / (0.56419 x scale 0), in the original's
+  terms, within 0.08 stops of the converter's intent). The two haze factors fitted by hand for High Ground and Sandtrap had made up for
+  the old count, and are gone.
+- **The exposure adapts.** The game's own exposure (`c_camera_fx_values::update`: the level's target, limits and speed) runs on the
+  picture just shown: `take_picture` (`rxdk/rx_gpu.cpp`) reads 36 x 20 points of it, half of them a frame (300 us), and `xr_game_meter`
+  weighs them as the original's `exposure_downsample` shaders do. Lit surfaces follow the difference from their baked light; the sky,
+  the particles, the water and what is added to the frame follow the exposure itself; glows the camera settings' own share of it
+  (`exposure_result`). It holds while a menu or a fade is over the picture. Up to 2.5 stops up: a surface lit past one has half the
+  colour and combiners that double once more (`xr_state_bright`). `HALO3_XBOX_EXPOSURE=0` turns it off; the log says what it does
+  every ten seconds ("exposure: the picture ...").
+- **On the console (2026-12-28).** The picture settles on the level's own target where its limits let it: Crow's Nest -4.6 to -4.7 stops
+  for -4.64, The Storm -3.9 to -4.0 for -4.18, High Ground -4.8 for -4.47, Sierra 117 -4.3 for -4.32. No fault in ten runs, the frame
+  rate as it was (Sierra 117's start, old and new). Not judged against the original: the painted sky (its reference of half a stop,
+  `SKY_STOPS`, is an estimate) and cutscene shots with an exposure of their own (Crow's Nest's opening: -0.5 to 2 stops, dark).
+
+## The start-up's text (2026-12-28)
+
+- The text screen scrolled by copying the frame buffer up a line, the progress squares with it, which left them in streaks. It now keeps
+  its characters and draws the rows from them (`rxdk/rx_platform.cpp`), above the squares; it reads nothing back from the frame buffer,
+  which is write-combined and slow to read.
+- As soon as the game's font code runs (`shell_initialize`, long before the GPU starts) the text is in the game's own `fixedsys-9`,
+  from its font package by its own look-up and unpacking (`port_xbox_screen_font`), and the squares go: the steps they count are done.
+  A crash report after the GPU has started is in the small font, for its length.

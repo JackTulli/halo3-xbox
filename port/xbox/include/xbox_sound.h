@@ -31,6 +31,8 @@ int xbox_sound_small(void);
 /* the token for one of the game's sound chunks (the sound tag's absolute index and the chunk's file_offset), 1 if
    the map's bank has it */
 int xbox_sound_token_make(unsigned long tag_index, unsigned long chunk_offset, xbox_sound_token *token);
+/* the token's line as it sounds over the radio, when the bank keeps it both ways: 1 and the token is that one's from now on */
+int xbox_sound_token_radio(xbox_sound_token *token);
 /* 1 when the token is the loaded bank's */
 int xbox_sound_token_current(const xbox_sound_token *token);
 /* whether the token can start (the sound cache keeps a streamed one pending until then; any thread, no lock):

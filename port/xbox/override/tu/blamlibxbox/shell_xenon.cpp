@@ -2,6 +2,7 @@
 // @flags /TP /O2 /Oc
 // @shared_bss 0x828a1ee0..0x828a1ef8
 extern "C" void nx_log_breadcrumb(const char *stage);
+extern "C" void nx_print_screen_font(const unsigned char (*glyphs)[16]);     // (port/xbox/src/nx.h)
 // @address 0x8a1eb8 g_shell_allocator_hook
 // @address 0x7db1d8 g_shell_timing_globals
 // @address 0x96e760 g_game_state_procs
@@ -51,6 +52,8 @@ extern "C" void nx_log_breadcrumb(const char *stage);
 #include "memory/runtime_state.h"
 #include "text/font_package_types.h"
 #include "text/font_cache_internal_types.h"
+#include "text/font_cache_character_types.h"
+#include "text/font_id_types.h"
 #include "networking/tools/network_debug_dump.h"
 #include "multithreading/synchronization_types.h"
 #include "rasterizer/rasterizer.h"
@@ -367,6 +370,43 @@ void shell_halt_on_pure_virtual_call()
     ASSERT("calling pure virtual function!");
 }
 
+extern "C" long font_cache_try_and_get_metrics(unsigned long key, unsigned long flags,
+    const s_font_cache_character_metrics **out_character, const void **out_pixels);
+
+// The original Xbox: the start-up's text in the game's own terminal font (fixedsys) as soon as its font code runs, long
+// before the GPU does. The glyphs come from the font package by the game's look-up and unpacking, once, as bits for the
+// text screen, which the processor draws (port/xbox/rxdk/rx_platform.cpp); it keeps its small font if any is missing.
+static void port_xbox_screen_font()
+{
+    static unsigned char glyphs[95][16];
+    font_cache_file_block_until_finished(&g_font_globals.file);
+    const s_font_package_header *package = g_font_globals.package;
+    if (!package || package->font_indices[_terminal_font] < 0 || package->font_indices[_terminal_font] >= package->font_count)
+        return;
+    const unsigned long font = package->font_indices[_terminal_font];
+    const long ascent = ((const s_font_header *)(g_font_globals.package_buffer + package->fonts[font].header_offset))->ascending_height;
+    for (unsigned long character = 32; character < 127; ++character) {
+        const s_font_cache_character_metrics *metrics;
+        const void *packed;
+        unsigned short pixels[8 * 16];
+        // (1: wait for the page, 2: in any of the cache's places)
+        if (font_cache_try_and_get_metrics(font << 16 | character, 3, &metrics, &packed) != 2 ||
+            metrics->width < 1 || metrics->width > 8 || metrics->height < 1 || metrics->height > 16 ||
+            font_unpack_character_pixels(metrics->pixel_count, packed, 0, NULL) != metrics->width * metrics->height) {
+            nx_log_breadcrumb("the start-up's text keeps its small font: a glyph of the game's is missing or too large");
+            return;
+        }
+        font_unpack_character_pixels(metrics->pixel_count, packed, 8 * 16, pixels);
+        for (long index = 0; index < metrics->width * metrics->height; ++index) {
+            const long row = ascent - metrics->origin_y + index / metrics->width;
+            const long column = metrics->origin_x + index % metrics->width;
+            if ((pixels[index] & 0x8000) && row >= 0 && row < 16 && column >= 0 && column < 8)
+                glyphs[character - 32][row] |= (unsigned char)(1 << column);
+        }
+    }
+    nx_print_screen_font(glyphs);
+}
+
 static __forceinline unsigned long xbox_runtime_state_size() { return xbox_memory_trimmed() ? 0x240000 : 0x2f0000; }
 extern "C" void xbox_pager_announce(const char *what, unsigned long size);
 // @address 0x197c70 shell_initialize
@@ -427,6 +467,7 @@ extern "C" unsigned char shell_initialize(long parameter) {
     font_cache_initialize_channels();
     font_cache_initialize_pixels();
     g_font_globals.initialized = 1;
+    port_xbox_screen_font();
     cache_files_windows_initialize();
     {
         s_shell_memory_buffer buffer;

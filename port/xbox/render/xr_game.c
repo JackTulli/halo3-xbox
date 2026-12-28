@@ -466,6 +466,12 @@ void xr_game_draw_screen(long primitive, const void *vertices, long vertex_count
 	xr_2d_draw(&state, kind, vertices, (unsigned long)vertex_count);
 }
 
+/* (xr_game.h) the view's exposure as the display shows it: on lit surfaces, over what their light was baked at; on glows;
+on what nothing lights (particles, water, what is added to the frame); and on the sky, whose two colours are those of an
+exposure of half a stop, about what the levels' open places have */
+#define SKY_STOPS 0.5f
+static float shot_light = 1.0f, shot_glow = 1.0f, view_light = 1.0f, sky_light = 1.0f;
+
 /* ---------- the sky's stand-in */
 
 static unsigned long sky_color(const char *name, unsigned long fallback)
@@ -482,24 +488,18 @@ static unsigned long sky_color(const char *name, unsigned long fallback)
 
 /* (build 87) the dome behind the air, a level at a time. On the Xbox 360 a level's sky dome is a mesh with a constant
 colour lit by the sky's own light, seen through the atmosphere; the console paints the gradient in its place, and the
-air (xr_fog_sky) over it. Fitted to the original's pictures of High Ground: its haze, (155 168 184) just over the far
-hills where it hides the dome, wants the light the game's formula gives times fog_light (red, green, blue: xr_fog.c,
-with HALO3_XBOX_FOG_LIGHT) at the port's exposure (render_mesh.cpp, port_xbox_view_exposure: the lightmap's k / 4 and
-the light gain, fitted to the level's surfaces); and its sky, (122 141 173) about 23 degrees up, where the formula lets 45% of the
-dome through, wants the dome (82 108 160) there: a gradient from 324d87 overhead to 5f78aa at the horizon. Levels
-without an entry keep the old colours; the settings (HALO3_XBOX_SKY_ZENITH, _HORIZON) override both. */
-/* (upstream's build 96) Sandtrap: one fog_light gives the original's pictures both their haze over the dunes, (192 179
-142) about 10 degrees up, and their far dunes, (175 162 129) at the horizon (4.5 4.35 4.1 before the light gain was
-counted in the exposure). */
+air (xr_fog_sky) over it. Fitted to the original's pictures of High Ground: its sky, (122 141 173) about 23 degrees up,
+where the formula lets 45% of the dome through, wants the dome (82 108 160) there: a gradient from 324d87 overhead to
+5f78aa at the horizon. Levels without an entry keep the old colours; the settings (HALO3_XBOX_SKY_ZENITH, _HORIZON)
+override both. (The haze had fitted factors here too: they made up for an exposure counted 0.8 stops short.) */
 static const struct sky_dome
 {
 	const char *map;
 	unsigned long zenith, horizon;
-	float fog_light[3];
 } sky_domes[] =
 {
-	{ "deadlock", 0x324D87UL, 0x5F78AAUL, { 0.67f, 0.77f, 0.89f } },
-	{ "shrine", 0xB9AF8DUL, 0xB9AF8DUL, { 1.74f, 1.68f, 1.59f } },
+	{ "deadlock", 0x324D87UL, 0x5F78AAUL },
+	{ "shrine", 0xB9AF8DUL, 0xB9AF8DUL },
 };
 static const struct sky_dome *sky_dome_now;
 static unsigned long sky_map_changes;
@@ -515,9 +515,8 @@ void xr_game_set_map(const char *name)
 		if (strncmp(name, sky_domes[index].map, 32) == 0)
 		{
 			sky_dome_now = &sky_domes[index];
-			xr_log("game: %s's sky dome: %06lx overhead, %06lx at the horizon; the haze's light x(%d %d %d) hundredths",
-				name, sky_dome_now->zenith, sky_dome_now->horizon, (int)(sky_dome_now->fog_light[0] * 100.0f + 0.5f),
-				(int)(sky_dome_now->fog_light[1] * 100.0f + 0.5f), (int)(sky_dome_now->fog_light[2] * 100.0f + 0.5f));
+			xr_log("game: %s's sky dome: %06lx overhead, %06lx at the horizon", name, sky_dome_now->zenith,
+				sky_dome_now->horizon);
 		}
 	}
 }
@@ -544,13 +543,6 @@ void xr_game_sky_colors(unsigned long *zenith, unsigned long *horizon)
 unsigned long xr_game_sky_changes(void)
 {
 	return sky_map_changes;
-}
-
-/* (build 87) the level's fog light (xr_fog.c): 1 where the table has no entry */
-float xr_game_level_fog_light(int channel)
-{
-	return sky_dome_now && channel >= 0 && channel < 3 && sky_dome_now->fog_light[channel] > 0.0f ?
-		sky_dome_now->fog_light[channel] : 1.0f;
 }
 
 int xr_game_sky_is_gradient(void)
@@ -600,6 +592,20 @@ void xr_game_sky_camera(const float *forward, const float *up, float vertical_fi
 	sky_camera.set = 1;
 }
 
+static unsigned long exposed(unsigned long color, float light)
+{
+	unsigned long out = 0xFF000000UL;
+	int shift;
+
+	for (shift = 0; shift < 24; shift += 8)
+	{
+		const float value = (float)(color >> shift & 255UL) * light + 0.5f;
+
+		out |= (value < 255.0f ? (unsigned long)value : 255UL) << shift;
+	}
+	return out;
+}
+
 /* the gradient's colour at a row of the screen (as the strip below draws it) */
 static unsigned long sky_gradient_at(float y, float upper, float line, unsigned long zenith, unsigned long horizon)
 {
@@ -634,8 +640,8 @@ void xr_game_sky_gradient(float forward_up)
 	if (!xr_in_frame() || viewport->right <= viewport->left || viewport->bottom <= viewport->top)
 		return;
 	xr_game_sky_colors(&zenith, &horizon);
-	zenith |= 0xFF000000UL;
-	horizon |= 0xFF000000UL;
+	zenith = exposed(zenith, sky_light);
+	horizon = exposed(horizon, sky_light);
 	if (logged_change != sky_map_changes + 1)
 	{
 		logged_change = sky_map_changes + 1;
@@ -958,21 +964,33 @@ static float light_gain(void)
 	return gain;
 }
 
-/* (xr_game.h) what a shot's exposure leaves of a surface's light, as the display shows it: of a lit one's, and of a glow's,
-which follows by three tenths of the stops (the self-illumination scale of every level's camera settings) */
-static float shot_light = 1.0f, shot_glow = 1.0f;
 
-void xr_game_shot_exposure(float stops)
+void xr_game_shot_exposure(float stops, const float view[2])
 {
-	static float last;
+	static float last[3], logged;
+	const float glow = view ? view[1] : stops * 0.3f, own = view ? view[0] : 0.0f;
 
-	if (stops == last)
+	if (stops == last[0] && own == last[1] && glow == last[2])
 		return;
-	last = stops;
+	last[0] = stops;
+	last[1] = own;
+	last[2] = glow;
 	shot_light = (float)pow(2.0, stops / 2.2);
-	shot_glow = (float)pow(2.0, stops * 0.3 / 2.2);
-	xr_log("game: a shot's exposure: %ld/1000 stops; the light times %ld/1000, the glows %ld/1000", (long)(stops * 1000.0f),
-		(long)(shot_light * 1000.0f), (long)(shot_glow * 1000.0f));
+	shot_glow = (float)pow(2.0, glow / 2.2);
+	view_light = view ? (float)pow(2.0, own / 2.2) : shot_light;
+	sky_light = view ? (float)pow(2.0, (own - SKY_STOPS) / 2.2) : shot_light;
+	if (stops - logged > 0.5f || logged - stops > 0.5f)
+	{
+		logged = stops;
+		xr_log("game: the view's exposure: %ld/1000 stops, %ld over the light's own; the light times %ld/1000, the glows %ld, "
+			"the unlit %ld, the sky %ld", (long)(own * 1000.0f), (long)(stops * 1000.0f), (long)(shot_light * 1000.0f),
+			(long)(shot_glow * 1000.0f), (long)(view_light * 1000.0f), (long)(sky_light * 1000.0f));
+	}
+}
+
+float xr_game_view_light(void)
+{
+	return view_light;
 }
 
 float xr_game_gain_exposure(void)
@@ -1753,7 +1771,8 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 	scale = family < 0 ? 1.0f : game.material_scale[family];
 	/* (the multiplying blends darken what is behind them and are not exposed; the others take the view's exposure) */
 	if (family >= 0)
-		scale *= (game.exposure_applied > 0.0f ? game.exposure_applied : 1.0f) * (source->illum_kind ? shot_glow : shot_light);
+		scale *= (game.exposure_applied > 0.0f ? game.exposure_applied : 1.0f) *
+			(source->illum_kind ? shot_glow : family == XR_GAME_MATERIALS_ADDED ? view_light : shot_light);
 	/* the material's own colour: what the game's reading of a surface multiplies the map by */
 	tint[0] = tint[1] = tint[2] = 1.0f;
 	if (source->color_set)
@@ -1840,7 +1859,7 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 				const float value = mesh.color[channel] * (source->light_scale > 0.0f ? source->light_scale : 1.0f) *
 					light_gain();
 
-				mesh.color[channel] = value > 1.0f ? 1.0f : value;
+				mesh.color[channel] = value;
 			}
 			game.mesh_lit++;
 			game.lit_frame++;
@@ -1858,7 +1877,7 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 			const float value = mesh.color[channel] * (source->light_scale > 0.0f ? source->light_scale : 1.0f) *
 				light_gain() * (source->light_kind == 3 ? source->light_color[channel] : 1.0f);
 
-			mesh.color[channel] = value > 1.0f ? 1.0f : value;
+			mesh.color[channel] = value;
 		}
 		if (source->light_kind == 2 && source->light_vertices && (source->light_stride == 2 || source->light_stride == 3))
 		{
@@ -2009,7 +2028,7 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 				const float value = scale * 0.5f * (sheen / 1.8f) * light;
 
 				own = sheen / 1.8f;
-				mesh.color[channel] = value > 1.0f ? 1.0f : value;
+				mesh.color[channel] = value;
 			}
 			mesh.sheen[channel] = sheen / (2.0f * own);
 			if (mesh.sheen[channel] > 1.0f)
@@ -2018,6 +2037,16 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 		mesh.sheen_mask = source->sheen_mask ? 1 : 0;
 		if (mesh.sheen[0] > 0.0f || mesh.sheen[1] > 0.0f || mesh.sheen[2] > 0.0f)
 			game.sheen_draws++;
+	}
+	/* the level's surfaces lit past one: half the colour, which the combiners double once more (xr_state_bright), up to two */
+	if (mesh.combine == XR_COMBINE_LIGHTMAP || ((source->light_kind == 2 || source->light_kind == 3) && !source->illum_kind &&
+		mesh.combine == XR_COMBINE_MODULATE_2X && mesh.kind != XR_MESH_SKINNED))
+	{
+		int channel;
+
+		mesh.bright = mesh.color[0] > 1.0f || mesh.color[1] > 1.0f || mesh.color[2] > 1.0f;
+		for (channel = 0; mesh.bright && channel < 3; channel++)
+			mesh.color[channel] = mesh.color[channel] > 2.0f ? 1.0f : mesh.color[channel] * 0.5f;
 	}
 	/* the game's e_sampler_filter_mode: 0 trilinear, 1 point, 2 bilinear, 3
 	to 6 anisotropic (drawn trilinear) */
@@ -2268,9 +2297,9 @@ void xr_game_draw_decorators(const struct xr_game_decorators *group)
 		if (!(shade > 0.05f) || shade > 2.0f)
 			shade = 1.0f;
 	}
-	lit = lightmaps_enabled() && group->light_scale0 > 0.0f && group->light_scale1 > 0.0f;
+	lit = lightmaps_enabled() && group->light_scale0 > 0.0f;
 	for (channel = 0; channel < 3; channel++)
-		base[channel] = scale * 0.5f * light_gain() * shade * (lit ? group->light_scale1 : 0.8f);
+		base[channel] = scale * 0.5f * light_gain() * shade * (lit ? group->light_scale : 0.8f);
 
 	for (instance = 0; instance < group->instance_count; instance++)
 	{

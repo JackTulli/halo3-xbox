@@ -782,7 +782,7 @@ static void draw_look(int look_index, int first, const short *next, const float 
 		if (!(color[3] > 0.004f))
 			continue;
 		for (channel = 0; channel < 3; channel++)
-			color[channel] = particle->color[channel] * sample(look->color[channel], age);
+			color[channel] = particle->color[channel] * sample(look->color[channel], age) * xr_game_view_light();
 		word = color_of(color, premultiplied, look_adds(look_index));
 		if (look->frame_count > 0)
 		{

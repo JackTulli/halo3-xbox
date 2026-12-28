@@ -88,6 +88,7 @@
 #include "effects/decals.h"
 #include "effects/effects.h"
 #include "interface/user_interface.h"
+#include "interface/c_window_manager.h"
 #include "rasterizer/dx9/rasterizer_dx9_dynamic_geometry.h"
 #include "rasterizer/rasterizer_implicit_geometry.h"
 #include "rasterizer/rasterizer_render_targets.h"
@@ -185,7 +186,7 @@ extern "C" const void *port_xbox_sky_materials;        // (render_mesh.cpp's hoo
 extern "C" void xr_game_sky_gradient(float forward_up);
 // (build 84) the view's atmosphere and the camera the sky is painted for (port/xbox/render/xr_game.h)
 extern "C" void xr_game_atmosphere(const float *values, int valid, const float *eye, const float *forward, float exposure);
-extern "C" void xr_game_shot_exposure(float stops);
+extern "C" void xr_game_shot_exposure(float stops, const float view[2]);
 #include "render/camera_fx_globals_types.h"
 extern "C" void xr_game_sky_camera(const float *forward, const float *up, float vertical_field_of_view, float aspect);
 extern "C" void port_xbox_render_water();   // (render_water.cpp's hook)
@@ -2568,6 +2569,116 @@ static void port_xbox_lens_flares_render(const render_camera *camera, long view_
 //
 // The stages that stay still make their calls on the shadow device (its render targets, clears and resolves, which
 // draw nothing): that keeps the game's own record of that device's state as it expects it.
+#ifdef PORT_XBOX_RENDER
+// The view's exposure. The levels' light is baked at one exposure an area (h3x_lightmap.py), which is right for the area
+// on average only: a bright room stood a stop and a half over what the Xbox 360 shows. The game's own exposure
+// (c_camera_fx_values::update: the area's settings, their limits, how fast it follows) wants one thing the port did not
+// have, how bright the last picture was; xr_game_meter measures it as the Xbox 360 did. What comes out, over the baked
+// exposure, is in port_xbox_exposure_stops, and the renderer scales the light by it.
+// (up by two and a half stops at most: the combiners give no more, xr_state_bright)
+extern "C" int xr_game_meter(const float window[4], float sensitivity, float *stops);
+extern "C" void nx_log_quiet(const char *text);
+extern "C" float port_xbox_exposure_stops;
+float render_player_view_compute_exposure(c_camera_fx_values *camera_fx_values);
+struct render_screen_flash { long type; float intensity; real_argb_color color; };   // (player_effects.cpp)
+// (exposure: the view's own and its glows', in stops, for xr_game_shot_exposure; false: not known)
+static bool port_xbox_adapt_exposure(c_player_view *view, float exposure[2])
+{
+    static float seen[4];           // each view's: what its last picture was drawn at, as the game's exposure counts it
+    static float applied[4], glow[4];
+    static unsigned long updated[4];
+    const float script = camera_fx_globals ? camera_fx_globals->exposure_offset : 0.0f;
+    const long index = view->user_index & 3;
+    c_camera_fx_values &values = view->camera_settings->values;
+    port_xbox_exposure_stops = 0.0f;
+    const float baked_exposure = port_xbox_view_exposure();
+    port_xbox_exposure_stops = script;
+    static int wanted = -1;
+    if (wanted < 0)
+    {
+        const char *text = getenv("HALO3_XBOX_EXPOSURE");
+        wanted = text && *text == '0' ? 0 : 1;
+    }
+    if (!wanted || game_is_ui_shell() || !global_scenario || global_scenario->lightmap.index == NONE || !(baked_exposure > 0.0f))
+        return false;
+    const float baked = (float)(log((double)baked_exposure) / 0.69314718056);
+    const unsigned long now = GetTickCount();
+    if (values.index0 == -1)
+    {
+        // (a level has just begun: c_camera_fx_values::set) from the exposure its light has
+        values.set_exposure(baked);
+        values.index0 = 0;
+        seen[index] = baked;
+        applied[index] = 0.0f;
+        glow[index] = baked * 0.3f;
+        updated[index] = now;
+    }
+    render_screen_flash flash;
+    flash.intensity = 0.0f;
+    player_effect_get_screen_flash(view->view_index, &flash);
+    const rectangle2d *bounds = &view->rasterizer_camera.window_pixel_bounds;
+    const point2d *offset = &view->rasterizer_camera.window_offset;
+    const float width = (float)c_rasterizer::render_globals.width, height = (float)c_rasterizer::render_globals.height;
+    const float window[4] = { (float)(bounds->x0 + offset->x) / width, (float)(bounds->y0 + offset->y) / height,
+        (float)(bounds->x1 + offset->x) / width, (float)(bounds->y1 + offset->y) / height };
+    float measured = 0.0f;
+    // (a fade and a menu are painted into the picture here, and over it on the Xbox 360: they are not to be made up for)
+    const bool menu = g_window_manager.get_responding_screen_in_window(k_any_controller, (e_window_index)index) != NULL ||
+        g_window_manager.get_responding_screen_in_window(k_any_controller, _console_window) != NULL;
+    if (!(flash.intensity > 0.0f) && !menu && xr_game_meter(window, values.exposure_sensitivity, &measured))
+    {
+        // the settings' speed is for thirty pictures a second
+        unsigned long steps = (now - updated[index]) * 30 / 1000;
+        if (steps != 0)
+        {
+            updated[index] += steps * 1000 / 30;
+            if (steps > 10)
+            {
+                steps = 10;
+                updated[index] = now;
+            }
+        }
+        for (; steps != 0; steps--)
+        {
+            values.surface = -1;                            // (its own measure would be read from there)
+            values.previous = seen[index] - measured;
+            view->setup_camera_fx_parameters(0.0f);         // (a screen effect's boost: xr_game_screen_filter)
+            glow[index] = values.exposure_result;
+        }
+    }
+    else
+        updated[index] = now;
+    const float wants = (float)(log((double)(render_player_view_compute_exposure(&values) / 0.66943294f)) / 0.69314718056);
+    const float added = wants - values.current;             // (a script's or a shot's, over the measure's own)
+    float stops = wants - baked;
+    if (stops > 2.5f)
+    {
+        if (!camera_fx_globals || camera_fx_globals->current_b == 0.0f) // (a shot's own exposure is not the measure's)
+            values.current -= stops - 2.5f;                 // (it does not run ahead of what can be shown)
+        stops = 2.5f;
+    }
+    stops = stops < -6.0f ? -6.0f : stops;
+    // (a step of 2%, which does not show, so that the objects' light is not worked out anew in every frame)
+    if (fabsf(stops - applied[index]) >= 0.0625f)
+        applied[index] = stops;
+    port_xbox_exposure_stops = applied[index];
+    seen[index] = baked + applied[index] - added;
+    exposure[0] = baked + applied[index];
+    exposure[1] = glow[index];
+    static unsigned long log_ms;
+    if (now - log_ms >= 10000)
+    {
+        char text[160];
+        log_ms = now;
+        csnzprintf(text, sizeof(text), "halo3-xbox: exposure: the picture %ld, the light's own %ld, wanted %ld, added %ld, the glows' %ld (1/100 stops)\n",
+            (long)(measured * 100.0f), (long)(baked * 100.0f), (long)(wants * 100.0f), (long)(applied[index] * 100.0f),
+            (long)(glow[index] * 100.0f));
+        nx_log_quiet(text);
+    }
+    return true;
+}
+#endif
+
 void c_player_view::render()
 {
     g_antialiasing_mode = antialiasing_mode;
@@ -2600,12 +2711,11 @@ void c_player_view::render()
     // (h3_fpshade) but the view's exposure, which only setup_camera_fx_parameters sets, is still read by the objects'
     // lighting: render_object_compute_light_scale makes each object's minimum light sqrt(value / exposure). Left at 0
     // it was infinite, and every lit object (the first person's weapon and arms, players, vehicles) was drawn as
-    // bright as the renderer allows wherever it stood. The port's exposure is fixed: the level's lightmap white
-    // (render_mesh.cpp, port_xbox_view_exposure)
-    exposure = port_xbox_view_exposure();
-    // KEPT too: a cutscene shot's own exposure, which render_objects_apply_cinematic_lighting has made up for in the actors'
-    // light
-    xr_game_shot_exposure(camera_fx_globals ? camera_fx_globals->exposure_offset : 0.0f);
+    // bright as the renderer allows wherever it stood.
+    float view_stops[2];
+    const bool view_known = port_xbox_adapt_exposure(this, view_stops);
+    exposure = port_xbox_view_exposure() * 0.66943294f;     // (as render_player_view_compute_exposure's)
+    xr_game_shot_exposure(port_xbox_exposure_stops, view_known ? view_stops : NULL);
 #endif
     render_objects_update_clip_planes(this);
     long light_owner = view_index;

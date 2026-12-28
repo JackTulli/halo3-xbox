@@ -416,9 +416,14 @@ static void sheen_combine(const struct xr_mesh *mesh, int lit, int detail, int d
 	/* (the sheen times T0's alpha: D = T0.a, 0x18) */
 	if (mesh->sheen_mask)
 		stages[0][0] = (stages[0][0] & ~0xFFUL) | 0x18UL;
+	/* (xr_state_bright: twice more, in the first stage where the last has its four times already) */
+	if (mesh->bright && lit)
+		stages[out - 1][2] = (stages[out - 1][2] & ~0x38000UL) | 0x20000UL;
+	else if (mesh->bright)
+		stages[0][2] |= 0x10000UL;
 	/* (ids of their own: xr_water.c has 1 and 2; build 87's two detail maps 0x858 on) */
 	xr_state_combiners((detail && detail2 ? 0x858UL + (lit ? 2UL : 0UL) : 0x850UL + (unsigned long)which * 2) +
-		(mesh->sheen_mask ? 1 : 0), out, (const unsigned long (*)[4])stages, 0x0000000CUL, 0x00001C80UL);
+		(mesh->sheen_mask ? 1 : 0) + (mesh->bright ? 0x20UL : 0UL), out, (const unsigned long (*)[4])stages, 0x0000000CUL, 0x00001C80UL);
 	xr_state_combiner_factors(combiner_color(mesh->sheen), 0x80808080UL);
 }
 
@@ -993,6 +998,7 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 		xr_state_texture(2, NULL, 0, 0, 0);
 	/* (mpvis: h3_tintgain.py) the colour map's gain, for the combiners below */
 	xr_state_terrain_gain(lit && mesh->tint_texture ? mesh->tint_gain : 1);
+	xr_state_bright(mesh->bright);
 	/* (h3_terrain.py) the weights in the fourth stage, (build 87) or a second detail map, or nothing */
 	if (specular)
 		xr_state_texture(3, mesh->cube, XR_FILTER_TRILINEAR, XR_ADDRESS_CLAMP, XR_ADDRESS_CLAMP);
@@ -1022,6 +1028,7 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	else
 		xr_state_combine(lit && mesh->tint_texture ? XR_COMBINE_TERRAIN : lit ? XR_COMBINE_LIGHTMAP : combine,
 			mesh->texture != NULL);
+	xr_state_bright(0);
 	/* (build 84) the fog: the one mesh program's own a vertex, or one for the whole draw (the skinned and the shaded
 	programs have no room for it) */
 	fog = mesh_fog(mesh, mesh->kind != XR_MESH_SKINNED && !shade, CONSTANT(XR_MESH_CONSTANT_SCREEN_SCALE));

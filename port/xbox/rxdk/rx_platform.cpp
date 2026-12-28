@@ -3,7 +3,7 @@
  *
  * RXDK replacements for NXDK's mount and debug-screen helpers:
  *   - nxMountDrive / nxIsDriveMounted over xboxkrnl IoCreateSymbolicLink
- *   - debugClearScreen / debugPrint rendered with a compact 8x8 bitmap font
+ *   - debugClearScreen / debugPrint rendered with a compact 8x8 bitmap font, or the game's (debugLayout)
  *     directly into the active linear framebuffer, plus OutputDebugStringA.
  */
 #include <xboxkrnl/xboxkrnl.h>
@@ -198,59 +198,84 @@ static const unsigned char g_font8x8[95][8] = {
     {0x6E,0x3B,0x00,0x00,0x00,0x00,0x00,0x00}, /* ~ */
 };
 
-static int g_cursor_x = 0;
-static int g_cursor_y = 0;
+/* The text screen keeps its characters and draws its rows from them. The frame buffer is write-combined: scrolling it by
+reading it back was a megabyte of uncached reads a line, and pulled along whatever else was drawn on it. */
+#define CONSOLE_MARGIN 16
+#define CONSOLE_COLUMNS 88
+#define CONSOLE_ROWS 48
+static char g_text[CONSOLE_ROWS][CONSOLE_COLUMNS];      /* (0: nothing there) */
+static int g_column, g_row, g_bottom = CONSOLE_MARGIN;
+static const unsigned char (*g_font16)[16];             /* the game's font (32..126), or NULL: the one above */
 
-static void console_newline(unsigned long *fb, int width, int height, int margin_x, int margin_y)
+static int console_columns(void)
 {
-    const int line_h = 10;
-    g_cursor_x = margin_x;
-    g_cursor_y += line_h;
-    if (g_cursor_y + 8 + margin_y <= height)
-        return;
-    /* Scroll up by one line */
-    int copy_rows = height - margin_y * 2 - line_h;
-    if (copy_rows > 0)
-    {
-        unsigned long *dst = fb + margin_y * width;
-        unsigned long *src = dst + line_h * width;
-        memmove(dst, src, (size_t)copy_rows * (size_t)width * 4);
-        memset(dst + copy_rows * width, 0, (size_t)line_h * (size_t)width * 4);
-    }
-    g_cursor_y -= line_h;
+    const int columns = (XVideoGetMode().width - 2 * CONSOLE_MARGIN) / 8;
+    return columns < CONSOLE_COLUMNS ? columns : CONSOLE_COLUMNS;
 }
 
-static void console_draw_char(unsigned long *fb, int width, int height, int x, int y, char ch)
+static int console_rows(void)
 {
-    if (ch < 32 || ch > 126)
-        ch = '?';
-    const unsigned char *glyph = g_font8x8[ch - 32];
-    const unsigned long fg = 0xFFE6E6E6UL;
-    const unsigned long bg = 0xFF000000UL;
-    for (int row = 0; row < 8; ++row)
+    const int rows = (XVideoGetMode().height - CONSOLE_MARGIN - g_bottom) / (g_font16 ? 16 : 10);
+    return rows < CONSOLE_ROWS ? rows : CONSOLE_ROWS;
+}
+
+static void console_draw(int first, int last)
+{
+    const int width = XVideoGetMode().width, columns = console_columns(), pitch = g_font16 ? 16 : 10;
+    unsigned long *fb = (unsigned long *)XVideoGetFB();
+
+    for (int row = first; fb && row <= last; ++row)
     {
-        int py = y + row;
-        if (py < 0 || py >= height)
-            continue;
-        unsigned char bits = glyph[row];
-        unsigned long *dst = fb + py * width + x;
-        for (int col = 0; col < 8; ++col)
+        for (int y = 0; y < pitch; ++y)
         {
-            if (x + col >= width)
-                break;
-            dst[col] = (bits & (1U << col)) ? fg : bg;
+            unsigned long *dst = fb + (CONSOLE_MARGIN + row * pitch + y) * width + CONSOLE_MARGIN;
+            for (int column = 0; column < columns; ++column)
+            {
+                const int glyph = g_text[row][column] ? g_text[row][column] - 32 : 0;
+                const unsigned int bits = g_font16 ? g_font16[glyph][y] : y < 8 ? g_font8x8[glyph][y] : 0;
+                for (int bit = 0; bit < 8; ++bit)
+                    *dst++ = (bits >> bit) & 1 ? 0xFFE6E6E6UL : 0xFF000000UL;
+            }
         }
     }
 }
 
-void debugClearScreen(void)
+/* the rows up until row is the last of them */
+static int console_scroll(int row, int rows)
 {
-    VIDEO_MODE mode = XVideoGetMode();
-    unsigned long *fb = (unsigned long *)XVideoGetFB();
+    const int by = row - rows + 1;
+    if (by <= 0)
+        return row;
+    memmove(g_text, g_text[by], (size_t)(CONSOLE_ROWS - by) * CONSOLE_COLUMNS);
+    memset(g_text[CONSOLE_ROWS - by], 0, (size_t)by * CONSOLE_COLUMNS);
+    return rows - 1;
+}
+
+static void console_clear_screen(void)
+{
+    const VIDEO_MODE mode = XVideoGetMode();
+    void *fb = XVideoGetFB();
     if (fb && mode.width > 0 && mode.height > 0)
         memset(fb, 0, (size_t)mode.width * (size_t)mode.height * 4);
-    g_cursor_x = 16;
-    g_cursor_y = 16;
+}
+
+void debugClearScreen(void)
+{
+    memset(g_text, 0, sizeof(g_text));
+    g_column = g_row = 0;
+    console_clear_screen();
+}
+
+void debugLayout(int bottom, const unsigned char (*font)[16])
+{
+    g_bottom = bottom;
+    g_font16 = font;
+    const int rows = console_rows();
+    if (rows <= 0)
+        return;
+    g_row = console_scroll(g_row, rows);
+    console_clear_screen();
+    console_draw(0, g_row);
 }
 
 void debugPrint(const char *fmt, ...)
@@ -266,34 +291,34 @@ void debugPrint(const char *fmt, ...)
 
     OutputDebugStringA(text);
 
-    VIDEO_MODE mode = XVideoGetMode();
-    unsigned long *fb = (unsigned long *)XVideoGetFB();
-    if (!fb || mode.width <= 32 || mode.height <= 32)
+    const int columns = console_columns(), rows = console_rows();
+    if (!XVideoGetFB() || columns <= 0 || rows <= 0)
         return;
-    const int margin_x = 16;
-    const int margin_y = 16;
-    if (g_cursor_x < margin_x)
-        g_cursor_x = margin_x;
-    if (g_cursor_y < margin_y)
-        g_cursor_y = margin_y;
-
+    /* (its own place in the text: another thread's line at the same time garbles this one and no more) */
+    int column = g_column, row = console_scroll(g_row, rows), first = row;
     for (const char *p = text; *p; ++p)
     {
         if (*p == '\r')
         {
-            g_cursor_x = margin_x;
+            column = 0;
             continue;
         }
-        if (*p == '\n')
+        if (*p == '\n' || column >= columns)
         {
-            console_newline(fb, mode.width, mode.height, margin_x, margin_y);
-            continue;
+            column = 0;
+            if (++row >= rows)
+            {
+                row = console_scroll(row, rows);
+                first = 0;
+            }
+            if (*p == '\n')
+                continue;
         }
-        if (g_cursor_x + 8 + margin_x > mode.width)
-            console_newline(fb, mode.width, mode.height, margin_x, margin_y);
-        console_draw_char(fb, mode.width, mode.height, g_cursor_x, g_cursor_y, *p);
-        g_cursor_x += 8;
+        g_text[row][column++] = *p >= 32 && *p <= 126 ? *p : '?';
     }
+    g_column = column;
+    g_row = row;
+    console_draw(first, row);
 }
 
 } /* extern "C" */

@@ -621,12 +621,14 @@ the text code (the C library's formatter, nxdk's debug console, the
 kernel's debug print) between a step and its mark: a start-up that stops
 without a line of text still shows how far it came. Before the first video
 mode of our own they go on the kernel's start-up screen (640x480, 32 bits).
-The text console scrolls and clears the whole screen, so every line
-printed redraws them. */
+The text stays above them (debugLayout), and clears the whole screen now and
+then, so every line printed redraws them. */
 
 #define MARK_SIZE 20
 #define MARK_PITCH 28
 #define MARK_MARGIN 24
+#define TEXT_MARGIN 16
+#define TEXT_MARGIN_MARKS (MARK_MARGIN + MARK_SIZE + 8)     /* the text's, over the squares */
 
 static int mark_count;
 
@@ -749,6 +751,7 @@ void nx_startup_screen(void)
 	asks how wide its screen is */
 	nx_video_configure();
 	nx_mark(NX_MARK_VIDEO_CONFIGURED);
+	debugLayout(TEXT_MARGIN_MARKS, NULL);
 	debugClearScreen();
 	nx_mark(NX_MARK_SCREEN_CLEARED);
 	log_ring_start();
@@ -943,12 +946,21 @@ void nx_print_screen_shown(void)
 
 	screen_hidden = 0;
 	/* (at 720p in the low 64 MB the screen was the depth buffer meanwhile,
-	nx_gpu_depth_buffer) */
+	nx_gpu_depth_buffer); in the small font: a crash report is long */
+	debugLayout(mark_count ? TEXT_MARGIN_MARKS : TEXT_MARGIN, NULL);
 	debugClearScreen();
 	length = ring_text(text, sizeof(ring_copy));
 	/* the last lines, from the first whole one */
 	first = length > REPLAY_BYTES ? strchr(text + length - REPLAY_BYTES, '\n') : NULL;
 	screen_print(first ? first + 1 : text + (length > REPLAY_BYTES ? length - REPLAY_BYTES : 0));
+}
+
+void nx_print_screen_font(const unsigned char (*glyphs)[16])
+{
+	if (screen_hidden)
+		return;
+	mark_count = 0;
+	debugLayout(TEXT_MARGIN, glyphs);
 }
 
 /* prints a line of the ring (without its line end), cut to two lines of the
@@ -3938,6 +3950,7 @@ void nx_exit_to_launcher(void)
 	snprintf(image, sizeof(image), "D:\\%s", name);
 	name[-1] = 0;
 	snprintf(text, sizeof(text), "halo3-xbox: exiting to the launcher %s\n", path);
+	nx_gpu_gamma(1.0f);     /* (the next program gets the video output as it was) */
 	nx_print(text);
 	nx_log_flush();
 	RtlInitAnsiString(&link, "\\??\\D:");
