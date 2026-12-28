@@ -1,0 +1,120 @@
+/* xr_mesh_sun.inl: generated from xr_mesh_sun.vp by port/xbox/render/programs/build.sh. Do not edit. */
+// XR_MESH_SUN.VP
+//
+// xr_mesh.vp with the light worked out here instead of baked (xr_sun.h, an experiment: HALO3_XBOX_REALTIME_LIGHT): the
+// sun, the sky and the ground by the way a surface faces. In its place in the program memory while a map has that light.
+//
+// c[59] to c[68], c[76] to c[92], c[94], c[95]   xr_mesh.vp's
+// c[69]   the normal (v[TEX2], four bytes a vertex): w times it plus x, y, z (2 and minus one; without normals 0 and up)
+// c[70]   toward the sun, one long
+// c[71]   the sun's light, nothing where it is not to reach
+// c[72], c[73]   the light from around: a surface that faces sideways, and what is added for one that faces up
+// c[74]   how bright the eye sees red, green and blue; w one
+// c[75]   the alpha: x for the shadows' share, y for the material's
+//
+// The texture coordinates, as xr_mesh.vp has them (no lightmap's).
+//
+// The surface's light, before the display's curve: the sky's and the ground's by the way it faces (R9, c[72] + z *
+// c[73]), and the sun's (c[71]) times how much it faces the sun. R0.x: the light it has without the sun over the light
+// it has with it, as the display shows both: what is left of the pixel where the stencil finds it in a shadow.
+// The colour: that light, the vertex's colour (times c[92].x) or one (c[92].y), and the material's.
+//
+// The fog, as the Xbox 360's atmosphere (render_lightmap_shadows_compute_scattering
+// works it out the same way on the processor): the light that reaches the eye
+// through the air is the surface's times the transmittance (o[FOGC].x, which the
+// final combiner takes as the fog's alpha), plus the light the air scatters
+// toward the eye (o[COL1], the fog's colour).
+//
+// The distance through the air: the eye's distance, less the bias, not below 0.
+// The air's density at the middle of the way, above the sea level (each height
+// scale's exponential), times each extinction, times the distance: the optical
+// depth (in powers of two, negated), and the transmittance.
+// The alpha: what a shadow leaves of the pixel, with the air's own light (which no shadow takes) in it (c[75].x), or the
+// material's (c[75].y).
+// The scattered light by the angle between the sun's light and the view: the
+// Rayleigh phase (1 + cos^2) and the Mie phase (1 + g - 2 g cos)^-1.5, each
+// with its colour; the display's gamma is a square root over their weighted
+// sum (xr_game.c scales the colours so that it is exact at the view's middle).
+0x00000000, 0x0176001b, 0x09fe186c, 0x2f1007f8,
+0x00000000, 0x0096401b, 0x1436186c, 0x2f0007f8,
+0x00000000, 0x0056601b, 0x0436186c, 0x2f0007f8,
+0x00000000, 0x0076801b, 0x0436106c, 0x3f0007f8,
+0x00000000, 0x00f7201b, 0x0436186c, 0x282007f8,
+0x00000000, 0x00f7401b, 0x0436186c, 0x242007f8,
+0x00000000, 0x00f7601b, 0x0436186c, 0x222007f8,
+0x00000000, 0x002000ff, 0x0436106c, 0x212007f8,
+0x00000000, 0x00f5801b, 0x2436186c, 0x283007f8,
+0x00000000, 0x00f5a01b, 0x2436186c, 0x243007f8,
+0x00000000, 0x00f5c01b, 0x2436186c, 0x223007f8,
+0x00000000, 0x00f5e01b, 0x2436186c, 0x213007f8,
+0x00000000, 0x0056001b, 0x3436186c, 0x2e3007f8,
+0x00000000, 0x0600001b, 0x08361300, 0xd01807f8,
+0x00000000, 0x0096201b, 0x3400286c, 0x3070e800,
+0x00000000, 0x002000ff, 0x3436106c, 0x20701800,
+0x00000000, 0x0176121b, 0x09fe186c, 0x2f1007f8,
+0x00000000, 0x0096b21b, 0x1436186c, 0x2f0007f8,
+0x00000000, 0x0054201b, 0x0436186c, 0x2f5007f8,
+0x00000000, 0x0074401b, 0x5436106c, 0x3070f858,
+0x00000000, 0x0054601b, 0x0436186c, 0x2f6007f8,
+0x00000000, 0x0074801b, 0x6436106c, 0x3070f860,
+0x00000000, 0x0057c01b, 0x0436186c, 0x2f1007f8,
+0x00000000, 0x0077e01b, 0x1436106c, 0x3070f850,
+0x00000000, 0x0056c01b, 0x0436186c, 0x2f0007f8,
+0x00000000, 0x0076e01b, 0x0436106c, 0x3070f848,
+0x00000000, 0x0094b61b, 0x09fe186c, 0x3f7007f8,
+0x00000000, 0x00b7201b, 0x7436186c, 0x288007f8,
+0x00000000, 0x00b7401b, 0x7436186c, 0x248007f8,
+0x00000000, 0x00b7601b, 0x7436186c, 0x228007f8,
+0x00000000, 0x00a0001b, 0x8437086c, 0x218007f8,
+0x00000000, 0x0800001b, 0x08361302, 0x108107f8,
+0x00000000, 0x0040001b, 0x85ff086c, 0x2e8007f8,
+0x00000000, 0x00b4c01b, 0x8436186c, 0x219007f8,
+0x00000000, 0x015600ff, 0x95fe186c, 0x219007f8,
+0x00000000, 0x005520aa, 0x8436186c, 0x2e9007f8,
+0x00000000, 0x0075001b, 0x9436106c, 0x3e9007f8,
+0x00000000, 0x00b5401b, 0x9436186c, 0x28a007f8,
+0x00000000, 0x0094e0ff, 0x9436186e, 0x5e9007f8,
+0x00000000, 0x00b5401b, 0x9436186c, 0x24a007f8,
+0x00000000, 0x0400001b, 0x08361102, 0x90a407f8,
+0x00000000, 0x00400000, 0xa4ab486c, 0x28a007f8,
+0x00000000, 0x0800001b, 0x08361002, 0x90a407f8,
+0x00000000, 0x00400000, 0xa4ab486c, 0x280007f8,
+0x00000000, 0x0800001b, 0x08361002, 0x50b807f8,
+0x00000000, 0x0800001b, 0x08361102, 0x50b407f8,
+0x00000000, 0x0800001b, 0x08361202, 0x50b207f8,
+0x00000000, 0x0040001b, 0x9437686c, 0x2e9007f8,
+0x00000000, 0x0097861b, 0x08001954, 0x3f1007f8,
+0x00000000, 0x0057001b, 0x1436186c, 0x2f1007f8,
+0x00000000, 0x0040001b, 0x9436286c, 0x2070e818,
+0x00000000, 0x0073601b, 0x2436106c, 0x3e4007f8,
+0x00000000, 0x00a0001b, 0x4436886c, 0x214007f8,
+0x00000000, 0x0800001b, 0x08361301, 0x105807f8,
+0x00000000, 0x009360ff, 0x4400abfc, 0x345007f8,
+0x00000000, 0x01560055, 0x55fe186c, 0x245007f8,
+0x00000000, 0x0093a0aa, 0x24001954, 0x325007f8,
+0x00000000, 0x015600aa, 0x55fe186c, 0x225007f8,
+0x00000000, 0x0053a0aa, 0x5576186c, 0x2c6007f8,
+0x00000000, 0x0a00001b, 0x08361001, 0x907207f8,
+0x00000000, 0x0a00001b, 0x08361101, 0x908207f8,
+0x00000000, 0x0053c0aa, 0x7400186c, 0x227007f8,
+0x00000000, 0x0093c0aa, 0x84aa1aa9, 0xd27007f8,
+0x00000000, 0x004000aa, 0x74aaa86c, 0x227007f8,
+0x00000000, 0x0a00001b, 0x08361201, 0xd07207f8,
+0x00000000, 0x002000aa, 0x7436106c, 0x20708828,
+0x00000000, 0x00754000, 0x043617fc, 0x380007f8,
+0x00000000, 0x00954000, 0x0554ebfc, 0x380007f8,
+0x00000000, 0x00556000, 0x0400186c, 0x280007f8,
+0x00000000, 0x009560ff, 0x14aa1800, 0x10701818,
+0x00000000, 0x00b3801b, 0x4436186c, 0x289007f8,
+0x00000000, 0x00400000, 0x9400a86c, 0x289007f8,
+0x00000000, 0x00938000, 0x94012bfc, 0x349007f8,
+0x00000000, 0x0093c000, 0x95541bfc, 0x329007f8,
+0x00000000, 0x0800001b, 0x08361202, 0x509107f8,
+0x00000000, 0x004000ff, 0x95ff286c, 0x28a007f8,
+0x00000000, 0x00400000, 0xa5ff286c, 0x229007f8,
+0x00000000, 0x0053e055, 0x95fe186c, 0x28a007f8,
+0x00000000, 0x009400aa, 0x95fe1802, 0x98a007f8,
+0x00000000, 0x0800001b, 0x08361002, 0x90a407f8,
+0x00000000, 0x0053e055, 0x9436186c, 0x2eb007f8,
+0x00000000, 0x009400aa, 0x9436186e, 0xdeb007f8,
+0x00000000, 0x0040001b, 0xb4ab486c, 0x2070e821,

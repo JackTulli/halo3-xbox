@@ -590,6 +590,20 @@ static int palette_line(const void *header, float down, unsigned long width, uns
 	return 1;
 }
 
+static void palettes_start(void)
+{
+	if (!palettes.tried)
+	{
+		palettes.tried = 1;
+		palettes.count = xr_game_particle_limit() > 128 ? PALETTES_MAXIMUM : PALETTES_MAXIMUM / 2;
+		palettes.memory = nx_physical_alloc((unsigned long)palettes.count * PALETTE_BYTES, 0xffffffffUL, 4096, PAGE_READWRITE);
+		palettes.physical = palettes.memory ?
+			xr_physical_run(palettes.memory, (unsigned long)palettes.count * PALETTE_BYTES) : 0;
+		if (!palettes.physical)
+			xr_log("particles: no memory the GPU reads for %ld palettes: the sheets are drawn grey", palettes.count);
+	}
+}
+
 /* the physical address of a palette's row as the NV2A reads one (256 words, blue in the low byte); 0: none */
 /* (build 105) with no header: a ramp from linear light to the display's terms, for a grey sheet whose own colour the sprite
 shows (a rocket's smoke: drawn as it is stored it was a black ball); the row 0 with the number as its alpha too, 1 opaque.
@@ -604,16 +618,7 @@ static unsigned long palette_for(const void *header, long row, unsigned long wid
 	unsigned char *out;
 	long index, oldest = -1;
 
-	if (!palettes.tried)
-	{
-		palettes.tried = 1;
-		palettes.count = xr_game_particle_limit() > 128 ? PALETTES_MAXIMUM : PALETTES_MAXIMUM / 2;
-		palettes.memory = nx_physical_alloc((unsigned long)palettes.count * PALETTE_BYTES, 0xffffffffUL, 4096, PAGE_READWRITE);
-		palettes.physical = palettes.memory ?
-			xr_physical_run(palettes.memory, (unsigned long)palettes.count * PALETTE_BYTES) : 0;
-		if (!palettes.physical)
-			xr_log("particles: no memory the GPU reads for %ld palettes: the sheets are drawn grey", palettes.count);
-	}
+	palettes_start();
 	if (!palettes.physical || !width || width > 256)
 		return 0;
 	for (index = 0; index < palettes.count; index++)
@@ -671,6 +676,52 @@ static unsigned long palette_for(const void *header, long row, unsigned long wid
 	palettes.entries[oldest].ramp = !header;
 	palettes.entries[oldest].used_frame = frame;
 	palettes.built++;
+	return palettes.physical + (unsigned long)oldest * PALETTE_BYTES;
+}
+
+/* (build 108) palettes of other units' (xr_game.c's round counters) in the same memory: the one kept under a key (odd,
+which no header's address is) and a check, or 0; and 256 words kept under them, or 0 where every place is in use */
+unsigned long xr_palette_find(unsigned long key, long check)
+{
+	long index;
+
+	for (index = 0; index < palettes.count; index++)
+	{
+		if (palettes.entries[index].header == (const void *)key && palettes.entries[index].row == check)
+		{
+			palettes.entries[index].used_frame = xr_frame_count() + 1;
+			return palettes.physical + (unsigned long)index * PALETTE_BYTES;
+		}
+	}
+	return 0;
+}
+unsigned long xr_palette_keep(unsigned long key, long check, const unsigned long words[256])
+{
+	const unsigned long frame = xr_frame_count() + 1;
+	unsigned long four[4] __attribute__((aligned(16)));
+	long index, oldest = -1;
+
+	palettes_start();
+	if (!palettes.physical)
+		return 0;
+	for (index = 0; index < palettes.count; index++)
+	{
+		if (((!palettes.entries[index].header && !palettes.entries[index].ramp) || palettes.entries[index].used_frame + 3 < frame) &&
+			(oldest < 0 || palettes.entries[index].used_frame < palettes.entries[oldest].used_frame))
+			oldest = index;
+	}
+	if (oldest < 0)
+		return 0;
+	for (index = 0; index < 256; index += 4)
+	{
+		memcpy(four, words + index, sizeof(four));
+		stream_16(palettes.memory + (unsigned long)oldest * PALETTE_BYTES + (unsigned long)index * 4, four);
+	}
+	__asm__ __volatile__("sfence" ::: "memory");
+	palettes.entries[oldest].header = (const void *)key;
+	palettes.entries[oldest].row = check;
+	palettes.entries[oldest].ramp = 0;
+	palettes.entries[oldest].used_frame = frame;
 	return palettes.physical + (unsigned long)oldest * PALETTE_BYTES;
 }
 

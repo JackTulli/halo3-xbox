@@ -355,10 +355,98 @@ static struct
 	struct xr_texture *sky;            /* full: the sky's cube map, the mirror's share in its alpha */
 	float sky_fresnel;                 /* the share straight down the cube was made for */
 	struct xr_texture *ripple;         /* cheap: the waves' brightness */
+	unsigned long sky_changes;
 	unsigned long sky_color;           /* cheap: the sky's colour at the horizon */
 	int stream;                        /* texels go to memory past the processor's caches */
 	unsigned long bytes;               /* of the texture cache, in all */
 } textures;
+
+/* (build 108) A level's own water. The cube map has the bare sky; a stream under trees mirrors the trees, and Sierra
+117's, all sky, was hard white stripes. surroundings: the colour of what stands round the water; top: how high it stands
+in the mirror (the reflected ray's height, 0 to 1); cover: how much of the sky it hides below that; overhead: how much
+of it above; sun: the sun's share of its glint; waves: the waves' length, steep: their steepness, times the usual; calm:
+how far from the eye they begin to flatten (world units).
+HALO3_XBOX_WATER_LOOK=surroundings(hexadecimal),top,cover,overhead,sun,waves,steep,calm: in the table's place, for fitting */
+static const struct water_look
+{
+	const char *map;
+	unsigned long surroundings;
+	float top, cover, overhead, sun, waves, steep, calm;
+} water_looks[] =
+{
+	{ "010_jungle", 0x232A20UL, 0.62f, 0.92f, 0.55f, 0.25f, 0.45f, 0.45f, 60.0f },
+	{ "030_outskirts", 0x564730UL, 0.90f, 0.93f, 0.72f, 0.30f, 0.50f, 0.40f, 60.0f },
+	{ "100_citadel", 0UL, 0.0f, 0.0f, 0.0f, 0.60f, 1.60f, 0.60f, 40.0f },
+};
+static const struct water_look open_water = { "", 0UL, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 60.0f };
+static const struct water_look *look = &open_water;
+
+/* (build 108) The sea past a level's own water: in the original a sheet that belongs to the sky's model, a little below
+the level's water and out to the horizon. Here the sky is a picture, and past the water one saw the bare sea floor. The
+sheet is a grid of cells, without those the original leaves out (where the land lies lower than the sea), drawn as a
+piece of water like the level's own. */
+#define SHEET_COLUMNS 18
+#define SHEET_ROWS 15
+#define SHEET_VERTICES (SHEET_COLUMNS * SHEET_ROWS)
+static const struct water_sheet
+{
+	const char *map;
+	unsigned long structures;            /* the structure BSPs that look out on it, a bit each */
+	float height;
+	float x[SHEET_COLUMNS], y[SHEET_ROWS];
+	unsigned long dry[SHEET_ROWS - 1];   /* for each row of cells along y, a bit for each cell along x that has no water */
+} water_sheets[] =
+{
+	{ "100_citadel", 0x3UL, -13.3f,
+		{ -8300.0f, -2500.0f, -1200.0f, -627.0f, -480.0f, -370.0f, -312.0f, -200.0f, -100.0f, 0.0f, 109.0f, 200.0f, 300.0f,
+			400.0f, 700.0f, 1200.0f, 2500.0f, 8100.0f },
+		{ -105.0f, -30.0f, 50.0f, 110.0f, 180.0f, 220.0f, 280.0f, 350.0f, 450.0f, 600.0f, 800.0f, 1100.0f, 1500.0f, 2500.0f,
+			7070.0f },
+		{ 0x1FF8UL, 0x3E0UL, 0x3E0UL, 0x3E0UL, 0x3C0UL } },
+};
+static const struct water_sheet *sheet;   /* this level's, or NULL */
+
+static unsigned long sheet_triangles(void)
+{
+	unsigned long row, column, count = 0;
+
+	for (row = 0; row < SHEET_ROWS - 1; row++)
+	{
+		for (column = 0; column < SHEET_COLUMNS - 1; column++)
+			count += (sheet->dry[row] >> column) & 1UL ? 0UL : 2UL;
+	}
+	return count;
+}
+
+void xr_water_set_map(const char *name)
+{
+	static struct water_look setting;
+	const char *text = port_xbox_getenv("HALO3_XBOX_WATER_LOOK");
+	float *value = &setting.top;
+	unsigned long index;
+	char *end;
+
+	look = &open_water;
+	sheet = NULL;
+	for (index = 0; name && index < sizeof(water_sheets) / sizeof(water_sheets[0]); index++)
+	{
+		if (strcmp(name, water_sheets[index].map) == 0)
+			sheet = &water_sheets[index];
+	}
+	for (index = 0; name && index < sizeof(water_looks) / sizeof(water_looks[0]); index++)
+	{
+		if (strcmp(name, water_looks[index].map) == 0)
+			look = &water_looks[index];
+	}
+	if (text && *text)
+	{
+		setting = *look;
+		setting.surroundings = strtoul(text, &end, 16) & 0xFFFFFFUL;
+		for (index = 0; index < 7 && *end == ','; index++)
+			value[index] = (float)strtod(end + 1, &end);
+		look = &setting;
+	}
+}
 
 /* the sky the water mirrors: the renderer's own two colours (xr_game.c), and the sun */
 static struct
@@ -474,6 +562,18 @@ static void sky_at(const float direction[3], float color[3], float *sun_share)
 		for (channel = 0; channel < 3; channel++)
 			color[channel] = horizon[channel];
 	}
+	if (look->cover > 0.0f)
+	{
+		/* an uneven edge: the trees' tops, higher here and lower there */
+		const float edge = look->top * (1.0f + 0.30f * (float)sin((double)(direction[0] * 7.0f + direction[1] * 5.0f)) +
+			0.18f * (float)sin((double)(direction[1] * 17.0f - direction[0] * 11.0f + 1.0f)));
+		float hidden = (edge + 0.12f - up) * (1.0f / 0.24f);
+
+		hidden = hidden < 0.0f ? 0.0f : hidden > 1.0f ? 1.0f : hidden;
+		hidden = look->overhead + (look->cover - look->overhead) * hidden * hidden * (3.0f - 2.0f * hidden);
+		for (channel = 0; channel < 3; channel++)
+			color[channel] += ((float)((look->surroundings >> (16 - 8 * channel)) & 255UL) / 255.0f - color[channel]) * hidden;
+	}
 	toward = direction[0] * sun[0] + direction[1] * sun[1] + direction[2] * sun[2];
 	toward = toward < 0.0f ? 0.0f : toward;
 	/* a wide glow round the sun and the sun itself */
@@ -481,10 +581,11 @@ static void sky_at(const float direction[3], float color[3], float *sun_share)
 	disc = (float)xr_pow((double)toward, 420.0);
 	for (channel = 0; channel < 3; channel++)
 	{
-		const float value = color[channel] + sun_color[channel] * (glow + disc * 1.5f);
+		const float value = color[channel] + sun_color[channel] * (glow + disc * 1.5f) * look->sun;
 
 		color[channel] = value > 1.0f ? 1.0f : value;
 	}
+	disc *= look->sun;
 	*sun_share = disc > 1.0f ? 1.0f : disc;
 }
 
@@ -573,6 +674,25 @@ static void sky_fill(struct xr_texture *texture, float straight_down)
 	sky.changed = 0;
 }
 
+/* the sky's colour a third of the way up from the horizon, what the full water's waves mirror on the whole; for the
+level as it is now (build 108: a second level kept the first's) */
+static void cheap_sky(void)
+{
+	unsigned long horizon, zenith;
+	int shift;
+
+	xr_game_sky_colors(&zenith, &horizon);
+	textures.sky_changes = xr_game_sky_changes();
+	textures.sky_color = 0;
+	for (shift = 0; shift < 24; shift += 8)
+	{
+		const float open = (float)((((horizon >> shift) & 255UL) * 5UL + ((zenith >> shift) & 255UL) * 3UL) / 8UL);
+		const float hidden = (look->cover + look->overhead) * 0.5f;
+
+		textures.sky_color |= (unsigned long)(open + ((float)((look->surroundings >> shift) & 255UL) - open) * hidden + 0.5f) << shift;
+	}
+}
+
 static int textures_make(int mode, float straight_down)
 {
 	unsigned long level, side;
@@ -618,6 +738,9 @@ static int textures_make(int mode, float straight_down)
 	else
 	{
 		static unsigned char grey[WAVE_TEXELS];
+		/* (build 108) what is left of the waves in each smaller level, in 256ths: distant water reads those, and there
+		the two readings' repeats stood in rows, like cloth */
+		static const long kept[WAVE_LEVELS] = { 256, 150, 55, 12, 0, 0, 0 };
 		unsigned long x;
 
 		/* the waves at one moment, as light and dark: lit from one side, 128 where the water is level, a fifth
@@ -635,23 +758,13 @@ static int textures_make(int mode, float straight_down)
 
 			for (x = 0; x < side * side; x++)
 			{
-				long value = 128 + (((long)((rows[x] >> 16) & 255UL) - 128) * 3 + ((long)((rows[x] >> 8) & 255UL) - 128) * 2) / 5;
+				long value = 128 + (((long)((rows[x] >> 16) & 255UL) - 128) * 3 + ((long)((rows[x] >> 8) & 255UL) - 128) * 2) * kept[level] / (5 * 256);
 
 				grey[x] = (unsigned char)(value < 0 ? 0 : value > 255 ? 255 : value);
 			}
 			xr_texture_write(textures.ripple, level, grey, side);
 		}
-		/* the sky's colour a third of the way up from the horizon: what the full water's waves mirror on the whole */
-		{
-			unsigned long horizon, zenith;
-			int shift;
-
-			xr_game_sky_colors(&zenith, &horizon);
-
-			textures.sky_color = 0;
-			for (shift = 0; shift < 24; shift += 8)
-				textures.sky_color |= ((((horizon >> shift) & 255UL) * 5UL + ((zenith >> shift) & 255UL) * 3UL) / 8UL) << shift;
-		}
+		cheap_sky();
 		textures.bytes = textures.ripple->bytes;
 	}
 	textures.ready[mode] = 1;
@@ -827,13 +940,50 @@ static void arena_reset(void)
 
 static unsigned long data_check(const struct xr_game_water *source)
 {
-	const unsigned long *first = (const unsigned long *)source->triangles;
-	const unsigned long *last = first + (unsigned long)source->triangle_count * 3UL - 3UL;
-	const unsigned long *depth = (const unsigned long *)source->water_vertices;
-	const unsigned long *end = depth + (unsigned long)source->water_vertex_count * 9UL - 9UL;
+	const unsigned long *first, *last, *depth, *end;
+
+	if (source->triangles == (const void *)sheet)
+		return 1;   /* (the level's sheet: this unit's own numbers) */
+	first = (const unsigned long *)source->triangles;
+	last = first + (unsigned long)source->triangle_count * 3UL - 3UL;
+	depth = (const unsigned long *)source->water_vertices;
+	end = depth + (unsigned long)source->water_vertex_count * 9UL - 9UL;
 
 	return first[0] ^ (first[1] << 3) ^ (first[2] << 7) ^ (last[0] << 11) ^ (last[1] << 13) ^ (last[2] << 17) ^
 		depth[1] ^ (depth[3] << 5) ^ (end[1] << 9) ^ (end[4] << 15) ^ (unsigned long)source->vertex_count;
+}
+
+/* (build 108) the sheet's grid */
+static int sheet_fill(struct water_mesh *mesh)
+{
+	unsigned short *out = mesh->indices;
+	unsigned long row, column;
+
+	for (row = 0; row < SHEET_ROWS; row++)
+	{
+		for (column = 0; column < SHEET_COLUMNS; column++)
+		{
+			struct water_vertex *vertex = &mesh->vertices[row * SHEET_COLUMNS + column];
+			const unsigned short here = (unsigned short)(row * SHEET_COLUMNS + column);
+
+			vertex->x = sheet->x[column];
+			vertex->y = sheet->y[row];
+			vertex->z = sheet->height;
+			vertex->color = 0xFFFFFFFFUL;
+			if (row + 1 == SHEET_ROWS || column + 1 == SHEET_COLUMNS || (sheet->dry[row] >> column) & 1UL)
+				continue;
+			out[0] = here;
+			out[1] = out[3] = (unsigned short)(here + 1);
+			out[2] = out[5] = (unsigned short)(here + SHEET_COLUMNS);
+			out[4] = (unsigned short)(here + SHEET_COLUMNS + 1);
+			out += 6;
+		}
+	}
+	mesh->check = 1;
+	xr_texture_cache_written = 1;
+	xr_state_forget_fetched_vertices();
+	water.built++;
+	return 1;
 }
 
 static int mesh_fill(struct water_mesh *mesh, const struct xr_game_water *source)
@@ -844,6 +994,8 @@ static int mesh_fill(struct water_mesh *mesh, const struct xr_game_water *source
 	const unsigned long corners = mesh->triangle_count * 3UL;
 	unsigned long index;
 
+	if (source->triangles == (const void *)sheet)
+		return sheet_fill(mesh);
 	for (index = 0; index < mesh->water_vertex_count; index++)
 	{
 		/* (a water vertex no triangle names: nowhere, and never drawn) */
@@ -1180,16 +1332,16 @@ void xr_game_draw_water(const struct xr_game_water *source)
 		(float)viewport->top + half_height + PIXEL_CENTER, depth_low + depth_range, 0.0f);
 	/* the waves' texture repeats every tile_world / the material's scale world units, and drifts as the
 	material's wave textures did */
-	tile_u = (source->tile[0] > 0.01f ? source->tile[0] : 1.0f) / tile_world;
-	tile_v = (source->tile[1] > 0.01f ? source->tile[1] : 1.0f) / tile_world;
-	set4(CONSTANT(WATER_CONSTANT_EYE), source->eye[0], source->eye[1], source->eye[2], 0.0f);
+	tile_u = (source->tile[0] > 0.01f ? source->tile[0] : 1.0f) / (tile_world * look->waves);
+	tile_v = (source->tile[1] > 0.01f ? source->tile[1] : 1.0f) / (tile_world * look->waves);
+	set4(CONSTANT(WATER_CONSTANT_EYE), source->eye[0], source->eye[1], source->eye[2], look->calm);
 	set4(CONSTANT(WATER_CONSTANT_TEXCOORD_V), 0.0f, 0.0f, 0.0f, 0.0f);
 	if (mode == WATER_FULL)
 	{
 		/* The normal map's x lies along the wind (the way the material's wave textures drifted), and the map
 		drifts downwind at their speed; its x and y are slopes of up to WAVE_SLOPE_RANGE, turned back to the
 		world's x and y by the matrix's rows. */
-		const float lean = WAVE_SLOPE_RANGE * strength;
+		const float lean = WAVE_SLOPE_RANGE * strength * look->steep;
 		float drift = xr_sqrtf((source->scroll[0] * source->scroll[0] + source->scroll[1] * source->scroll[1]));
 		float wind_x = 1.0f, wind_y = 0.0f;
 
@@ -1239,8 +1391,14 @@ void xr_game_draw_water(const struct xr_game_water *source)
 	xr_state_cull(XR_CULL_NONE);
 	xr_state_alpha_test(-1);
 	xr_state_blend(XR_BLEND_ALPHA);
-	/* (build 84) no fog over the water yet: its program has none */
-	xr_state_fog(XR_FOG_NONE, 0);
+	/* (build 108) the air's fog over the water as over the land */
+	if (xr_fog_active())
+	{
+		xr_state_constants(XR_MESH_CONSTANT_FOG, xr_fog_constants(), XR_MESH_FOG_CONSTANTS);
+		xr_state_fog(XR_FOG_VERTEX, 0);
+	}
+	else
+		xr_state_fog(XR_FOG_NONE, 0);
 	if (mode == WATER_FULL)
 	{
 		/* stage 0 reads the normal map; stages 1 and 2 are the first two rows' dot products with it (they read no
@@ -1261,6 +1419,8 @@ void xr_game_draw_water(const struct xr_game_water *source)
 		xr_state_texture(1, textures.ripple, XR_FILTER_TRILINEAR, XR_ADDRESS_WRAP, XR_ADDRESS_WRAP);
 		xr_state_texture(2, NULL, 0, 0, 0);
 		xr_state_combiners(COMBINERS_WATER_CHEAP, 2, combiners_cheap, 0x0000000CUL, 0x00001C80UL);
+		if (textures.sky_changes != xr_game_sky_changes())
+			cheap_sky();
 		xr_state_combiner_factors(color_word(source->color, gain), 0xFF000000UL | textures.sky_color);
 	}
 
@@ -1281,4 +1441,26 @@ void xr_game_draw_water(const struct xr_game_water *source)
 	water.parts++;
 	water.triangles += (unsigned long)source->part_triangles;
 	xr_game_count_draw();
+}
+
+/* (build 108) the structure BSPs, a bit each, that look out on a sea past the level's own water; 0: none does here */
+unsigned long xr_game_water_sheet(void)
+{
+	return sheet && xr_game_water_mode() ? sheet->structures : 0UL;
+}
+
+/* that sea, as a piece of the level's own water (whose material, eye and clock `like` has) */
+void xr_game_draw_water_sheet(const struct xr_game_water *like)
+{
+	struct xr_game_water piece;
+
+	if (!sheet || !like)
+		return;
+	piece = *like;
+	piece.vertices = piece.triangles = piece.water_vertices = sheet;
+	piece.vertex_stride = sizeof(struct water_vertex);
+	piece.vertex_count = piece.water_vertex_count = SHEET_VERTICES;
+	piece.first_triangle = 0;
+	piece.triangle_count = piece.part_triangles = (long)sheet_triangles();
+	xr_game_draw_water(&piece);
 }

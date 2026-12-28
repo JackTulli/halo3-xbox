@@ -394,6 +394,16 @@ void xr_game_atmosphere(const float *values, int valid, const float *eye, const 
 	}
 }
 
+/* (build 108) the way to the air's sun, as its tag has it (xr_flare.h) */
+void xr_fog_sun_direction(float direction[3])
+{
+	const float sign = xr_game_level_fog_toward_sun() ? -1.0f : 1.0f;
+
+	direction[0] = sign * fog.sun[0];
+	direction[1] = sign * fog.sun[1];
+	direction[2] = sign * fog.sun[2];
+}
+
 unsigned long xr_fog_view(void)
 {
 	return fog.views;

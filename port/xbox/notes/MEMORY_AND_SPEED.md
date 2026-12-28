@@ -115,7 +115,7 @@ load everything is copied.
 
 - `objects.cpp`: the falling leaves were simulated every tick, and the console draws none.
 - `chud_draw.cpp`: the heads-up display talked to the Xbox 360's graphics device, which does nothing here, and the
-  motion tracker's dots were worked out for it. (The console still draws no dots on the tracker.)
+  motion tracker's dots were worked out for it. (Since build 108 the renderer draws the dots.)
 - `render_cameras.cpp`: the display's curved shape was solved again for every widget; the last four are kept.
 - `light_volumes.cpp`, `matrix_math.cpp`: the visibility test stops at the first plane that rules an object out; the
   matrix product by an orientation is in SSE. Compared over six million products: no bit different.
@@ -261,6 +261,42 @@ block's form. A compact table takes its place (`cache_swap.cpp`, FIRST OWNERS).
 - The Epilogue was in none of the tables the other levels' looks come from (build 102, above). It has three skies of its own.
 - A picture the original's game fills with a camera's view (Crow's Nest's screens) has no pixels in the map. It is drawn as the
   screen's own dim glow.
+
+## Blended grounds (build 107 multiplayer, build 108 the campaign; maps, and the program that draws them) - `tools/h3x_ground.py`
+
+- The original mixes up to four repeating pictures on a ground, each with a finer one and a relief. Here each layer is a
+  tile that already holds all of that, the relief lit from the level's own sun. The console draws up to three layers in
+  one place with its four texture stages, so the relief costs it nothing.
+- The campaign's recipes (`ground_<level>.json`) come from `tools/h3x_groundplan.py`: the layers' own bitmaps and repeats,
+  materials with the same layers share their tiles, and a tile's side goes down with `--ground-side`.
+- What it takes: 0.5 to 1.6 MB of a level's largest area on 128 MB. On 64 MB the tiles page from the hard disk like the
+  other textures.
+
+## Grounds seen from afar (build 108, maps) - `tools/h3x_far.py`
+
+A ground's tile repeats every few steps, and on a distant hill that showed as rows of the same spots. The tiles' smaller
+mip levels, which only distant ground uses, now have less and less contrast about their own mean colour. No bytes added.
+All campaign levels and the ten multiplayer maps with blended ground, both games.
+
+## The sheen's masks (build 108, maps) - `tools/h3x_masks.py`
+
+- Most of a campaign level's base textures were DXT5 only for the mask of their specular in the alpha, which this renderer
+  uses for a faint even sheen. As DXT1 they have the same colours in half the bytes: 3 to 7 MB a level. The sheen then goes
+  on evenly, at a third (`xr_mesh.c`, `sheen_unmasked`).
+- 64 MB: every campaign level, so less is read from the hard disk while playing. 128 MB: Tsavo Highway only. Its largest
+  area needed 46.2 MB of the graphics chip's memory, which has 46.3 MB for everything: rocks were drawn plain grey. Now
+  42.3 MB.
+
+## Pages that hold textures of different areas (build 108, both games) - `tag_resource_cache_control.cpp`
+
+A page of the map holds several resources. When a campaign level goes from one area (a zone set) to the next, the game
+walks all resources once, in the order of their numbers: one the new area needs claims its page, one it does not need
+releases its page, whoever claimed it before. So a texture lost its page to a neighbour with a higher number, and what
+it covers was drawn in plain grey: Tsavo Highway's boulders in its last area. The original maps have such pages too (66
+of Crow's Nest's 1,109; whether it ever showed there was not looked into), and the converter's borrowed entries
+(`h3x_zones.py`), which load with what they stand for, add 8 to 30 a level. Every
+resource that is needed now claims its page once more after the pass. The bytes such pages load for nothing were counted:
+0.4 to 1.7 MB of an area's 20 to 72 MB.
 
 ## Two options to try on a real console: the depth buffer
 

@@ -185,6 +185,8 @@ extern "C" const void *port_xbox_sky_materials;        // (render_mesh.cpp's hoo
 extern "C" void xr_game_sky_gradient(float forward_up);
 extern "C" void xr_game_sky_panorama(const void *texture_header);   // (build 102)
 extern "C" void xr_game_sky_object_colors(unsigned long colors);
+extern "C" void xr_game_sky_sun(void);     // (build 108: xr_flare.h)
+extern "C" void xr_game_sun_flare(void);
 extern "C" const void *port_xbox_sky_picture(long object_index, unsigned long *colors);    // (render_mesh.cpp)
 // (build 84) the view's atmosphere and the camera the sky is painted for (port/xbox/render/xr_game.h)
 extern "C" void xr_game_atmosphere(const float *values, int valid, const float *eye, const float *forward, float exposure);
@@ -193,6 +195,7 @@ extern "C" void xr_game_lights(const float *lights, long count, float exposure, 
 bool cinematic_in_progress();
 extern "C" void xr_game_shadows(void);
 extern "C" void port_xbox_render_water();   // (render_water.cpp's hook)
+extern "C" unsigned long xr_game_water_sheet(void);   // (build 108: xr_water.c)
 extern "C" void xr_game_particles_draw(const float *eye, const float *forward, const float *left, const float *up, float seconds);
 
 struct s_shield_impact_color
@@ -2818,6 +2821,7 @@ void c_player_view::render()
         xr_game_sky_object_colors(sky_colors);
         xr_game_sky_gradient(rasterizer_camera.forward.k);
         xr_game_sky_panorama(sky_picture);
+        xr_game_sky_sun();     // (build 108: xr_flare.h)
     }
 #endif
     // KEPT: the albedo stage. It submits the first person models, the objects and the structure at the albedo entry
@@ -2907,7 +2911,7 @@ void c_player_view::render()
 #ifdef PORT_XBOX_RENDER
         // the level's water, the console's own (port/xbox/render/xr_water.c through render_water.cpp's hook), where the
         // Xbox 360 drew its water: over the opaque surfaces, under the transparents
-        if (water)
+        if (water || xr_game_water_sheet())
             port_xbox_render_water();
 #endif
         // KEPT: the transparents, sorted back to front, and the game engine's own 3D (through other draw paths)
@@ -2951,6 +2955,16 @@ void c_player_view::render()
 #else
         // (mpvis: h3_lensflares.py) the lens flares, over the view and its first-person effects
         port_xbox_lens_flares_render(get_rasterizer_camera(), view_index);
+        // (build 108) the sun's own (xr_flare.h)
+        {
+            const render_camera *sun_camera = get_rasterizer_camera();
+            xr_game_set_window(sun_camera->window_pixel_bounds.x0 + sun_camera->window_offset.x,
+                sun_camera->window_pixel_bounds.y0 + sun_camera->window_offset.y,
+                sun_camera->window_pixel_bounds.x1 + sun_camera->window_offset.x,
+                sun_camera->window_pixel_bounds.y1 + sun_camera->window_offset.y,
+                c_rasterizer::render_globals.width, c_rasterizer::render_globals.height);
+            xr_game_sun_flare();
+        }
 #endif
         long hud_user_index = view_index;
         if (chud_draw_damage_indicators(hud_user_index))

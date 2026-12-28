@@ -137,6 +137,7 @@ enum xr_blend
 	XR_BLEND_MOTION_BLUR_INHIBIT,
 	/* (not the game's: the renderer's own) */
 	XR_BLEND_SUBTRACT,             /* destination - source */
+	XR_BLEND_SHADOW,               /* destination * (destination alpha + source): the realtime light's shadows (xr_sun.h) */
 	XR_BLEND_COUNT
 };
 

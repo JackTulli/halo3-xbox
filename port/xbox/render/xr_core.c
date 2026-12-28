@@ -215,6 +215,7 @@ static struct
 	unsigned long fog_constant;
 	int fog_constant_known;
 	unsigned long final1, final_sent0, final_sent1;
+	int shadow_alpha;                    /* (xr_state_shadow_alpha) */
 } state;
 
 /* (mpvis: h3_tintgain.py) The terrain's first product, 4 * T0 * T2 (XR_COMBINE_TERRAIN's first stage, the layers'
@@ -259,14 +260,26 @@ static const unsigned long fog_final0[XR_FOG_COUNT] =
 };
 
 /* the final combiner as a set-up of the stages asks for it (its second word), with the fog's mode: two words */
+/* (the realtime light: R0's alpha, or the vertex colour's) */
+static unsigned long final1_now(void)
+{
+	return state.shadow_alpha && state.final1 == 0x00001C80UL ? 0x00001480UL : state.final1;
+}
+
 static unsigned long *push_final(unsigned long *p, unsigned long final1)
 {
 	const unsigned long final0 = fog_final0[state.fog_mode];
 
 	state.final1 = final1;
+	final1 = final1_now();
 	state.final_sent0 = final0;
 	state.final_sent1 = final1;
 	return xr_push2(p, NV097_SET_COMBINER_SPECULAR_FOG_CW0, final0, final1);
+}
+
+void xr_state_shadow_alpha(int on)
+{
+	state.shadow_alpha = on;
 }
 
 void xr_state_fog(int mode, unsigned long constant)
@@ -283,7 +296,7 @@ void xr_state_fog(int mode, unsigned long constant)
 		state.fog_constant_known = 1;
 	}
 	state.fog_mode = mode;
-	if (state.final_sent0 != fog_final0[mode] || state.final_sent1 != state.final1)
+	if (state.final_sent0 != fog_final0[mode] || state.final_sent1 != final1_now())
 	{
 		p = xr_push_begin(3);
 		xr_push_end(push_final(p, state.final1));
@@ -313,6 +326,12 @@ static const unsigned long program_mesh_skinned[] =
 static const unsigned long program_mesh_terrain[] =
 {
 #include "programs/xr_mesh_terrain.inl"
+};
+
+/* (the realtime light, xr_sun.h) */
+static const unsigned long program_mesh_sun[] =
+{
+#include "programs/xr_mesh_sun.inl"
 };
 
 static struct
@@ -368,6 +387,24 @@ static void load_programs(void)
 	}
 	if (slot > 136)
 		xr_log("the vertex programs need %lu instruction slots: the NV2A has 136", slot);
+}
+
+/* (the realtime light) The mesh program that works the light out is longer: the plain skinned one, which that light
+hardly draws with, gives up its place */
+void xr_state_sun_programs(int on)
+{
+	programs[XR_PROGRAM_MESH].words = on ? program_mesh_sun : program_mesh;
+	programs[XR_PROGRAM_MESH].count = on ? sizeof(program_mesh_sun) / sizeof(program_mesh_sun[0]) :
+		sizeof(program_mesh) / sizeof(program_mesh[0]);
+	programs[XR_PROGRAM_MESH_SKINNED].count = on ? 0 : sizeof(program_mesh_skinned) / sizeof(program_mesh_skinned[0]);
+	load_programs();
+	/* (and the masks of the colour go out again: alpha_mask) */
+	state.program = state.blend = state.stencil = UNKNOWN;
+}
+
+void xr_state_skinned_overlay(void)
+{
+	xr_state_overlay_program(program_mesh_skinned, sizeof(program_mesh_skinned) / sizeof(program_mesh_skinned[0]));
 }
 
 void xr_state_program(int program)
@@ -497,7 +534,18 @@ static const struct
 	{ 0, 0x0001, 0x0000, 0x8006 }, /* (the motion blur modes: opaque) */
 	{ 0, 0x0001, 0x0000, 0x8006 },
 	{ 1, 0x0001, 0x0001, 0x800B }, /* subtract: one, one, destination less source */
+	{ 1, 0x0306, 0x0304, 0x8006 }, /* shadow: destination colour, destination alpha */
 };
+
+/* what of a pixel is written (blue 0x1, green 0x100, red 0x10000, alpha 0x1000000): nothing while the stencil counts;
+with the realtime light the alpha is the opaque draws' alone, what a shadow leaves of the pixel */
+static unsigned long color_mask(void)
+{
+	if ((state.stencil >= XR_STENCIL_COUNT_UP && state.stencil <= XR_STENCIL_COUNT_DOWN_OWN) ||
+		(state.stencil >= XR_STENCIL_COUNT_UP_ALL && state.stencil <= XR_STENCIL_CLEAR_COUNT))
+		return 0UL;
+	return xr_sun.on && state.blend < XR_BLEND_COUNT && blends[state.blend].enable ? 0x00010101UL : 0x01010101UL;
+}
 
 void xr_state_blend(int blend)
 {
@@ -508,7 +556,9 @@ void xr_state_blend(int blend)
 	if (state.blend == (unsigned long)blend)
 		return;
 	state.blend = (unsigned long)blend;
-	p = xr_push_begin(8);
+	p = xr_push_begin(10);
+	if (xr_sun.on)
+		p = xr_push1(p, NV097_SET_COLOR_MASK, color_mask());
 	p = xr_push1(p, NV097_SET_BLEND_ENABLE, blends[blend].enable);
 	if (blends[blend].enable)
 	{
@@ -540,7 +590,7 @@ void xr_state_stencil(int mode)
 {
 	/* the colour's mask, the stencil's, the function, its reference, its mask, and what a fail, a fail of the depth and
 	a pass do: keep 0x1E00, replace 0x1E01, count up 0x8507 and down 0x8508 (past the end they begin again) */
-	static const unsigned long modes[9][8] =
+	static const unsigned long modes[13][8] =
 	{
 		{ 0x01010101UL, 0xFFUL, 0x0207UL, 0x00UL, 0xFFUL, 0x1E00UL, 0x1E00UL, 0x1E00UL },
 		{ 0x01010101UL, 0xFFUL, 0x0207UL, 0x00UL, 0xFFUL, 0x1E00UL, 0x1E00UL, 0x1E01UL },
@@ -551,11 +601,15 @@ void xr_state_stencil(int mode)
 		{ 0x00000000UL, 0x7FUL, 0x0202UL, 0x80UL, 0x80UL, 0x1E00UL, 0x8508UL, 0x1E00UL },
 		{ 0x01010101UL, 0x00UL, 0x0205UL, 0x00UL, 0x7FUL, 0x1E00UL, 0x1E00UL, 0x1E00UL },
 		{ 0x01010101UL, 0x7FUL, 0x0205UL, 0x00UL, 0x7FUL, 0x1E00UL, 0x1E00UL, 0x0000UL },
+		{ 0x00000000UL, 0x7FUL, 0x0207UL, 0x00UL, 0xFFUL, 0x1E00UL, 0x8507UL, 0x1E00UL },
+		{ 0x00000000UL, 0x7FUL, 0x0207UL, 0x00UL, 0xFFUL, 0x1E00UL, 0x8508UL, 0x1E00UL },
+		{ 0x00000000UL, 0x7FUL, 0x0207UL, 0x00UL, 0xFFUL, 0x0000UL, 0x0000UL, 0x0000UL },
+		{ 0x01010101UL, 0x00UL, 0x0202UL, 0x00UL, 0x7FUL, 0x1E00UL, 0x1E00UL, 0x1E00UL },
 	};
 	const unsigned long *now;
 	unsigned long *p;
 
-	if (state.stencil == (unsigned long)mode || mode < 0 || mode > XR_STENCIL_WHERE_COUNTED_ONCE)
+	if (state.stencil == (unsigned long)mode || mode < 0 || mode > XR_STENCIL_WHERE_NOT_COUNTED)
 		return;
 	state.stencil = (unsigned long)mode;
 	now = modes[mode];
@@ -564,7 +618,7 @@ void xr_state_stencil(int mode)
 	if (nx_gpu_depth_cull())
 		p = xr_push1(p, XR_SET_OCCLUDE_ZSTENCIL_EN, mode == XR_STENCIL_OFF);
 	p = xr_push1(p, NV097_SET_STENCIL_TEST_ENABLE, mode != XR_STENCIL_OFF);
-	p = xr_push1(p, NV097_SET_COLOR_MASK, now[0]);
+	p = xr_push1(p, NV097_SET_COLOR_MASK, xr_sun.on ? color_mask() : now[0]);
 	p = xr_push1(p, NV097_SET_STENCIL_MASK, now[1]);
 	p = xr_push1(p, NV097_SET_STENCIL_FUNC, now[2]);
 	p = xr_push1(p, NV097_SET_STENCIL_FUNC_REF, now[3]);
@@ -1702,10 +1756,111 @@ unsigned long xr_frame_count(void)
 	return core.frames;
 }
 
+/* (xr_ao.h) */
+void xr_screen_size(unsigned long *width, unsigned long *height, unsigned long *pitch)
+{
+	*width = core.width;
+	*height = core.height;
+	*pitch = core.pitch;
+}
+
+unsigned long xr_depth_buffer(void)
+{
+	return core.depth_buffer;
+}
+
+static unsigned long target_width, target_height;
+
+void xr_state_render_target(unsigned long physical, unsigned long width, unsigned long height, unsigned long pitch)
+{
+	int stage;
+
+	if (!physical)
+	{
+		push_target();
+		if (core.scissor_known)
+			push_window_clip(core.scissor_left, core.scissor_top, core.scissor_right, core.scissor_bottom);
+		else
+			push_window_clip(0, 0, (long)core.width, (long)core.height);
+	}
+	else
+	{
+		unsigned long *p = xr_push_begin(24);
+
+		/* (as push_target's; the depth buffer stays where it is, and is neither tested nor written) */
+		p = xr_push1(p, NV097_NO_OPERATION, 0);
+		p = xr_push1(p, NV097_WAIT_FOR_IDLE, 0);
+		p = xr_push1(p, NV097_SET_SURFACE_PITCH, (pitch & 0xffff) | (core.pitch << 16));
+		p = xr_push1(p, NV097_NO_OPERATION, 0);
+		p = xr_push1(p, NV097_WAIT_FOR_IDLE, 0);
+		p = xr_push1(p, NV097_SET_SURFACE_COLOR_OFFSET, physical);
+		p = xr_push1(p, NV097_NO_OPERATION, 0);
+		p = xr_push1(p, NV097_WAIT_FOR_IDLE, 0);
+		p = xr_push2(p, NV097_SET_SURFACE_CLIP_HORIZONTAL, width << 16, height << 16);
+		p = xr_push1(p, NV097_SET_SURFACE_FORMAT, SURFACE_FORMAT_LINEAR_A8R8G8B8_Z24S8);
+		xr_push_end(p);
+		push_window_clip(0, 0, (long)width, (long)height);
+		target_width = width;
+		target_height = height;
+	}
+	/* (what was just drawn is read next: each texture's address goes out again) */
+	for (stage = 0; stage < XR_TEXTURE_STAGES; stage++)
+		state.stage[stage].offset = UNKNOWN;
+}
+
+void xr_state_clear_target(void)
+{
+	unsigned long *p = xr_push_begin(8);
+
+	p[0] = XR_METHOD(2, NV097_SET_CLEAR_RECT_HORIZONTAL);
+	p[1] = (target_width - 1) << 16;
+	p[2] = (target_height - 1) << 16;
+	p[3] = XR_METHOD(2, NV097_SET_COLOR_CLEAR_VALUE);
+	p[4] = 0;
+	p[5] = XR_CLEAR_COLOR;
+	xr_push_end(p + 6);
+}
+
+unsigned long xr_milliseconds(void)
+{
+	return GetTickCount();
+}
+
+/* a whole file into a run of memory of its own */
+unsigned char *xr_load_file(const char *path, unsigned long most, unsigned long *bytes)
+{
+	HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	unsigned char *memory = NULL;
+	unsigned long size, done = 0;
+	DWORD got = 0;
+
+	*bytes = 0;
+	if (file == INVALID_HANDLE_VALUE)
+		return NULL;
+	size = GetFileSize(file, NULL);
+	if (size && size <= most)
+		memory = nx_physical_alloc((size + 4095UL) & ~4095UL, 0xffffffffUL, 4096, PAGE_READWRITE);
+	while (memory && done < size && ReadFile(file, memory + done, size - done > 65536UL ? 65536UL : size - done, &got, NULL) && got)
+		done += got;
+	CloseHandle(file);
+	if (memory && done != size)
+	{
+		nx_physical_free(memory);
+		memory = NULL;
+	}
+	if (memory)
+	{
+		__asm__ __volatile__("wbinvd" ::: "memory");
+		*bytes = size;
+	}
+	return memory;
+}
+
 void xr_frame_begin(void)
 {
 	if (core.in_frame || !xr_start())
 		return;
+	xr_sun_frame();
 	/* what the game wrote since the last frame for the GPU to read where it lies (resources copied and byte-swapped
 	into the page cache, vertex data): in memory before this frame's draws */
 	write_back_caches();
@@ -1943,6 +2098,9 @@ void xr_state_combiners(unsigned long id, unsigned long count, const unsigned lo
 	unsigned long stage;
 	unsigned long *p;
 
+	const unsigned long control = count;
+
+	count &= 0xFFUL;
 	if (!stages || count < 1 || count > 8)
 		return;
 	/* (no xr_combine has this number: the next xr_state_combine sends its own set-up again, the stage count and the
@@ -1951,7 +2109,7 @@ void xr_state_combiners(unsigned long id, unsigned long count, const unsigned lo
 		return;
 	state.combine = 0x1000UL | id;
 	p = xr_push_begin(2 + 8 * count + 3);
-	p = xr_push1(p, NV097_SET_COMBINER_CONTROL, count);   /* the stages; the two constant colours the same in each */
+	p = xr_push1(p, NV097_SET_COMBINER_CONTROL, control);   /* the stages (and which bit a choice goes by); the two constant colours the same in each */
 	for (stage = 0; stage < count; stage++)
 	{
 		p = xr_push1(p, NV097_SET_COMBINER_COLOR_ICW + 4 * stage, stages[stage][0]);

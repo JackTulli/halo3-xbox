@@ -941,9 +941,26 @@ static const unsigned long sheen_stages[4][3][4] =
 /* (build 87) two_detail's second detail map: after the first stage, R0 = 2 * R0 * T3 (its alpha R0's) */
 static const unsigned long detail2_stage[4] = { 0x0C0B0000UL, 0x1C200000UL, 0x000100C0UL, 0x000000C0UL };
 
+/* (build 89) a material that takes its sheen's mask from the base map's alpha, drawn with a DXT1 base map: a map
+short of memory had its masks dropped (h3x_masks.py; a 64 MB one's H3X_MASK_FLOOR=0), so there is no alpha to read; the sheen
+goes on unmasked times HALO3_XBOX_SHEEN_UNMASKED hundredths (35: the masks' mean alpha is 73-108 of 255 on the
+multiplayer maps), not whole everywhere */
+static float sheen_unmasked(void)
+{
+	static float scale = -1.0f;
+
+	if (scale < 0.0f)
+	{
+		const char *text = port_xbox_getenv("HALO3_XBOX_SHEEN_UNMASKED");
+		scale = text && text[0] >= '0' && text[0] <= '9' ? (float)atol(text) / 100.0f : 0.35f;
+	}
+	return scale;
+}
+
 static void sheen_combine(const struct xr_mesh *mesh, int lit, int detail, int detail2)
 {
 	unsigned long stages[4][4];
+	const int mask = mesh->sheen_mask && !(mesh->texture && mesh->texture->format == XR_FORMAT_DXT1);
 	const int which = (lit ? 2 : 0) + (detail ? 1 : 0);
 	const unsigned long count = lit ? 3 : 2;
 	unsigned long stage, out = 0;
@@ -965,12 +982,22 @@ static void sheen_combine(const struct xr_mesh *mesh, int lit, int detail, int d
 		}
 	}
 	/* (the sheen times T0's alpha: D = T0.a, 0x18) */
-	if (mesh->sheen_mask)
+	if (mask)
 		stages[0][0] = (stages[0][0] & ~0xFFUL) | 0x18UL;
 	/* (ids of their own: xr_water.c has 1 and 2; build 87's two detail maps 0x858 on) */
 	xr_state_combiners((detail && detail2 ? 0x858UL + (lit ? 2UL : 0UL) : 0x850UL + (unsigned long)which * 2) +
-		(mesh->sheen_mask ? 1 : 0), out, (const unsigned long (*)[4])stages, 0x0000000CUL, 0x00001C80UL);
-	xr_state_combiner_factors(combiner_color(mesh->sheen), 0x80808080UL);
+		(mask ? 1 : 0), out, (const unsigned long (*)[4])stages, 0x0000000CUL, 0x00001C80UL);
+	if (mesh->sheen_mask && !mask)
+	{
+		float sheen[3];
+
+		sheen[0] = mesh->sheen[0] * sheen_unmasked();
+		sheen[1] = mesh->sheen[1] * sheen_unmasked();
+		sheen[2] = mesh->sheen[2] * sheen_unmasked();
+		xr_state_combiner_factors(combiner_color(sheen), 0x80808080UL);
+	}
+	else
+		xr_state_combiner_factors(combiner_color(mesh->sheen), 0x80808080UL);
 }
 
 void xr_mesh_terrain_statistics(unsigned long *draws, unsigned long *passes, unsigned long *indices)
@@ -1012,6 +1039,8 @@ static int fog_target(int blend)
 /* (build 84) The fog over a draw (xr_fog.c): per_vertex, the one mesh program's, with the fog's constants; else one
 fog for the draw, at the middle of its box (rigid) or its first node (skinned), as the final combiner's constant. The
 mode set; returns it. */
+static float fog_left;                   /* (the realtime light) what the air lets through of the last draw with one fog for all of it */
+
 static int mesh_fog(const struct xr_mesh *mesh, int per_vertex)
 {
 	static float last_point[3];
@@ -1021,6 +1050,7 @@ static int mesh_fog(const struct xr_mesh *mesh, int per_vertex)
 	float point[3], middle[3];
 	unsigned long constant = 0;
 
+	fog_left = 1.0f;
 	if (mode == XR_FOG_NONE)
 	{
 		xr_state_fog(XR_FOG_NONE, 0);
@@ -1067,6 +1097,7 @@ static int mesh_fog(const struct xr_mesh *mesh, int per_vertex)
 		last_known = 1;
 	}
 	xr_state_fog(mode, constant);
+	fog_left = (float)(constant >> 24) * (1.0f / 255.0f);
 	return mode;
 }
 
@@ -1141,8 +1172,14 @@ static const unsigned long program_mesh_skinned_shaded[] =
 
 /* (build 98) the passes over the level after the first one */
 #include "xr_mesh_passes.h"
+/* the realtime light (an experiment) */
+#include "xr_sun.h"
 /* and the optional stencil shadows */
 #include "xr_shadows.h"
+/* (the realtime light) the dynamic lights with theirs */
+#include "xr_lamps.h"
+/* and ambient occlusion */
+#include "xr_ao.h"
 
 /* (build 105) A skinned part with more nodes than the table holds (Lord Hood's uniform on the Epilogue: 58): its triangles
 as two lists, those whose nodes are all among the first ones and those whose are all among the last ones, each drawn with
@@ -1302,6 +1339,7 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	float half_width, half_height, depth_low, depth_range;
 	float texture_width = 1.0f, texture_height = 1.0f;
 	int slot, packed, lit, colored, combine, terrain, shade, fog, sheen, detail, detail2;
+	int solid, cut, sun_skinned = 0;     /* (the realtime light) */
 
 	if (!xr_in_frame() || xr_scissor_empty() || !mesh || !mesh->vertices || !mesh->vertex_count || !mesh->indices ||
 		!mesh->index_count || !mesh->view_projection || mesh->kind < 0 || mesh->kind >= XR_MESH_KIND_COUNT ||
@@ -1329,7 +1367,8 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	/* a second texture with its own coordinates: only where the GPU can read them too */
 	lit = mesh->light_texture && mesh->texture && mesh->light_coordinates && mesh->kind != XR_MESH_SKINNED &&
 		mesh->light_coordinate_stride >= 4 && mesh->light_coordinate_stride <= 255;
-	if (lit)
+	/* (the realtime light's second texture is white all over, and takes no coordinates) */
+	if (lit && !mesh->sunlit)
 	{
 		light_physical = xr_physical_run(mesh->light_coordinates, mesh->vertex_count * mesh->light_coordinate_stride);
 		if (!light_physical)
@@ -1344,13 +1383,43 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	/* a colour a vertex, likewise */
 	colored = !lit && mesh->vertex_colors && mesh->kind != XR_MESH_SKINNED && mesh->vertex_color_stride >= 4 &&
 		mesh->vertex_color_stride <= 255;
+	/* (the realtime light) solid: an opaque draw while the shadows are to come, whose alpha is what they leave of it; cut:
+	and its texture's alpha says where there is a pixel */
+	solid = xr_sun.on && xr_shadow_marking && mesh->blend == XR_BLEND_OPAQUE;
+	cut = solid && mesh->alpha_test >= 0;
+	if (cut && (!mesh->texture || mesh->change_texture || mesh->tint_texture || (combine != XR_COMBINE_MODULATE &&
+		combine != XR_COMBINE_MODULATE_2X && combine != XR_COMBINE_LIGHTMAP)))
+		solid = cut = 0;
+	if (mesh->lamp)
+		normal_physical = sun.lamp_normals;
+	else if (xr_sun.on)
+	{
+		sun_skinned = mesh->kind == XR_MESH_SKINNED && mesh->node_count <= XR_MESH_SHADE_NODE_MAXIMUM;
+		if (mesh->sunlit == 1)
+			normal_physical = sun_normals(mesh);
+		else if (mesh->sunlit == 2 && packed && (mesh->kind == XR_MESH_RIGID || sun_skinned))
+			normal_physical = normals_for(mesh);
+		if (mesh->sunlit && !normal_physical)
+			sun_skinned = 0;
+		if (xr_shadow_marking && mesh->sunlit == 1 && !mesh->own && !sun.view_known)
+		{
+			memcpy(sun.projection, mesh->view_projection, sizeof(sun.projection));
+			sun.view_known = 1;
+		}
+	}
+	/* (the flash of the player's own weapon to where it is seen) */
+	if (xr_lamp_shadows && mesh->lamps && !mesh->own && !sun.lamps_placed)
+	{
+		sun.lamps_placed = 1;
+		lamp_place_own(mesh->view_projection);
+	}
 	/* (h3_fpshade) shaded by the way its surfaces face: with its normals, and (skinned) nodes that end below the
 	shaded programs' constants */
 	shade = mesh->shade && packed && !lit && !colored && (mesh->kind == XR_MESH_RIGID ||
 		(mesh->kind == XR_MESH_SKINNED && mesh->node_count <= XR_MESH_SHADE_NODE_MAXIMUM));
 	if (shade)
 		normal_physical = normals_for(mesh);
-	if (mesh->shade && !normal_physical)
+	if (mesh->shade && !normal_physical && !xr_sun.on && !mesh->lamp)
 	{
 		normals.refused++;
 		shade = 0;
@@ -1373,7 +1442,7 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	}
 	/* (build 85) a material's detail map and sheen (sheen_combine): the mesh program's own draws whose combine is still
 	twice the texture times the colour, with the lightmap or without, not over a terrain's colour map */
-	sheen = mesh->texture && mesh->kind != XR_MESH_SKINNED && !shade && !(lit && mesh->tint_texture) &&
+	sheen = mesh->texture && !cut && mesh->kind != XR_MESH_SKINNED && !shade && !(lit && mesh->tint_texture) &&
 		(combine == XR_COMBINE_LIGHTMAP || combine == XR_COMBINE_MODULATE_2X) &&
 		(mesh->detail_texture || mesh->sheen[0] > 0.0f || mesh->sheen[1] > 0.0f || mesh->sheen[2] > 0.0f);
 	detail = sheen && mesh->detail_texture != NULL;
@@ -1493,6 +1562,8 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 			mesh->texture_shift[1] * texture_height, 0.0f, 1.0f);
 	}
 	memcpy(CONSTANT(XR_MESH_CONSTANT_COLOR), mesh->color, 4 * sizeof(float));
+	if (xr_sun.on && mesh->kind == XR_MESH_SKINNED && !sun_skinned)
+		sun_flat_color(mesh, solid, CONSTANT(XR_MESH_CONSTANT_COLOR));
 	xr_state_constants(XR_MESH_CONSTANT_FIRST, &constants[0][0], XR_MESH_CONSTANT_NODE - XR_MESH_CONSTANT_FIRST);
 
 	/* ---------- the nodes */
@@ -1535,9 +1606,19 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 		static const float zeros[2][4];
 
 		xr_state_constants(XR_MESH_CONSTANT_SKINNING, colored ? vertex_color : material_color, 1);
-		xr_state_constants(XR_MESH_CONSTANT_LIGHT, lit ? light : zeros[0], 1);
-		if (lit)
-			xr_state_constants(XR_MESH_CONSTANT_TEXCOORD1_SCALE, &zeros[0][0], 2);
+		if (xr_sun.on)
+		{
+			static const float still[2][4] = { { 0.0f, 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f, 1.0f } };
+
+			if (lit)
+				xr_state_constants(XR_MESH_CONSTANT_TEXCOORD1_SCALE, &still[0][0], 2);
+		}
+		else
+		{
+			xr_state_constants(XR_MESH_CONSTANT_LIGHT, lit ? light : zeros[0], 1);
+			if (lit)
+				xr_state_constants(XR_MESH_CONSTANT_TEXCOORD1_SCALE, &zeros[0][0], 2);
+		}
 	}
 
 	/* (h3_fpshade) the light's spherical harmonics, in the entries just under the mesh programs' constants: above
@@ -1552,7 +1633,15 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	}
 
 	/* ---------- the state */
-	if (shade)
+	if (mesh->lamp)
+	{
+		/* (xr_lamps.h) a dynamic light over what is there already */
+		if (mesh->kind == XR_MESH_SKINNED)
+			xr_state_overlay_program(program_mesh_skinned_lamp, sizeof(program_mesh_skinned_lamp) / sizeof(program_mesh_skinned_lamp[0]));
+		else
+			xr_state_overlay_program(program_mesh_lamp, sizeof(program_mesh_lamp) / sizeof(program_mesh_lamp[0]));
+	}
+	else if (shade)
 	{
 		normals.draws++;
 		if (mesh->kind == XR_MESH_SKINNED)
@@ -1561,6 +1650,10 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 		else
 			xr_state_overlay_program(program_mesh_shaded, sizeof(program_mesh_shaded) / sizeof(program_mesh_shaded[0]));
 	}
+	else if (sun_skinned)
+		xr_state_overlay_program(program_mesh_skinned_sun, sizeof(program_mesh_skinned_sun) / sizeof(program_mesh_skinned_sun[0]));
+	else if (xr_sun.on && mesh->kind == XR_MESH_SKINNED)
+		xr_state_skinned_overlay();
 	else
 		xr_state_program(mesh->kind == XR_MESH_SKINNED ? XR_PROGRAM_MESH_SKINNED : XR_PROGRAM_MESH);
 	/* (build 98) while a view's opaque meshes mark the stencil for the optional shadows */
@@ -1568,8 +1661,10 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 		xr_state_stencil(mesh->own ? XR_STENCIL_MARK_OWN : XR_STENCIL_MARK_WORLD);
 	xr_state_depth(mesh->depth);
 	xr_state_cull(mesh->cull);
-	xr_state_alpha_test(mesh->alpha_test);
+	xr_state_alpha_test(cut ? 1 : mesh->alpha_test);
 	xr_state_blend(mesh->blend);
+	xr_state_shadow_alpha(solid && !cut);
+	sun.cut = cut;
 	xr_state_texture(0, mesh->texture, mesh->filter, mesh->address_u, mesh->address_v);
 	if (lit)
 		xr_state_texture(1, mesh->light_texture, XR_FILTER_LINEAR, XR_ADDRESS_CLAMP, XR_ADDRESS_CLAMP);
@@ -1618,7 +1713,9 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	else
 		xr_state_texture(3, terrain ? mesh->terrain_weights : NULL, XR_FILTER_TRILINEAR,
 			terrain ? mesh->terrain_weights_address[0] : 0, terrain ? mesh->terrain_weights_address[1] : 0);
-	if (terrain)
+	if (cut)
+		sun_cut_out(lit || combine != XR_COMBINE_MODULATE, mesh->alpha_test);
+	else if (terrain)
 	{
 		unsigned long factors[2][8];
 
@@ -1634,6 +1731,20 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	/* (build 84) the fog: the one mesh program's own a vertex, or one for the whole draw (the skinned and the shaded
 	programs have no room for it) */
 	fog = mesh_fog(mesh, mesh->kind != XR_MESH_SKINNED && !shade);
+	if (mesh->lamp)
+	{
+		if (!sun_lamp_state(mesh, normal_physical != 0))
+			return 0;
+	}
+	else if (xr_sun.on)
+	{
+		static const float clear[XR_MESH_FOG_CONSTANTS][4];
+
+		/* (no fog: the program's share of it is to be nothing) */
+		if (fog == XR_FOG_NONE && mesh->kind != XR_MESH_SKINNED)
+			xr_state_constants(XR_MESH_CONSTANT_FOG, &clear[0][0], XR_MESH_FOG_CONSTANTS);
+		sun_constants(mesh, normal_physical != 0, solid, cut && mesh->sunlit == 1 && sun.leaves);
+	}
 
 	/* (h3_vbcopy.py) this draw's copies written back from the processor's cache before the GPU reads them (a
 	textured draw's bind above has already done it) */
@@ -1672,7 +1783,7 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	}
 	offsets[XR_SLOT_POSITION] = physical + mesh->position_offset;
 	offsets[XR_SLOT_TEXCOORD0] = physical + mesh->texcoord_offset;
-	if (lit)
+	if (light_physical)
 	{
 		formats[XR_SLOT_TEXCOORD1] = XR_SLOT_SHORTS(2, mesh->light_coordinate_stride);
 		offsets[XR_SLOT_TEXCOORD1] = light_physical;
@@ -1691,7 +1802,7 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 		formats[XR_SLOT_WEIGHT] = XR_SLOT_BYTES(4, stride);
 		offsets[XR_SLOT_WEIGHT] = physical + mesh->weight_offset;
 	}
-	if (shade)
+	if (shade || normal_physical)
 	{
 		/* (h3_fpshade) the normals worked out for this part (normals_for): four bytes a vertex */
 		formats[XR_SLOT_TEXCOORD2] = XR_SLOT_BYTES(4, 4);
@@ -1701,6 +1812,7 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 
 	/* ---------- the triangles */
 	push_triangles(mesh);
+	xr_state_shadow_alpha(0);
 	/* (h3_terrain.py) and a terrain's second pass over them */
 	if (terrain && mesh->terrain_layer_count > 0 && mesh->alpha_test < 0 && mesh->blend == XR_BLEND_OPAQUE &&
 		mesh->depth != XR_DEPTH_OFF)
@@ -1708,10 +1820,13 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	/* (build 98) polished metal's mirror, and the dynamic lights that reach the part */
 	if (mesh->gloss_set && mesh->texture && !mesh->texture->linear && mesh->kind != XR_MESH_SKINNED && !shade)
 		gloss_pass(mesh, formats, offsets, lit, fog != XR_FOG_NONE);
-	if (mesh->lamps && xr_lamp_level_count && mesh->texture && !mesh->texture->linear && mesh->kind != XR_MESH_SKINNED && !shade)
-		lamp_passes(mesh, formats, offsets);
 	if (mesh->caster && xr_shadow_marking)
 		xr_shadows_note(mesh);
+	/* (with shadows: once the view's other shadows are done) */
+	if (mesh->lamps && xr_lamp_level_count && !(xr_lamp_shadows && xr_shadow_marking && mesh->blend == XR_BLEND_OPAQUE &&
+		sun_note_part(mesh)) && mesh->lamps == 1 && !xr_sun.on && mesh->texture && !mesh->texture->linear &&
+		mesh->kind != XR_MESH_SKINNED && !shade)
+		lamp_passes(mesh, formats, offsets);
 	if (terrain)
 	{
 		meshes.terrain_draws++;
@@ -1739,7 +1854,10 @@ int xr_mesh_draw_again(const struct xr_mesh *mesh, unsigned long first, unsigned
 	xr_state_constants(XR_MESH_CONSTANT_COLOR, mesh->color, 1);
 	if (mesh->nodes && mesh->node_count)
 		xr_state_constants(XR_MESH_CONSTANT_NODE, mesh->nodes, 3);
-	xr_state_alpha_test(mesh->alpha_test);
+	if (sun.cut)
+		sun_cut_reference(mesh->alpha_test);
+	else
+		xr_state_alpha_test(mesh->alpha_test);
 	xr_push_end(xr_push1(xr_push_begin(2), NV097_SET_BEGIN_END,
 		(unsigned long)(mesh->primitive == XR_TRIANGLE_STRIP ? XR_TRIANGLE_STRIP : XR_TRIANGLES)));
 	if (mesh->primitive != XR_TRIANGLE_STRIP)

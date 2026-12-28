@@ -372,6 +372,44 @@ into the nodes' entries: a unit that keeps nodes there sends them again when
 this has moved */
 unsigned long xr_state_node_table_writes(void);
 void xr_state_blend(int blend);
+/* (the realtime light, xr_sun.h) the level's light worked out as it is drawn: on while the map has a file for it */
+struct xr_sun
+{
+	int on;
+	float direction[3], sky[3], ground[3], color[3];
+	struct xr_texture *white;
+};
+extern struct xr_sun xr_sun;
+int xr_sun_wanted(void);
+void xr_sun_set_map(const char *name);
+void xr_sun_frame(void);
+float xr_sun_at(const float *place);
+/* its programs in the program memory in place of the baked light's, or those again */
+void xr_state_sun_programs(int on);
+/* the plain skinned program, which then has no place of its own there */
+void xr_state_skinned_overlay(void);
+/* the opaque draws' alpha is the vertex colour's: what a shadow leaves of the pixel */
+void xr_state_shadow_alpha(int on);
+/* (xr_state_combiners: with the count) a stage that chooses goes by R0's alpha from a half up */
+#define XR_COMBINERS_MUX_HIGH 0x100UL
+/* a whole file into memory of its own (xr_free_file); NULL: none, or no room */
+unsigned char *xr_load_file(const char *path, unsigned long most, unsigned long *bytes);
+unsigned long xr_milliseconds(void);
+/* the view's dynamic lights with their shadows, once the others are done (xr_lamps.h). xr_lamp_shadows: the view has any;
+ready: it can have them; takes: an object takes them so (its lamps: 2) */
+struct xr_mesh;
+extern int xr_lamp_shadows;
+int xr_lamp_shadows_ready(void);
+int xr_lamp_takes(const struct xr_mesh *mesh);
+void xr_sun_lamps(void);
+/* ambient occlusion from the depth buffer (xr_ao.h): a view of a level begins; over its opaque picture */
+void xr_ao_view(int on);
+void xr_ao_draw(void);
+/* the draws go to a picture of 32 bits a pixel in memory, without depth; physical 0: to the frame again */
+void xr_state_render_target(unsigned long physical, unsigned long width, unsigned long height, unsigned long pitch);
+void xr_state_clear_target(void);
+void xr_screen_size(unsigned long *width, unsigned long *height, unsigned long *pitch);
+unsigned long xr_depth_buffer(void);
 void xr_state_depth(int mode);
 /* (build 98) the stencil, for the optional shadows (xr_shadows.h): the opaque draws' marks, 0x80 a pixel of the
 player's own weapon and arms (first person: they have a projection of their own) and 0 every other; a volume's far
@@ -388,7 +426,11 @@ enum xr_stencil
 	XR_STENCIL_COUNT_UP_OWN,
 	XR_STENCIL_COUNT_DOWN_OWN,
 	XR_STENCIL_WHERE_COUNTED,
-	XR_STENCIL_WHERE_COUNTED_ONCE        /* (build 99) and the pixel's count is nothing afterwards */
+	XR_STENCIL_WHERE_COUNTED_ONCE,       /* (build 99) and the pixel's count is nothing afterwards */
+	XR_STENCIL_COUNT_UP_ALL,             /* (the realtime light) on the first-person parts too */
+	XR_STENCIL_COUNT_DOWN_ALL,
+	XR_STENCIL_CLEAR_COUNT,
+	XR_STENCIL_WHERE_NOT_COUNTED
 };
 void xr_state_stencil(int mode);
 void xr_state_cull(int cull);
@@ -486,6 +528,10 @@ struct xr_texture *xr_bitmap_texture(const void *header);
 struct xr_texture *xr_bitmap_texture_capped(const void *header, unsigned long side);
 /* (build 98) a texel of a converted map's texture as a shader reads it, and that texture's sides (0: not such a texture) */
 int xr_bitmap_console_texel(const void *header, float u, float v, unsigned long level, int clamp, float rgba[4]);
+/* (build 108) 256-colour palettes kept in the particles' memory (xr_particles.c), under an odd key and a check: the
+physical address, or 0 */
+unsigned long xr_palette_find(unsigned long key, long check);
+unsigned long xr_palette_keep(unsigned long key, long check, const unsigned long words[256]);
 int xr_bitmap_console_size(const void *header, unsigned long *width, unsigned long *height);
 /* why a header has no texture: 0 it has one, 1 the header describes none, 2 its data is not in memory, 3 a format or
 kind this renderer does not read, 4 anything else (the cache without room); *format is its Xbox 360 format */
@@ -638,10 +684,15 @@ struct xr_mesh
 	/* (the optional shadows) caster: it casts one, away from caster_light (toward the light, one long). own: a
 	first-person part, whose shadows fall on the first-person parts alone */
 	int caster, own;
+	/* (the realtime light, xr_sun.h) lit by the sun and the sky: 0 not (a glow), 1 a part of the level (its normals the
+	file's), 2 an object (normals_for's), 3 as a surface that faces up; and how much of the sun reaches it, 0 to 1 */
+	int sunlit;
+	float sun_share;
 	float caster_light[3];
 	float caster_strength;        /* (build 99) how much of its light comes from there: above 0, to 1 */
 	float gloss[2][3];
 	unsigned long normal_base;
+	int lamp;                     /* (xr_lamps.h) not the part but a dynamic light over it: its number, from 1 */
 };
 
 /* (build 98) the view's dynamic lights, the strongest first (xr_game_lights): where, the colour in the display's terms
@@ -679,6 +730,7 @@ unsigned long xr_fog_at(const float *point);
 unsigned long xr_fog_sky(const float *direction, unsigned long background);
 /* (build 102) how much of the sky the whole air lets through in a direction (unit), 0 to 1 (1 without fog) */
 float xr_fog_sky_through(const float *direction);
+void xr_fog_sun_direction(float direction[3]);   /* (build 108) */
 /* the views the atmosphere was given so far (a new view: a new number) */
 unsigned long xr_fog_view(void);
 
