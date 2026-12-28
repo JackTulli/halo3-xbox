@@ -1,0 +1,13 @@
+{"tiles": {
+  "bark":      {"side": 512, "repeat": [8, 16], "maps": [["guardian_tree_bark_dif", 1]], "relief": [["guardian_tree_vines_bump", 1, 1.0]], "flatten": 0.3},
+  "moss":      {"side": 512, "repeat": [12, 24], "maps": [["guardian_tree_bark_detail", 1]], "relief": [["guardian_tree_leaves_bump", 1, 1.0]], "flatten": 0.4},
+  "stump":     {"side": 512, "repeat": [16, 16], "maps": [["guardian_tree_bark_stump_dif", 1]], "relief": [["cliff_rock_bump", 1, 1.0]], "flatten": 0.3},
+  "humus":     {"side": 512, "repeat": [5, 5], "maps": [["ground_humus_detail", 1]], "relief": [["ground_humus_bump", 1, 1.0]], "flatten": 0.4}
+ },
+ "materials": {
+  "guardian_stump_floor":        {"colour": [256, 256], "weights": [128, 128], "grain": ["bark", 6, 6], "under": [0], "layers": {"1": "humus"}},
+  "guardian_tree_a_blend":       {"colour": [128, 256], "weights": [256, 512], "grain": "bark", "under": [0], "layers": {"1": "moss"}},
+  "guardian_tree_branch_a_blend": {"colour": [64, 256], "weights": [64, 512], "grain": ["bark", 1, 8], "under": [0], "layers": {"1": ["moss", 2, 16]}},
+  "guardian_tree_stump_blend":   {"colour": [128, 256], "weights": [256, 512], "grain": "stump", "under": [0], "layers": {"1": ["moss", 32, 32]}},
+  "guardian_tree_stump_inside_blend": {"colour": [128, 256], "weights": [256, 512], "grain": "stump", "under": [0], "layers": {"1": ["moss", 24, 24]}}
+ }}

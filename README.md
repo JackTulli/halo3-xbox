@@ -61,11 +61,14 @@ All pictures are from the emulator, at the 640x480 pixels a console draws.
   [`xbox-64mb`](https://github.com/JackTulli/halo3-xbox/tree/xbox-64mb) branch.
 - **Rendering**: the renderer in [port/xbox/render](port/xbox/render) is an NV2A renderer fed from the game's own
   data. It uses baked lightmaps, simplified shaders, Halo CE-sized textures, particles, effects that light up what is
-  around them, water and skies, with the colours of every multiplayer map and campaign level fitted
-  to the original's. Sharp stencil shadows
+  around them, water, skies and their suns with lens flares, with the colours of every multiplayer map and campaign
+  level fitted to the original's. Blended ground (sand into grass into rock) has a picture and a lit relief for each of
+  its layers. Sharp stencil shadows
   are an option (`HALO3_XBOX_SHADOWS=stencil`). It renders at 640x480 with 480p and 16:9, on 128 MB also at
-  [1280x720](port/xbox/screenshots/valhalla-720p.jpg) (`HALO3_XBOX_720P=1`, with the component cable), and has a
-  field-of-view setting.
+  [1280x720](port/xbox/screenshots/valhalla-720p.jpg) (`HALO3_XBOX_720P=1`, with the component cable).
+- **Controls**: all six button layouts and four stick layouts of Halo 3, with the bumpers on the WHITE (left) and BLACK
+  (right) buttons, and Halo 2's four layouts with places for equipment and for a second weapon. They are under Settings >
+  Game Controls, in the main menu and in the pause menu, and so is the field of view (60 to 110 degrees).
 - **Memory and speed**: the program and its data are in memory only where something uses them, and campaign levels are
   paged from the hard disk. [port/xbox/notes/MEMORY_AND_SPEED.md](port/xbox/notes/MEMORY_AND_SPEED.md) describes how,
   and two options for the graphics chip's depth buffer that need trying on real consoles.
@@ -111,7 +114,8 @@ The game pages its streamed resources in and out of a fixed block. [port/xbox/PL
 ## Building
 
 You need Linux (or WSL2) with Docker, and the retail disc image (`.iso`). Extract `default.xex` from it into a
-folder such as `~/halo3-disc`. The campaign's skies are painted with numpy and Pillow (`python3-numpy python3-pil`).
+folder such as `~/halo3-disc`. Skies and blended ground are painted with
+numpy and Pillow (`python3-numpy python3-pil`).
 
 ```bash
 # 1. The upstream build image, then the Xbox image (nxdk pinned, with the Halo CE Xbox port's patches)

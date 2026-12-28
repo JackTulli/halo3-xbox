@@ -1,0 +1,13 @@
+{"tiles": {
+  "hexint":    {"side": 256, "repeat": [100, 100], "maps": [["panel_floor_hex_dif_int", 1]], "relief": [["panel_floor_hex_bump", 1, 1.0]], "flatten": 0.3},
+  "hexsandint": {"side": 256, "repeat": [100, 100], "maps": [["panel_floor_hex_sand_dif_int", 1]], "relief": [["panel_floor_hex_sand_bump", 1, 1.0]], "flatten": 0.3},
+  "hexext":    {"side": 256, "repeat": [100, 100], "maps": [["panel_floor_hex_dif_ext", 1]], "relief": [["panel_floor_hex_bump", 1, 1.0]], "flatten": 0.3},
+  "hexsandext": {"side": 256, "repeat": [100, 100], "maps": [["panel_floor_hex_sand_dif_ext", 1]], "relief": [["panel_floor_hex_sand_bump", 1, 1.0]], "flatten": 0.3},
+  "sand":      {"side": 512, "repeat": [20, 20], "maps": [["sand_dif", 3]], "relief": [["sand_ripple_bump", 1, 1.0], ["sandwisps_detail_bump", 2, 1.0]], "flatten": 0.5},
+  "smear":     {"side": 256, "repeat": [46, 46], "maps": [["weathering_smear_detail", 1]], "flatten": 0.5},
+  "grime":     {"side": 256, "repeat": [33, 33], "maps": [["weathering_grime_detail", 1]], "flatten": 0.5}
+ },
+ "materials": {
+  "salvation_terrain":     {"colour": [256, 256], "weights": [256, 256], "grain": "smear", "under": [0, 2], "layers": {"0": "hexint", "1": "sand", "2": "hexsandint"}},
+  "salvation_terrain_ext": {"colour": [256, 256], "weights": [256, 256], "grain": "grime", "under": [0, 2], "layers": {"0": "hexext", "1": "sand", "2": "hexsandext"}}
+ }}

@@ -302,6 +302,21 @@ def alpha_unused(path, users):
     return out
 
 
+def alpha_masked(path, users):
+    """(build 89) The bitmap tags whose alpha only the sheen's specular mask reads: they would be alpha_unused but
+    for a common shader that takes its specular mask from the base map's alpha (_MASKED)."""
+    material_details(path)
+    masked = _MASKED.get(path, set())
+    if not masked:
+        return set()
+    saved = _MASKED.pop(path)
+    try:
+        free = alpha_unused(path, users)
+    finally:
+        _MASKED[path] = saved
+    return free & masked
+
+
 def first_maps(path):
     """The bitmap tags drawn as the first map of a material that has no base map: the glows, screens and meters that
     render_mesh.cpp port_xbox_shader_options draws from a constant-albedo material's texture 0 (the assault rifle's

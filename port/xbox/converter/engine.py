@@ -323,9 +323,9 @@ class Converter:
         if not os.path.exists(program):
             raise ConvertError(f"The console program is missing from the converter's files: {program}")
         if any(recipes.needs_painter(job.console, m) for m in job.maps()) and not painter_ready():
-            raise ConvertError("The campaign's skies are painted with numpy and Pillow, which this Python does not have. "
+            raise ConvertError("The campaign's skies and some maps' ground are painted with numpy and Pillow, which this Python does not have. "
                                "Debian and Ubuntu: sudo apt install python3-numpy python3-pil. Elsewhere: "
-                               f"{os.path.basename(sys.executable)} -m pip install numpy pillow. Or leave the campaign out.")
+                               f"{os.path.basename(sys.executable)} -m pip install numpy pillow. Or leave those maps out.")
         for folder in (self.retail_dir, self.maps_dir, self.banks_dir, self.logs_dir):
             os.makedirs(folder, exist_ok=True)
         self.prepare_libraries()
@@ -438,6 +438,12 @@ class Converter:
                 stamp["plants"] = recipes.plant_options(self.job.console, name)
             if recipes.paint_options(name):
                 stamp["paint"] = recipes.paint_options(name)
+            if recipes.has_meters(name):
+                stamp["meters"] = recipes.METERS_VERSION
+            if recipes.mask_options(self.job.console, name):
+                stamp["masks"] = recipes.mask_options(self.job.console, name)
+            if recipes.has_tiles(name):
+                stamp["far"] = recipes.FAR_VERSION
         return stamp
 
     def _is_done(self, path, stamp):
@@ -459,9 +465,10 @@ class Converter:
             self.log(f"{name}: kept from the last run")
             self._end(weight, skipped=True)
             return False
-        for missing in (("paint",), ("plants",), ("plants", "paint")):
-            # a map that 1.11.0 (no paint) or 1.10.0 or earlier (its plants whole too) made, today's but for that: only
-            # that is done to it
+        for missing in (("meters",), ("paint", "meters"), ("plants", "meters"), ("plants", "paint", "meters"),
+                        ("paint",), ("plants",), ("plants", "paint")):
+            # a map that 1.13.0 (no round counters), 1.11.0 (no paint) or 1.10.0 or earlier (its plants whole too) made,
+            # today's but for that: only that is done to it
             if not all(k in stamp for k in missing) or not self._is_done(
                     out, {k: v for k, v in stamp.items() if k not in missing}):
                 continue
@@ -469,11 +476,13 @@ class Converter:
             os.makedirs(os.path.join(self.work, "tmp"), exist_ok=True)
             changed = self._thin_plants(name, out, salt_path) if "plants" in missing else out
             changed = self._paint(name, changed) if "paint" in missing else changed
+            changed = self._meters(disc, name, changed, salt_path) if "meters" in missing else changed
             _remove(out + ".json")      # (stopped between these lines, the map is made again, not thinned out twice)
             os.replace(changed, out)
             self._mark_done(out, stamp)
             self.log(f"{name}: kept from the last run, " + " and ".join(
-                {"plants": "its small plants thinned out", "paint": "its Wraiths painted"}[k] for k in missing))
+                {"plants": "its small plants thinned out", "paint": "its Wraiths painted",
+                 "meters": "its round counters put in"}[k] for k in missing))
             self._end(weight, skipped=True)
             return False
         self._begin(weight)
@@ -503,6 +512,15 @@ class Converter:
         # the Wraiths painted (build 104)
         if recipes.paint_options(name):
             packed = self._paint(name, packed)
+        # the HUD's round counters (build 108)
+        if recipes.has_meters(name):
+            packed = self._meters(disc, name, packed, salt_path)
+        # base textures without the alpha that only the sheen reads (build 108)
+        if recipes.mask_options(self.job.console, name):
+            packed = self._masks(name, packed, salt_path)
+        # the ground's repeating pictures calmer from afar (build 108)
+        if recipes.has_tiles(name):
+            packed = self._calm(name, packed, salt_path)
         os.replace(packed, out)
         shutil.rmtree(temp, ignore_errors=True)
         self._mark_done(out, stamp)
@@ -531,6 +549,41 @@ class Converter:
         if not os.path.exists(painted):
             raise ConvertError(f"{recipes.NAMES.get(name, name)}: painting the Wraiths made no map (see the log)")
         return painted
+
+    def _masks(self, name, source, salt_path):
+        """The map with half as many bytes for the base textures whose alpha only the sheen reads (recipes.mask_options), a
+        new file in the work folder's tmp."""
+        halved = os.path.join(self.work, "tmp", f"{name}.halved.map")
+        _remove(halved)
+        self._run_tool("h3x_masks", [source, halved, "--salt-file", salt_path] +
+                       recipes.mask_options(self.job.console, name),
+                       os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.masks.log"))
+        if not os.path.exists(halved):
+            raise ConvertError(f"{recipes.NAMES.get(name, name)}: the textures' masks step made no map (see the log)")
+        return halved
+
+    def _calm(self, name, source, salt_path):
+        """The map with less contrast in the smaller levels of its ground's repeating pictures (h3x_far.py), a new file in
+        the work folder's tmp."""
+        calmed = os.path.join(self.work, "tmp", f"{name}.calmed.map")
+        _remove(calmed)
+        self._run_tool("h3x_far", [source, calmed, "--salt-file", salt_path],
+                       os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.far.log"))
+        if not os.path.exists(calmed):
+            raise ConvertError(f"{recipes.NAMES.get(name, name)}: calming the ground's pictures made no map (see the log)")
+        return calmed
+
+    def _meters(self, disc, name, source, salt_path):
+        """The map with the picture of the HUD's round counters as the program draws them (h3x_meters.py), a new file in
+        the work folder's tmp. The picture comes from the disc's own map."""
+        counted = os.path.join(self.work, "tmp", f"{name}.counted.map")
+        _remove(counted)
+        retail = self._extract(disc, name)
+        self._run_tool("h3x_meters", [source, retail, counted, "--maps-dir", self.retail_dir, "--salt-file", salt_path],
+                       os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.meters.log"))
+        if not os.path.exists(counted):
+            raise ConvertError(f"{recipes.NAMES.get(name, name)}: the round counters' step made no map (see the log)")
+        return counted
 
     def _make_bank(self, disc, name, weight):
         options = recipes.sound_options(name)

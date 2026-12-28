@@ -57,6 +57,7 @@ import struct
 import h3x_cut
 import h3x_display
 import h3x_native
+import h3x_ground
 import h3x_pixels as pixels
 import h3x_textures
 import h3x_xenos as xenos
@@ -64,6 +65,7 @@ from h3x_lightmap import write_png
 
 
 def add_arguments(parser):
+    h3x_ground.add_arguments(parser)
     parser.add_argument("--terrain-side", type=int, default=256,
                         help="the side of the colour texture baked for each terrain material (default 256; 0: none)")
     parser.add_argument("--terrain-tiling", type=float, default=100.0,
@@ -165,10 +167,32 @@ def template_names(m):
                   for v in values] for tag, values in raw.items()}
 
 
+def shared_blocks(m):
+    """The offsets of the materials' postprocess blocks, constants and texture lists -> how many materials use them.
+    a material's postprocess block or its real constants may be shared with other materials (equal blocks are
+    stored once): such a material is reported and left"""
+    shared = {}
+    for tag, group in m.tag_groups.items():
+        if group.startswith("rm") and group not in ("rmt2", "rmdf", "rmop"):
+            post = m.block(m.at(m.tag_addresses[tag], 0x34) + 0x28, 0x84)
+            if post.count:
+                shared[post.at] = shared.get(post.at, 0) + 1
+                block = m.block(post.at + 0x1C, 0x10)
+                if block.count:
+                    shared[block.at] = shared.get(block.at, 0) + 1
+                # (h3_terrainshare.py) its list of textures, which the rewrite changes too (Sandtrap's spine1 and
+                # spine2 share one)
+                block = m.block(post.at + 0x10, 0x18)
+                if block.count:
+                    shared[block.at] = shared.get(block.at, 0) + 1
+    return shared
+
+
 def settle(options):
     """From the plans: options.terrain_grain, the bitmap tags that are A of some material, and
     options.terrain_undrawn, the base maps of the planned materials that nothing draws any more."""
-    plans = options.terrain_plans
+    old = getattr(options, "terrain_old_plans", None) or []
+    plans = options.terrain_plans + old
     options.terrain_grain = {plan["grain"][0].t.tag for plan in plans}
     bases = set()
     for plan in plans:
@@ -179,6 +203,12 @@ def settle(options):
         for choice in plan.get("layer_maps", ()):
             chosen[choice["tag"]] = choice
     chosen_bases = {tag for tag, choice in chosen.items() if choice["kind"] == "base"}
+    ground = getattr(options, "ground", None)
+    if ground is not None:
+        bases |= ground.undrawn
+        # (no material of the old way has these: without another use they go, whatever the old plans say)
+        options.terrain_ground_only = ground.undrawn - options.terrain_kept - \
+            set().union(*(plan["every"] for plan in options.terrain_plans))
     options.terrain_undrawn = bases - options.terrain_grain - options.terrain_kept - chosen_bases
     side = getattr(options, "terrain_layer_side", 0) or 0
     budget = (getattr(options, "terrain_layer_budget", 0) or 0) * 1048576
@@ -206,25 +236,17 @@ def prepare(m, textures, parts, retail, options, log):
         by_tag.setdefault(t.tag, {})[t.image] = t
     by_segment = {(part.segment, part.tier): part for part in parts}
     names_of = template_names(m)
-    # a material's postprocess block or its real constants may be shared with other materials (equal blocks are
-    # stored once): such a material is reported and left
-    shared = {}
-    for tag, group in m.tag_groups.items():
-        if group.startswith("rm") and group not in ("rmt2", "rmdf", "rmop"):
-            post = m.block(m.at(m.tag_addresses[tag], 0x34) + 0x28, 0x84)
-            if post.count:
-                shared[post.at] = shared.get(post.at, 0) + 1
-                block = m.block(post.at + 0x1C, 0x10)
-                if block.count:
-                    shared[block.at] = shared.get(block.at, 0) + 1
-                # (h3_terrainshare.py) its list of textures, which the rewrite changes too (Sandtrap's spine1 and
-                # spine2 share one)
-                block = m.block(post.at + 0x10, 0x18)
-                if block.count:
-                    shared[block.at] = shared.get(block.at, 0) + 1
+    shared = shared_blocks(m)
+    # (build 107, h3x_ground.py) the materials whose layers it makes whole, with their relief
+    grounds = h3x_ground.prepare(m, textures, parts, retail, options, log, shared, names_of)
+    # (their maps that something else is drawn with too, a rock or a wall, keep the size the ground gave them: those
+    # materials are planned as before, and only what no other thing uses goes)
+    say, kept, old = log, options.terrain_kept, []
     for tag, group in sorted(m.tag_groups.items(), key=lambda e: m.tag_names.get(e[0], "")):
         if group != "rmtr":
             continue
+        log = (lambda *_: None) if tag in grounds else say
+        options.terrain_kept = set() if tag in grounds else kept
         short = m.tag_names.get(tag, "?").split(chr(92))[-1]
         post = m.block(m.at(m.tag_addresses[tag], 0x34) + 0x28, 0x84)
         if not post.count:
@@ -387,12 +409,13 @@ def prepare(m, textures, parts, retail, options, log):
                 layer_maps.append(dict(layer=c, kind=kind, tag=r.t.tag, name=r.t.tag_name, contrast=contrast, repeats=repeats,
                                        width=r.t.width, height=r.t.height, bpt=0.5 if code == 18 else 1.0,
                                        others=[(e[2], e[1], e[4]) for e in candidates if e[3] is not r]))
-        options.terrain_plans.append(dict(
+        (old if tag in grounds else options.terrain_plans).append(dict(
             tag=tag, short=short, at=at, entries=entries, constants=constants, query=query, slots=slots, layers=layers,
             details=details, order=order, totals=totals, grain=grain[a], a=a, b_layer=b_layer, colour=colour, side=side,
             b_slot=b_slot, b_constant=b_constant, b_was=b_was, layer_maps=layer_maps,
             passed=None if a == order[0] else tiling[order[0]], every=every,
             bases={handles[slot] & 0xFFFF for slot in slots if 0 <= slot < entries.count and handles[slot] != 0xFFFFFFFF}))
+    options.terrain_kept, options.terrain_old_plans = kept, old
     settle(options)
 
 
@@ -445,6 +468,11 @@ def short_of_hosts(parts, cuts, options, log):
     they are, their maps keep their data, and the textures have to be planned again."""
     plans = options.terrain_plans
     count = len(hosts(parts, cuts))
+    ground = getattr(options, "ground", None)
+    if ground is not None:
+        count -= ground.count
+        if count < 0:
+            raise ValueError(f"--terrain-ground: {-count} more bitmap tags without data are needed to hold its pictures")
     if count >= len(plans):
         return False
     for plan in plans[count:]:
@@ -459,8 +487,8 @@ def short_of_hosts(parts, cuts, options, log):
 def make(m, textures, parts, retail, cuts, options, log):
     """Makes B for every material prepare() planned. Returns ({host resource: (bytes, width, height, levels,
     format word)}, patches)."""
-    plans = getattr(options, "terrain_plans", None)
-    if not plans:
+    plans = getattr(options, "terrain_plans", None) or []
+    if not plans and getattr(options, "ground", None) is None:
         return {}, []
     # the tags' handles (salt, index)
     o = m.at(m.tags_header_va, 0x28)
@@ -468,7 +496,7 @@ def make(m, textures, parts, retail, cuts, options, log):
     io = m.at(instances, count * 8)
     salts = {i: struct.unpack_from(">H", m.tags, io + i * 8 + 2)[0] for i in range(count)}
     pool = hosts(parts, cuts)
-    out, patches = {}, []
+    out, patches = h3x_ground.make(m, options, log, pool, salts, lambda short: colour_scale(options, short))
     output = options.output[:-4] if options.output.lower().endswith(".map") else options.output
     last = lambda t: t.tag_name.split(chr(92))[-1]   # noqa: E731
     last_name = lambda name: name.split(chr(92))[-1]   # noqa: E731

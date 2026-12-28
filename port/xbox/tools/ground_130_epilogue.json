@@ -1,0 +1,8 @@
+{"tiles": {
+  "deadlock_ground_grassdirt_detail": {"side": 512, "repeat": [40.0, 40.0], "maps": [["deadlock_ground_grassdirt_detail", 1]], "relief": [["deadlock_ground_dirtroad_bump", 1, 1.0]], "flatten": 0.5, "room": 2},
+  "lb_base_detail": {"side": 512, "repeat": [75.0, 75.0], "maps": [["lb_base_detail", 1]], "relief": [["out_caverock_bump", 1, 1.0]], "flatten": 0.5},
+  "deadlock_ground_dirtroad_detail": {"side": 512, "repeat": [45.0, 45.0], "maps": [["deadlock_ground_dirtroad_detail", 1]], "relief": [["deadlock_ground_dirtroad_detail_bump", 1, 0.7]], "flatten": 0.5}
+ },
+ "materials": {
+  "workertown_land": {"colour": [512, 512], "weights": [256, 256], "grain": ["deadlock_ground_grassdirt_detail", 40.0, 40.0], "under": [0], "layers": {"1": ["lb_base_detail", 75.0, 75.0], "2": ["deadlock_ground_dirtroad_detail", 45.0, 45.0]}, "relief": {"1": [["out_rock_detail_bump", 5.0, 5.0, 0.8]], "2": [["deadlock_ground_dirtroad_bump", 16.0, 16.0, 0.8]]}}
+ }}

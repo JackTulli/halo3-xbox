@@ -1,0 +1,28 @@
+{"tiles": {
+  "rock":      {"side": 512, "repeat": [30, 30], "maps": [["zan_ground_rock", 1]], "relief": [["riverworld_ground_dirt_bump", 1, 1.0]], "flatten": 0.5},
+  "grass":     {"side": 512, "repeat": [20, 20], "maps": [["zan_ground_grass", 1]], "relief": [["luma", 1, 1.2]], "flatten": 0.6},
+  "dirt":      {"side": 512, "repeat": [40, 40], "maps": [["zan_ground_dirt_dif", 1]], "relief": [["zan_ground_dirt_bump", 1, 1.0]], "flatten": 0.6},
+  "sand":      {"side": 256, "repeat": [200, 200], "maps": [["sand_detail", 1]], "relief": [["luma", 1, 0.8]], "flatten": 0.6},
+  "bumpy":     {"side": 512, "repeat": [35, 35], "relief": [["zan_beach_bumpy_bump", 1, 1.0]]},
+  "ripple":    {"side": 256, "repeat": [25, 25], "relief": [["sand_ripple_bump", 1, 1.0]]},
+  "rockdirt":  {"side": 512, "repeat": [64, 64], "maps": [["zan_ground_rock_dirt", 1]], "relief": [["zan_ground_rock_dirt_bump", 1, 1.0]], "flatten": 0.5},
+  "cliffa":    {"side": 512, "repeat": [7, 7], "maps": [["zan_cliffs_a_dif", 1]], "relief": [["zan_cliffs_a_bump", 1, 1.0]], "flatten": 0.2},
+  "cliffb":    {"side": 512, "repeat": [10, 10], "maps": [["zan_cliffs_b_dif", 1]], "relief": [["zan_cliffs_b_bump", 1, 1.0]], "flatten": 0.2},
+  "cliffc":    {"side": 512, "repeat": [10, 10], "maps": [["zan_cliffs_c_dif", 1]], "relief": [["zan_cliffs_c_bump", 1, 1.0]], "flatten": 0.2},
+  "cliffgrain": {"side": 256, "repeat": [75, 75], "maps": [["zan_cliffs_detail_dif", 1]], "relief": [["zan_cliffs_detail_bump", 1, 1.0]], "flatten": 0.6},
+  "grime":     {"side": 512, "repeat": [12.5, 12.5], "maps": [["seawallgrime_diff", 1]], "relief": [["seawallbrick_bump", 2, 1.0]], "flatten": 0.2},
+  "plaster":   {"side": 512, "repeat": [12.5, 12.5], "maps": [["seawallplaster2_dif", 1]], "relief": [["seawallbrick_bump", 2, 1.0]], "flatten": 0.2},
+  "brick":     {"side": 512, "repeat": [25, 25], "maps": [["seawallbrick_diff", 1]], "relief": [["seawallbrick_bump", 1, 1.0]], "flatten": 0.2},
+  "wallgrain": {"side": 256, "repeat": [125, 125], "maps": [["seawallbrick_detail_dif", 1]], "relief": [["seawallbrick_detail_bump", 1, 1.0]], "flatten": 0.6}
+ },
+ "materials": {
+  "zan_ground": {"colour": [512, 512], "weights": [256, 256], "grain": ["dirt", 11, 11], "under": [0, 1, 2],
+                 "layers": {"0": "rock", "1": "grass", "2": "dirt"}},
+  "zan_beach_blend": {"colour": [512, 512], "weights": [256, 256], "grain": "sand", "under": [0, 1, 2],
+                 "layers": {"0": "bumpy", "1": "ripple", "3": "rockdirt"},
+                 "relief": {"2": [["zan_beach_flat_bump", 15, 25, 1.0]]}},
+  "zan_cliff_blend": {"colour": [512, 512], "weights": [256, 256], "grain": "cliffgrain", "under": [0, 1, 2],
+                 "layers": {"0": "cliffa", "1": "cliffb", "2": "cliffc"}},
+  "zan_seawall": {"colour": [256, 256], "weights": [256, 256], "grain": "wallgrain", "under": [1],
+                 "layers": {"0": "grime", "1": "plaster", "2": "brick"}}
+ }}

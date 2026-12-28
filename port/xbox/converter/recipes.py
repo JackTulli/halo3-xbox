@@ -180,8 +180,8 @@ def _look102(console, name):
 
 
 def needs_painter(console, name):
-    """Whether a map's sky is painted (h3x_skybake.py), which takes numpy and Pillow."""
-    return bool(_look102(console, name))
+    """Whether a map's sky or ground is painted (h3x_skybake.py, h3x_ground.py), which takes numpy and Pillow."""
+    return bool(_look102(console, name)) or name in _GROUND107 + _GROUND108
 
 
 # the skies' gradients (overhead, at the horizon) of the levels that have several
@@ -231,6 +231,30 @@ def _objects105(name):
     return ["--fp-budget=3", "--policy=terrain=512"] if _OBJECTS105.get(name) == "rich" else []
 
 
+# (build 107) the maps whose blended ground is made layer by layer with its relief lit in (tools*/h3x_ground.py, ground_<map>.json)
+_GROUND107 = ("riverworld", "zanzibar", "deadlock", "cyberdyne", "shrine", "isolation", "snowbound", "chill", "salvation", "guardian")
+
+
+# the textures that were as large as a blend map only because they share its bitmap_data record (the wheel, the far cliffs)
+_ALONE107 = {"zanzibar": (("levels\\multi\\zanzibar\\bitmaps\\zan_wheelring_dif", 512),
+                          ("levels\\multi\\zanzibar\\bitmaps\\zan_wheelring3_dif", 512)),
+             "riverworld": (("*\\riverworld_cliff_distant_dif", 256),)}
+
+
+# (build 108) the campaign's levels too, both consoles alike: the tiles at 256 texels, the one a ground is mostly made of at 512
+_GROUND108 = tuple(name for name, _ in CAMPAIGN)
+
+
+def _ground107(console, name):
+    if name in _GROUND108:
+        return [f"--terrain-ground=ground_{name}.json", "--ground-side=256"]
+    if name not in _GROUND107:
+        return []
+    return [f"--terrain-ground=ground_{name}.json"] + \
+        (["--ground-side=256", "--ground-colour=0.5", "--ground-weights=0.5"] if console == 64 else []) + \
+        [f"--raise-alone={tag}={side if console == 128 else 256}" for tag, side in _ALONE107.get(name, ())]
+
+
 def map_options(console, name):
     """h3x_resources.py's options for a map on a console of 128 or 64 MB: build 98's look, the texture raises, then the
     recipe, then the options given once that build 98 changed (the last one counts). A campaign level is the same on both
@@ -246,7 +270,7 @@ def map_options(console, name):
     # (build 99) the multiplayer Spartan's body on 64 MB
     spartan = ["@look/mb64/spartan99.args"] if console == 64 and name in dict(MULTIPLAYER) else []
     return _vehicles104(console, name) + spartan + look + raises + _recipe(console, name) + _look98(console, name) + \
-        _look102(console, name) + _objects105(name) + _unused104(console, name)
+        _look102(console, name) + _objects105(name) + _unused104(console, name) + _ground107(console, name)
 
 
 def _recipe(console, name):
@@ -322,6 +346,33 @@ _PAINTED = ("riverworld", "deadlock", "shrine", "snowbound", "030_outskirts", "0
 def paint_options(name):
     """h3x_paint.py's options (build 104), or None for a map it has nothing to do in."""
     return ["--color", "0.43,0.55,0.83"] if name in _PAINTED else None
+
+
+# the HUD's round counters (h3x_meters.py, build 108): the program of that build and the maps go together
+METERS_VERSION = 1
+
+
+def has_meters(name):
+    """Whether a map's round counters are made over: every map a gun is carried in."""
+    return name not in ("mainmenu", "005_intro", "130_epilogue")
+
+
+def mask_options(console, name):
+    """h3x_masks.py's options (build 108), or None for a map whose sheen keeps its masks: base textures whose alpha is only
+    that go at half their size. Every campaign level of a 64 MB console (3 to 7 MB a level that need not be read in), and
+    Tsavo Highway on 128 MB, whose largest area had left the graphics chip's memory full."""
+    if name not in dict(CAMPAIGN) or (console != 64 and name != "030_outskirts"):
+        return None
+    return ["--floor", "0"]
+
+
+# the ground's tiles with less contrast in their smaller levels (h3x_far.py, build 108)
+FAR_VERSION = 1
+
+
+def has_tiles(name):
+    """Whether a map's ground repeats pictures that h3x_ground.py made."""
+    return name in _GROUND107 + _GROUND108
 
 
 def map_tool(console, name):

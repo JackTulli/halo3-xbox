@@ -1082,6 +1082,9 @@ def main():
                         help="a larger limit for the colour maps (policy classes base and other) of the bitmap tags whose "
                              "name matches: a family of models by its path (--raise 'objects\\vehicles\\*=128'), whose "
                              "bump and other maps keep what their classes give them (may be repeated; the first match counts)")
+    parser.add_argument("--raise-alone", action="append", default=[], metavar="GLOB=N",
+                        help="the size of the bitmap tags whose name matches, on their own: a bitmap_data record they share "
+                             "with other textures follows those (may be repeated; the first match counts)")
     parser.add_argument("--one-level", action="append", default=[], metavar="GROUP",
                         help="(look64) a texture in the console's layout all of whose users are tags of these "
                              "groups (prt3, decs, lens, ...; commas or repeated) keeps level 0 alone where its "
@@ -1126,6 +1129,7 @@ def main():
         options.side = [(text.rsplit("=", 1)[0], "none" if text.rsplit("=", 1)[1] == "none" else int(text.rsplit("=", 1)[1]))
                         for text in options.side]
         options.raise_side = [(text.rsplit("=", 1)[0], int(text.rsplit("=", 1)[1])) for text in options.raise_side]
+        options.raise_alone = [(text.rsplit("=", 1)[0], int(text.rsplit("=", 1)[1])) for text in options.raise_alone]
         # (look64) --weapon-side GLOB=N
         options.weapon_side = [(text.rsplit("=", 1)[0], int(text.rsplit("=", 1)[1])) for text in options.weapon_side]
         # (look64) --one-level GROUP[,GROUP...]

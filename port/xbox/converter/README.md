@@ -30,9 +30,9 @@ python3 Halo3XboxConverter.py
 ```
 
 It needs Python 3.9 or newer with Tk (Debian and Ubuntu: `sudo apt install python3-tk`; macOS: the python.org
-installer has it). For the campaign it also needs numpy and Pillow, which paint the levels' skies (Debian and Ubuntu:
-`sudo apt install python3-numpy python3-pil`; elsewhere `python3 -m pip install numpy pillow`). The two small native libraries come built for Linux. On macOS the converter builds them the
-first time with the Xcode command line tools (`xcode-select --install`).
+installer has it). For the campaign and for every multiplayer map but Construct it also needs numpy and Pillow, which paint
+the skies and the ground (Debian and Ubuntu: `sudo apt install python3-numpy python3-pil`; elsewhere `python3 -m pip
+install numpy pillow`). The two small native libraries come built for Linux. On macOS the converter builds them the first time with the Xcode command line tools (`xcode-select --install`).
 
 ## In the window
 
@@ -120,6 +120,17 @@ For each map the converter runs the repository's own tools with the options the 
 - [h3x_paint.py](../tools/h3x_paint.py) gives the Wraith a colour. Its own is black: on the Xbox 360 all of it is reflection,
   which this renderer does not draw on vehicles. In a work folder of 1.11.0 the five campaign levels with a Wraith are kept
   and only this step is done.
+- [h3x_ground.py](../tools/h3x_ground.py) makes the blended grounds (sand into grass into rock) layer by layer: a tile for
+  each layer from its own detail maps with its bump maps' relief lit into it, a picture of the ground's colours, and the
+  weights the layers are mixed by. The recipes are the `ground_*.json` beside it: the multiplayer maps' written by hand, the
+  campaign levels' worked out by [h3x_groundplan.py](../tools/h3x_groundplan.py) from their own materials (1.14.0).
+- [h3x_meters.py](../tools/h3x_meters.py) puts the HUD's round counters in: the pictures of the rounds left in a magazine,
+  exact to the texel, with a table that says in which order they go out. A finished map of 1.13.0 is kept and only this
+  step is done, where nothing else of it changed (1.14.0).
+- [h3x_masks.py](../tools/h3x_masks.py) halves the base textures whose fourth channel only says how strongly a surface
+  shines: the campaign of a 64 MB console, and Tsavo Highway for 128 MB. The shine is then even over the surface (1.14.0).
+- [h3x_far.py](../tools/h3x_far.py) takes contrast out of the ground's repeating pictures where they are far away, so that the
+  same spot does not come back in rows on a distant hill (1.14.0).
 - [h3x_sound.py](../tools/h3x_sound.py) transcodes the map's sounds into a bank the console streams.
 - The checksum salt the converted maps need is read from your disc's `default.xex`
   ([xex_salt.py](xex_salt.py)).
@@ -131,15 +142,14 @@ certificate, as [xbe_flags.py](../tools/xbe_flags.py) writes it at link time), a
 
 The pages are compressed with zlib 1.3 ([port/xbox/tools/zlib](../tools/zlib), zlib licence) on every system,
 so every copy of the converter writes the same files; only the ten levels' painted skies may differ in a few texels with
-another version of numpy. The converted maps and banks are byte for byte those of the build 105 discs (its own campaign
-levels for both consoles; build 104's multiplayer maps; build 88's main menu), except the 128 MB main menu, where a newer
-tool keeps one first-person plasma rifle texture a little larger (20 KB).
+another version of numpy. The converted maps and banks are byte for byte those of the build 108 discs (build 88's main
+menu), except the 128 MB main menu, where a newer tool keeps one first-person plasma rifle texture a little larger (20 KB).
 
 ## Building the packages
 
 The converter runs from this folder as it is: `python3 converter_main.py`. The packages add the console
-programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.13.0
-build 105's; the 64 MB one goes with the 64 MB maps and the `halo3-xbox.txt` of 1.12.0 or later, and needs the 64 MB
+programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.14.0
+build 108's, which take the maps of 1.14.0: with older ones the new grounds and the round counters are missing; the 64 MB one goes with the 64 MB maps and the `halo3-xbox.txt` of 1.12.0 or later, and needs the 64 MB
 campaign maps of 1.13.0; the 128 MB ones need the campaign maps of 1.10.0 or later, older ones give the wrong light; since 1.5.0 the programs read the packed animations, older ones cannot; the multiplayer maps of 1.8.0 and
 the programs of 1.8.0 go together: either with an older one gives the wrong light and colours) and the two
 libraries (`port/xbox/lib`: `h3x_sound_dsp` from [h3x_sound_dsp.c](../tools/h3x_sound_dsp.c) with

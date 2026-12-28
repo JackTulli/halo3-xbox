@@ -1,0 +1,11 @@
+{"tiles": {
+  "tarmac":    {"side": 512, "repeat": [24, 16], "maps": [["cyberdyne_floor_tarmac_a_dif", 1]], "relief": [["cyberdyne_floor_tarmac_a_bump", 1, 1.0]], "flatten": 0.4},
+  "dirtroad":  {"side": 512, "repeat": [80, 64], "maps": [["deadlock_ground_dirtroad_dif", 1], ["deadlock_ground_dirtroad_detail", 1]], "relief": [["deadlock_ground_dirtroad_detail_bump", 1, 1.0]], "flatten": 0.6},
+  "concrete":  {"side": 256, "repeat": [80, 64], "maps": [["deadlock_concrete_detail", 1]], "relief": [["luma", 1, 0.8]], "flatten": 0.6}
+ },
+ "materials": {
+  "cyberdyne_ground_concrete": {"colour": [512, 512], "weights": [256, 256], "grain": "concrete", "under": [0, 2],
+                 "layers": {"0": "tarmac", "1": "dirtroad", "2": "tarmac"}, "relief": {"1": [["deadlock_ground_dirtroad_bump", 16, 13, 1.0]]}},
+  "cyberdyne_ground_outer": {"colour": [512, 512], "weights": [256, 256], "grain": "concrete", "under": [],
+                 "layers": {"0": ["tarmac", 8, 6], "1": "dirtroad", "2": ["tarmac", 8, 6]}}
+ }}

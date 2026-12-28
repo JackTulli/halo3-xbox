@@ -1,0 +1,17 @@
+{"tiles": {
+  "ground_dirt_rubble2": {"side": 512, "repeat": [70.0, 70.0], "maps": [["ground_dirt_rubble2", 1]], "relief": [["ground_dirt_rubble2_bump", 1, 1.0], ["ground_colorbase_bump", 1, 0.7]], "flatten": 0.5},
+  "ground_vegcover_moss_thick": {"side": 512, "repeat": [80.0, 80.0], "maps": [["ground_vegcover_moss_thick", 1]], "relief": [["ground_colorbase_bump", 1, 1.0]], "flatten": 0.5, "room": 2},
+  "ground_vegcover_deadleaves_detail": {"side": 512, "repeat": [50.0, 50.0], "maps": [["ground_vegcover_deadleaves_detail", 1]], "relief": [["ground_vegcover_deadleaves_bump", 1, 1.0], ["ground_colorbase_bump", 1, 0.7]], "flatten": 0.5},
+  "ground_dirt_rubble_detail": {"side": 512, "repeat": [80.0, 40.0], "maps": [["ground_dirt_rubble_detail", 1]], "relief": [["luma", 1, 1.0]], "flatten": 0.5, "room": 2},
+  "ground_dirt_rubble2_": {"side": 512, "repeat": [24.0, 12.0], "maps": [["ground_dirt_rubble2", 1]], "relief": [["ground_dirt_rubble2_bump", 1, 1.0]], "flatten": 0.5},
+  "ground_vegcover_deadleaves_detail_": {"side": 512, "repeat": [24.0, 12.0], "maps": [["ground_vegcover_deadleaves_detail", 1]], "relief": [["ground_vegcover_deadleaves_bump", 1, 1.0]], "flatten": 0.5},
+  "ground_vegcover_moss_thick_": {"side": 512, "repeat": [80.0, 80.0], "maps": [["ground_vegcover_moss_thick", 1]], "relief": [["ground_vegcover_moss_thick_bump", 3, 1.0]], "flatten": 0.5, "room": 2},
+  "ground_riverstones_muddy": {"side": 512, "repeat": [59.0, 59.0], "maps": [["ground_riverstones_muddy", 1]], "relief": [["ground_colorbase_bump", 1, 1.0], ["ground_colorbase_bump", 1, 0.7]], "flatten": 0.5, "room": 2},
+  "rock_riverstones": {"side": 512, "repeat": [60.0, 60.0], "maps": [["rock_riverstones", 1]], "relief": [["ground_riverstones_zbump", 1, 1.0], ["ground_colorbase_bump", 1, 0.7]], "flatten": 0.5}
+ },
+ "materials": {
+  "terrain_000": {"colour": [512, 512], "weights": [256, 256], "grain": ["ground_vegcover_moss_thick", 80.0, 80.0], "under": [1], "layers": {"0": ["ground_dirt_rubble2", 70.0, 70.0], "2": ["ground_vegcover_deadleaves_detail", 50.0, 50.0]}, "relief": {"1": [["ground_colorbase_bump", 30.0, 30.0, 0.8]]}},
+  "terrain_000_crater": {"colour": [256, 128], "weights": [128, 64], "grain": ["ground_dirt_rubble_detail", 80.0, 40.0], "under": [0], "layers": {"1": ["ground_dirt_rubble2_", 24.0, 12.0], "2": ["ground_vegcover_deadleaves_detail_", 24.0, 12.0]}, "relief": {"0": [["terrain_000_crater_bump", 1.0, 1.0, 0.8], ["ground_dirt_rubble_bump", 10.0, 5.0, 0.8]], "1": [["ground_colorbase_bump", 8.0, 4.0, 0.8]], "2": [["ground_colorbase_bump", 8.0, 4.0, 0.8]]}},
+  "terrain_010": {"colour": [512, 512], "weights": [256, 256], "grain": ["ground_vegcover_moss_thick_", 80.0, 80.0], "under": [1], "layers": {"0": ["ground_dirt_rubble2", 70.0, 70.0], "2": ["ground_vegcover_deadleaves_detail", 60.0, 60.0]}, "relief": {"1": [["dirt_bump", 30.0, 30.0, 0.8]]}},
+  "terrain_010_riverbed": {"colour": [512, 512], "weights": [256, 256], "grain": ["ground_riverstones_muddy", 59.0, 59.0], "under": [1], "layers": {"0": ["ground_dirt_rubble2", 70.0, 70.0], "2": ["rock_riverstones", 60.0, 60.0]}}
+ }}

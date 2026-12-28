@@ -4,7 +4,7 @@
     converter_main.py                      the window (gui.py)
     converter_main.py --cli SOURCE [--console 128|64] [--cpu 733|933|1100|1400] [--iso OUT.iso]
                       [--folder OUT_DIR] [--work DIR] [--no-campaign] [--no-multiplayer] [--jobs N] [--maps a,b]
-    converter_main.py --worker h3x_resources|h3x_resources64|h3x_animpack|h3x_plants|h3x_paint|h3x_sound|
+    converter_main.py --worker h3x_resources|h3x_resources64|h3x_animpack|h3x_plants|h3x_paint|h3x_meters|h3x_masks|h3x_far|h3x_sound|
                       h3x_skybake ARGS... (its own processes)
 """
 
@@ -33,7 +33,8 @@ def worker(tool, args):
     code = 0
     try:
         import engine
-        if tool not in ("h3x_resources", "h3x_resources64", "h3x_animpack", "h3x_plants", "h3x_paint", "h3x_sound",
+        if tool not in ("h3x_resources", "h3x_resources64", "h3x_animpack", "h3x_plants", "h3x_paint", "h3x_meters", "h3x_masks", "h3x_far",
+                        "h3x_sound",
                         "h3x_skybake"):
             raise SystemExit(f"no such tool: {tool}")
         # (h3x_resources64: tools64's h3x_resources.py and its modules, found first; the working folder stays

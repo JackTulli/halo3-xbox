@@ -1,0 +1,11 @@
+{"tiles": {
+  "footsteps": {"side": 512, "repeat": [100, 100], "maps": [["sand_dif", 2]], "relief": [["sand_footsteps_bump", 1, 0.75]], "flatten": 0.7},
+  "sandwide":  {"side": 256, "repeat": [100, 100], "maps": [["sand_dif", 1]], "relief": [["luma", 1, 0.6]], "flatten": 0.7},
+  "sand":      {"side": 256, "repeat": [200, 200], "maps": [["sand_dif", 1]], "relief": [["luma", 1, 0.6]], "flatten": 0.7}
+ },
+ "materials": {
+  "shrine_ground": {"colour": [1024, 1024], "weights": [256, 256], "grain": "sand", "under": [2],
+                 "layers": {"0": "footsteps", "1": "sandwide"},
+                 "relief": {"0": [["sandwisps_detail_bump", 20, 20, 1.0]], "1": [["sand_ripple_bump", 4, 4, 1.0], ["sandwisps_detail_bump", 20, 20, 1.0]],
+                            "2": [["zan_beach_flat_bump", 25, 25, 1.0], ["sandwisps_detail_bump", 20, 20, 1.0]]}}
+ }}

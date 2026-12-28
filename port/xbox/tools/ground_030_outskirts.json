@@ -1,0 +1,29 @@
+{"tiles": {
+  "out_rock_detail": {"side": 512, "repeat": [120.0, 120.0], "maps": [["out_rock_detail", 1]], "relief": [["out_rock_detail_bump", 1, 0.7]], "flatten": 0.5, "room": 2},
+  "out_gravel_sm_cave": {"side": 512, "repeat": [10.0, 10.0], "maps": [["out_gravel_sm_cave", 1]], "relief": [["out_gravel_cave_bump", 1, 1.0], ["out_gravel_cave_detail_bump", 3, 0.7]], "flatten": 0.5},
+  "ground_vegcover_moss_dirt_desat": {"side": 512, "repeat": [80.0, 80.0], "maps": [["ground_vegcover_moss_dirt_desat", 1]], "relief": [["moss_veg_bump", 1, 1.0], ["deadlock_ground_dirtroad_detail_bump", 2, 0.7]], "flatten": 0.5},
+  "out_gravel_sm_cave_": {"side": 512, "repeat": [30.0, 30.0], "maps": [["out_gravel_sm_cave", 1]], "relief": [["out_gravel_cave_bump", 1, 1.0], ["out_gravel_cave_detail_bump", 2, 0.7]], "flatten": 0.5},
+  "ground_vegcover_moss_dirt_desat_": {"side": 512, "repeat": [80.0, 80.0], "maps": [["ground_vegcover_moss_dirt_desat", 1]], "relief": [["moss_veg_bump", 1, 1.0]], "flatten": 0.5},
+  "deadlock_ground_gravel_detail_col_correct": {"side": 512, "repeat": [60.0, 120.0], "maps": [["deadlock_ground_gravel_detail_col_correct", 1]], "relief": [["cracked_road_detail_bump", 1, 1.0]], "flatten": 0.5, "room": 2},
+  "valley_dirt_detail": {"side": 512, "repeat": [75.0, 150.0], "maps": [["valley_dirt_detail", 1]], "relief": [["out_terrain_grumble_bump", 1, 1.0]], "flatten": 0.5},
+  "rocky_dirt_detail": {"side": 512, "repeat": [150.0, 300.0], "maps": [["rocky_dirt_detail", 1]], "relief": [["rocky_dirt_detail_bump", 1, 1.0]], "flatten": 0.5},
+  "valley_grass_detail": {"side": 512, "repeat": [150.0, 300.0], "maps": [["valley_grass_detail", 1]], "relief": [["luma", 1, 1.0]], "flatten": 0.5, "room": 2},
+  "hilltop_bush_detail": {"side": 512, "repeat": [100.0, 200.0], "maps": [["hilltop_bush_detail", 1]], "relief": [["valley_grass_bump", 1, 1.0]], "flatten": 0.5},
+  "hilltop_bush_detail_": {"side": 512, "repeat": [100.0, 100.0], "maps": [["hilltop_bush_detail", 1]], "relief": [["valley_grass", 1, 1.0]], "flatten": 0.5},
+  "out_road_detail": {"side": 512, "repeat": [12.0, 12.0], "maps": [["out_road_detail", 1]], "relief": [["out_road_detail_bump", 1, 1.0]], "flatten": 0.5},
+  "out_road_detail_": {"side": 512, "repeat": [12.0, 12.0], "maps": [["out_road_detail", 1]], "relief": [["out_road_cracks_detail_bump", 1, 1.0]], "flatten": 0.5},
+  "deadlock_ground_gravel_col_correct": {"side": 512, "repeat": [6.0, 6.0], "maps": [["deadlock_ground_gravel_col_correct", 1]], "relief": [["cracked_road_detail_bump", 1, 1.0]], "flatten": 0.5, "room": 2}
+ },
+ "materials": {
+  "out_cave_ken": {"colour": [256, 256], "weights": [128, 128], "grain": ["out_rock_detail", 120.0, 120.0], "under": [0], "layers": {"1": ["out_gravel_sm_cave", 10.0, 10.0], "2": ["ground_vegcover_moss_dirt_desat", 80.0, 80.0]}, "relief": {"0": [["out_caverock_bump", 12.0, 12.0, 0.8]]}},
+  "out_cave_rock_bsp_010": {"colour": [512, 512], "weights": [256, 256], "grain": ["out_rock_detail", 120.0, 120.0], "under": [0], "layers": {"1": ["out_gravel_sm_cave_", 30.0, 30.0], "2": ["ground_vegcover_moss_dirt_desat_", 80.0, 80.0]}, "relief": {"0": [["out_caverock_bump_2", 20.0, 20.0, 0.8]], "2": [["rock_cliff_smooth_bump", 20.0, 20.0, 0.8]]}},
+  "out_mud_road": {"colour": [256, 512], "weights": [128, 256], "grain": ["deadlock_ground_gravel_detail_col_correct", 60.0, 120.0], "under": [0], "layers": {"1": ["out_rock_detail", 200.0, 400.0], "2": ["valley_dirt_detail", 75.0, 150.0], "3": ["rocky_dirt_detail", 150.0, 300.0]}},
+  "out_terrain_bsp_030_gas": {"colour": [512, 512], "weights": [256, 256], "grain": ["deadlock_ground_gravel_detail_col_correct", 90.0, 90.0], "under": [0], "layers": {"1": ["out_rock_detail", 200.0, 200.0], "2": ["valley_dirt_detail", 75.0, 75.0], "3": ["rocky_dirt_detail", 300.0, 300.0]}},
+  "out_terrain_bsp_030_silt": {"colour": [512, 512], "weights": [256, 256], "grain": ["deadlock_ground_gravel_detail_col_correct", 90.0, 90.0], "under": [0], "layers": {"1": ["out_rock_detail", 200.0, 200.0], "2": ["valley_dirt_detail", 75.0, 75.0], "3": ["rocky_dirt_detail", 300.0, 300.0]}},
+  "terrain_bsp_020": {"colour": [512, 512], "weights": [256, 256], "grain": ["valley_grass_detail", 150.0, 300.0], "under": [0], "layers": {"1": ["out_rock_detail", 200.0, 400.0], "2": ["valley_dirt_detail", 75.0, 150.0], "3": ["hilltop_bush_detail", 100.0, 200.0]}},
+  "terrain_bsp_020_mud": {"colour": [512, 512], "weights": [256, 256], "grain": ["deadlock_ground_gravel_detail_col_correct", 60.0, 120.0], "under": [0], "layers": {"1": ["out_rock_detail", 200.0, 400.0], "2": ["valley_dirt_detail", 75.0, 150.0], "3": ["rocky_dirt_detail", 150.0, 300.0]}},
+  "terrain_bsp_030": {"colour": [512, 512], "weights": [256, 256], "grain": ["valley_grass_detail", 150.0, 150.0], "under": [0], "layers": {"1": ["out_rock_detail", 200.0, 200.0], "2": ["valley_dirt_detail", 75.0, 75.0], "3": ["hilltop_bush_detail", 30.0, 30.0]}, "relief": {"0": [["valley_grass_bump", 40.0, 40.0, 0.8]]}},
+  "terrain_bsp_040": {"colour": [256, 512], "weights": [128, 256], "grain": ["valley_grass_detail", 150.0, 300.0], "under": [0], "layers": {"1": ["out_rock_detail", 200.0, 400.0], "2": ["valley_dirt_detail", 75.0, 150.0], "3": ["hilltop_bush_detail", 100.0, 200.0]}},
+  "terrain_bsp_050": {"colour": [512, 512], "weights": [256, 256], "grain": ["valley_grass_detail", 150.0, 150.0], "under": [0], "layers": {"1": ["out_rock_detail", 200.0, 200.0], "2": ["valley_dirt_detail", 75.0, 75.0], "3": ["hilltop_bush_detail_", 100.0, 100.0]}},
+  "out_roada": {"colour": [256, 256], "weights": [128, 128], "grain": ["deadlock_ground_gravel_col_correct", 6.0, 6.0], "under": [2], "layers": {"0": ["out_road_detail", 12.0, 12.0], "1": ["out_road_detail_", 12.0, 12.0]}}
+ }}

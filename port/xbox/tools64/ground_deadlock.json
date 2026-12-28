@@ -1,0 +1,15 @@
+{"tiles": {
+  "grassdirt": {"side": 512, "repeat": [40, 80], "maps": [["deadlock_ground_grassdirt_detail", 1]], "relief": [["luma", 1, 1.0]], "flatten": 0.6},
+  "sand":      {"side": 512, "repeat": [50, 100], "maps": [["deadlock_ground_sand_detail", 1]], "relief": [["deadlock_ground_sand_bump", 1, 1.0]], "flatten": 0.6},
+  "dirtroad":  {"side": 512, "repeat": [30, 60], "maps": [["deadlock_ground_dirtroad_detail", 1]], "relief": [["deadlock_ground_dirtroad_detail_bump", 1, 1.0]], "flatten": 0.6},
+  "dirt":      {"side": 256, "repeat": [40, 40], "maps": [["deadlock_ground_dirt", 1]], "relief": [["luma", 1, 1.0]], "flatten": 0.6},
+  "grass":     {"side": 256, "repeat": [30, 30], "maps": [["deadlock_ground_grass_newgreen", 1]], "relief": [["luma", 1, 1.0]], "flatten": 0.6},
+  "cliff":     {"side": 512, "repeat": [11, 11], "maps": [["deadlock_cliff_rock_upper_dif", 1]], "relief": [["rock_horiz_bump", 2, 1.0]], "flatten": 0.3}
+ },
+ "materials": {
+  "deadlock_ground": {"colour": [512, 1024], "weights": [256, 512], "grain": "dirtroad", "under": [],
+                 "layers": {"0": "grassdirt", "1": "sand", "2": "dirtroad"},
+                 "relief": {"0": [["deadlock_ground_dirtroad_bump", 7, 14, 1.0]], "2": [["deadlock_ground_dirtroad_bump", 6, 12, 1.0]]}},
+  "deadlock_ground_outer": {"colour": [256, 256], "weights": [256, 256], "grain": "dirt", "under": [],
+                 "layers": {"0": "dirt", "1": "grass", "2": "cliff"}}
+ }}

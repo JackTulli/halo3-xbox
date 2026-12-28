@@ -1,0 +1,10 @@
+{"tiles": {
+  "snow":      {"side": 256, "repeat": [132, 132], "maps": [["snow_fluffy", 1]], "relief": [["luma", 1, 1.0]], "flatten": 0.6},
+  "speckle":   {"side": 128, "repeat": [256, 256], "maps": [["snow_speckle_detail", 1]], "flatten": 0.6},
+  "drifts":    {"side": 256, "repeat": [24, 24], "relief": [["snow_alt_bump", 1, 1.4]]},
+  "icewall":   {"side": 512, "repeat": [77, 77], "maps": [["snow_blue_icewall", 1]], "relief": [["snow_blue_icewall_bump", 1, 1.0]], "flatten": 0.4}
+ },
+ "materials": {
+  "terrain_snow": {"colour": [512, 512], "weights": [256, 256], "grain": "snow", "under": [0],
+                 "layers": {"0": "drifts", "2": "icewall"}, "relief": {"0": [["snow_alt_bump", 8, 8, 1.4]]}}
+ }}
