@@ -242,7 +242,7 @@ static void anchors_load(void)
 	if (!__sync_bool_compare_and_swap(&anchors_state, 0, 1))
 	{
 		while (__atomic_load_n(&anchors_state, __ATOMIC_ACQUIRE) != 2)
-			SwitchToThread();
+			nx_spin_wait();
 		return;
 	}
 	list = calloc(TAs_NUM + EXTRA_ANCHOR_LIMIT, sizeof(*list));
@@ -445,7 +445,7 @@ static int session_take(const char *host, br_ssl_session_parameters *session)
 	int found;
 
 	while (__sync_lock_test_and_set(&kept_lock, 1))
-		SwitchToThread();
+		nx_spin_wait();
 	found = kept_session.session_id_len != 0 && !strcmp(kept_host, host);
 	if (found)
 		*session = kept_session;
@@ -458,7 +458,7 @@ static void session_keep(const char *host, const br_ssl_session_parameters *sess
 	if (strlen(host) >= sizeof(kept_host))
 		return;
 	while (__sync_lock_test_and_set(&kept_lock, 1))
-		SwitchToThread();
+		nx_spin_wait();
 	kept_session = *session;
 	strcpy(kept_host, host);
 	__sync_lock_release(&kept_lock);

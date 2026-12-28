@@ -102,7 +102,9 @@ DWORD  cdecl_SuspendThread(HANDLE h) CDECL_THUNK(SuspendThread);
 DWORD  cdecl_SuspendThread(HANDLE h) { return SuspendThread(h); }
 
 BOOL   cdecl_SwitchToThread(void) CDECL_THUNK(SwitchToThread);
-BOOL   cdecl_SwitchToThread(void) { return SwitchToThread(); }
+// (the engine calls it in its busy waits alone)
+extern "C" void nx_spin_wait(void);
+BOOL   cdecl_SwitchToThread(void) { nx_spin_wait(); return TRUE; }
 
 DWORD  cdecl_TlsAlloc(void) CDECL_THUNK(TlsAlloc);
 DWORD  cdecl_TlsAlloc(void) { return TlsAlloc(); }

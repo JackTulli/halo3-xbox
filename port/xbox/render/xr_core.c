@@ -1035,7 +1035,7 @@ extern int xr_texture_cache_written;   /* xr_texture.c */
 static int stage_modes_forced;
 
 /* the processor's caches written back to memory, where the GPU reads (the console runs in ring 0) */
-static void write_back_caches(void)
+void xr_write_back_caches(void)
 {
 	core.write_backs++;
 	__asm__ __volatile__("wbinvd" ::: "memory");
@@ -1048,7 +1048,7 @@ void xr_state_texture(unsigned long stage, const struct xr_texture *texture, int
 	if (texture && xr_texture_cache_written)
 	{
 		xr_texture_cache_written = 0;
-		write_back_caches();
+		xr_write_back_caches();
 	}
 	unsigned long base = stage * XR_TEXTURE_STAGE_STRIDE;
 	unsigned long program, address, control0, filter_value;
@@ -1226,6 +1226,10 @@ unsigned long xr_physical_run(const void *memory, unsigned long bytes)
 
 	if (!memory || !bytes)
 		return 0;
+	/* (a mesh's copy: xr_copies.c) */
+	physical = xr_copies_physical(memory, bytes);
+	if (physical)
+		return physical;
 	if (last_frame != core.frames)
 	{
 		last_frame = core.frames;
@@ -1734,7 +1738,7 @@ void xr_frame_begin(void)
 	if (core.frame_wbinvd || xr_texture_cache_written)
 	{
 		xr_texture_cache_written = 0;
-		write_back_caches();
+		xr_write_back_caches();
 	}
 	/* The frame is drawn into the buffer of the frame two before (pbkit
 	rotates three), which must have left the screen: the display flipped

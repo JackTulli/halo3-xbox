@@ -185,6 +185,8 @@ extern "C" const void *port_xbox_sky_materials;        // (render_mesh.cpp's hoo
 extern "C" void xr_game_sky_gradient(float forward_up);
 // (build 84) the view's atmosphere and the camera the sky is painted for (port/xbox/render/xr_game.h)
 extern "C" void xr_game_atmosphere(const float *values, int valid, const float *eye, const float *forward, float exposure);
+extern "C" void xr_game_shot_exposure(float stops);
+#include "render/camera_fx_globals_types.h"
 extern "C" void xr_game_sky_camera(const float *forward, const float *up, float vertical_field_of_view, float aspect);
 extern "C" void port_xbox_render_water();   // (render_water.cpp's hook)
 extern "C" void xr_game_particles_draw(const float *eye, const float *forward, const float *left, const float *up, float seconds);
@@ -1077,6 +1079,9 @@ void c_object_renderer::render_object_context_mesh_part(s_context_mesh_part *mes
       mesh_part->object_info->shader_extern_info);
 }
 
+#ifdef PORT_XBOX_RENDER
+extern "C" bool port_xbox_material_draws(const geometry_material *materials, long material_index, long mode);   // render_mesh.cpp
+#endif
 // @address 0x469e98 render_objects_render_clipped_mesh_part
 extern "C" void render_objects_render_clipped_mesh_part(s_context_mesh_part *part, long p1, long p2, long entry_point)
 {
@@ -1084,6 +1089,12 @@ extern "C" void render_objects_render_clipped_mesh_part(s_context_mesh_part *par
       (render_model_definition *)tag_get(0, part->object_info->definition_index);
   s_render_geometry *entries = &definition->render_geometry;
   s_mesh *entry = &((s_mesh *)entries->meshes.address)[part->mesh_index];
+#ifdef PORT_XBOX_RENDER
+  // (p1 is the entry point here; the last argument says whether this is the object's first part)
+  if (definition->materials.count > 0 && !port_xbox_material_draws((const geometry_material *)definition->materials.address,
+      ((s_part *)entry->parts.address)[part->part_index].material_index, p1))
+    return;
+#endif
   c_object_renderer::render_object_context_mesh_part(part, (e_entry_point)entry_point);
   if (part->object_info->cinematic_clip_plane_mask != 0) {
     D3DXPLANE *plane = g_render_clip_planes;
@@ -2155,6 +2166,11 @@ void c_object_renderer::render_object_context_instances(
                 s_part *part = &static_cast<s_part *>(mesh->parts.address)[subpart->part_index];
                 const render_model_instance_placement *instance =
                     &static_cast<const render_model_instance_placement *>(model->instance_placements.address)[instance_index];
+#ifdef PORT_XBOX_RENDER
+                if (model->materials.count > 0 && !port_xbox_material_draws(
+                    (const geometry_material *)model->materials.address, part->material_index, entry_point))
+                    continue;
+#endif
                 real_matrix4x3 node_matrix;
                 real_matrix4x3 instance_matrix;
                 s_model_skinning_matrix skinning_matrix;
@@ -2587,6 +2603,9 @@ void c_player_view::render()
     // bright as the renderer allows wherever it stood. The port's exposure is fixed: the level's lightmap white
     // (render_mesh.cpp, port_xbox_view_exposure)
     exposure = port_xbox_view_exposure();
+    // KEPT too: a cutscene shot's own exposure, which render_objects_apply_cinematic_lighting has made up for in the actors'
+    // light
+    xr_game_shot_exposure(camera_fx_globals ? camera_fx_globals->exposure_offset : 0.0f);
 #endif
     render_objects_update_clip_planes(this);
     long light_owner = view_index;

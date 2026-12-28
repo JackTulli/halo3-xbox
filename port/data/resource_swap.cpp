@@ -1222,8 +1222,8 @@ uint64_t page_content_hash(const void *data, uint32_t size)
 
 void host_order_lock()
 {
-    while (__atomic_exchange_n(&g_host_order_pages.lock, 1, __ATOMIC_ACQUIRE) != 0) {
-    }
+    while (__atomic_exchange_n(&g_host_order_pages.lock, 1, __ATOMIC_ACQUIRE) != 0)
+        __builtin_ia32_pause();
 }
 
 void host_order_unlock()

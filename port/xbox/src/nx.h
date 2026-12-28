@@ -50,6 +50,8 @@ void nx_mark_fault(int slot, const unsigned long *values, int count);
 
 /* text to the kernel's debug output and the screen console */
 void nx_print(const char *text);
+/* what every busy wait does between two looks: a millisecond's sleep (nx_kernel.c) */
+void nx_spin_wait(void);
 /* text to the log alone (the ring, the file log and the network) */
 void nx_log_quiet(const char *text);
 /* backend-neutral diagnostics contract (port/xbox/include/xbox_diag.h) */

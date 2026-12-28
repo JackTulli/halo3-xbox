@@ -603,6 +603,7 @@ extern "C" void xbox_tags_log(const char *step, unsigned long a, unsigned long b
 extern "C" void xbox_census_tags(const void *begin, unsigned long size, const char *path);
 extern "C" int xbox_pager_tags_placed(void *tags, unsigned long size, void *free_begin, const char *path);
 extern "C" unsigned long xbox_pager_tags_converted(void);
+extern "C" void xbox_pager_copies_map(const unsigned char *header);
 // (fixcheck.py) the resources' fix-up lists in tag memory checked (tag_resource_cache_paging.cpp)
 extern "C" void xbox_fixup_check(const char *when);
 extern "C" void xbox_pager_filler(void *block, unsigned long size);
@@ -943,6 +944,7 @@ bool scenario_tags_load(const char *scenario_path)
             // language pack and the page cache come from memory.
             if (success)
             {
+                xbox_pager_copies_map((const unsigned char *)cache_file_globals_get_header());
                 unsigned long filler = xbox_pager_tags_converted();
                 if (filler)
                     xbox_pager_filler(_physical_memory_malloc((memory_stage)5, (const char *)0, (long)filler, 4,

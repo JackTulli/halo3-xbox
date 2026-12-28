@@ -713,7 +713,7 @@ static void normal_update(float time)
 One array a mesh: a position (three floats) and a colour (blue, green, red, alpha bytes: white, and how much of the
 water's own colour covers the bed there) for each of the mesh's water vertices, and the triangles' indices into it.
 In contiguous memory of this unit's own, which the GPU reads; made at a mesh's first draw and again when the game's
-data under it changes. */
+data under it changes. Where there is no room, the meshes drawn longest ago give theirs, one at a time. */
 
 #define ARENA_BYTES (64UL * 1024UL)
 #define ARENA_COUNT 4
@@ -740,7 +740,7 @@ struct water_mesh
 static struct
 {
 	unsigned char *arena[ARENA_COUNT];
-	unsigned long arena_physical[ARENA_COUNT], arena_used[ARENA_COUNT];
+	unsigned long arena_physical[ARENA_COUNT];
 	struct water_mesh meshes[WATER_MESHES];
 	unsigned long mesh_count;
 	int refused_logged;
@@ -752,11 +752,34 @@ static struct
 	int wave_made;
 } water;
 
-static void *arena_take(unsigned long bytes, unsigned long *physical)
+/* the end of an array of the first count meshes that lies in the way of these bytes; NULL: they are free */
+static unsigned char *arena_taken(const unsigned char *from, unsigned long bytes, unsigned long count)
+{
+	unsigned long index, part;
+
+	for (index = 0; index < count; index++)
+	{
+		const struct water_mesh *mesh = &water.meshes[index];
+
+		for (part = 0; part < 2; part++)
+		{
+			unsigned char *array = part ? (unsigned char *)mesh->indices : (unsigned char *)mesh->vertices;
+			const unsigned long size = part ? mesh->triangle_count * 3UL * sizeof(unsigned short) :
+				mesh->water_vertex_count * sizeof(struct water_vertex);
+
+			if (array && from < array + size && array < from + bytes)
+				return array + ((size + 15UL) & ~15UL);
+		}
+	}
+	return NULL;
+}
+
+/* the first place with room between the arrays of the first count meshes; NULL: there is none */
+static void *arena_take(unsigned long bytes, unsigned long *physical, unsigned long count)
 {
 	unsigned long index;
+	unsigned char *place, *end;
 
-	bytes = (bytes + 15UL) & ~15UL;
 	if (bytes > ARENA_BYTES)
 		return NULL;
 	for (index = 0; index < ARENA_COUNT; index++)
@@ -778,7 +801,6 @@ static void *arena_take(unsigned long bytes, unsigned long *physical)
 				return NULL;
 			}
 			water.arena_physical[index] = xr_physical_run(water.arena[index], ARENA_BYTES);
-			water.arena_used[index] = 0;
 			if (!water.arena_physical[index])
 			{
 				/* (memory the GPU's window does not reach: nothing can be drawn from it) */
@@ -787,27 +809,34 @@ static void *arena_take(unsigned long bytes, unsigned long *physical)
 				return NULL;
 			}
 		}
-		if (water.arena_used[index] + bytes <= ARENA_BYTES)
+		for (place = water.arena[index]; place + bytes <= water.arena[index] + ARENA_BYTES; place = end)
 		{
-			void *memory = water.arena[index] + water.arena_used[index];
-
-			if (physical)
-				*physical = water.arena_physical[index] + water.arena_used[index];
-			water.arena_used[index] += bytes;
-			return memory;
+			end = arena_taken(place, bytes, count);
+			if (!end)
+			{
+				if (physical)
+					*physical = water.arena_physical[index] + (unsigned long)(place - water.arena[index]);
+				return place;
+			}
 		}
 	}
 	return NULL;
 }
 
-/* every mesh forgotten: when the arrays of a level no longer drawn fill the room (the GPU has long passed them) */
-static void arena_reset(void)
+/* the mesh drawn longest ago is forgotten, if the GPU has passed it (not drawn in this frame or the last); 0: none is */
+static int mesh_evict(void)
 {
-	unsigned long index;
+	unsigned long index, oldest = 0;
 
-	for (index = 0; index < ARENA_COUNT; index++)
-		water.arena_used[index] = 0;
-	water.mesh_count = 0;
+	for (index = 1; index < water.mesh_count; index++)
+	{
+		if (water.meshes[index].used_frame < water.meshes[oldest].used_frame)
+			oldest = index;
+	}
+	if (!water.mesh_count || water.meshes[oldest].used_frame + 2 > xr_frame_count())
+		return 0;
+	water.meshes[oldest] = water.meshes[--water.mesh_count];
+	return 1;
 }
 
 static unsigned long data_check(const struct xr_game_water *source)
@@ -874,7 +903,8 @@ static struct water_mesh *mesh_for(const struct xr_game_water *source)
 {
 	struct water_mesh *mesh = NULL;
 	unsigned long index, check;
-	int attempt;
+	const unsigned long vertex_bytes = (unsigned long)source->water_vertex_count * sizeof(struct water_vertex);
+	const unsigned long index_bytes = (unsigned long)source->triangle_count * 3UL * sizeof(unsigned short);
 
 	for (index = 0; index < water.mesh_count; index++)
 	{
@@ -893,44 +923,31 @@ static struct water_mesh *mesh_for(const struct xr_game_water *source)
 	{
 		return mesh->check == check || mesh_fill(mesh, source) ? mesh : NULL;
 	}
-	for (attempt = 0; attempt < 2; attempt++)
+	while (vertex_bytes <= ARENA_BYTES && index_bytes <= ARENA_BYTES)
 	{
 		if (water.mesh_count < WATER_MESHES)
 		{
-			unsigned long physical = 0;
-			struct water_vertex *vertices = arena_take((unsigned long)source->water_vertex_count * sizeof(struct water_vertex),
-				&physical);
-			unsigned short *indices = vertices ? arena_take((unsigned long)source->triangle_count * 3UL * sizeof(unsigned short),
-				NULL) : NULL;
-
-			if (vertices && indices)
+			mesh = &water.meshes[water.mesh_count];
+			memset(mesh, 0, sizeof(*mesh));
+			mesh->triangles = source->triangles;
+			mesh->water_vertices = source->water_vertices;
+			mesh->triangle_count = (unsigned long)source->triangle_count;
+			mesh->water_vertex_count = (unsigned long)source->water_vertex_count;
+			mesh->murkiness = source->murkiness;
+			mesh->bank_depth = source->bank_depth;
+			mesh->vertices = arena_take(vertex_bytes, &mesh->vertices_physical, water.mesh_count);
+			if (mesh->vertices)
+				mesh->indices = arena_take(index_bytes, NULL, water.mesh_count + 1);
+			if (mesh->indices)
 			{
-				mesh = &water.meshes[water.mesh_count];
-				memset(mesh, 0, sizeof(*mesh));
-				mesh->triangles = source->triangles;
-				mesh->water_vertices = source->water_vertices;
-				mesh->triangle_count = (unsigned long)source->triangle_count;
-				mesh->water_vertex_count = (unsigned long)source->water_vertex_count;
-				mesh->murkiness = source->murkiness;
-				mesh->bank_depth = source->bank_depth;
-				mesh->vertices = vertices;
-				mesh->vertices_physical = physical;
-				mesh->indices = indices;
 				if (!mesh_fill(mesh, source))
 					return NULL;
 				water.mesh_count++;
 				return mesh;
 			}
 		}
-		/* no room: if nothing here was drawn in this frame or the last, it is all another level's */
-		for (index = 0; index < water.mesh_count; index++)
-		{
-			if (water.meshes[index].used_frame + 2 > xr_frame_count())
-				break;
-		}
-		if (index < water.mesh_count || !water.mesh_count)
+		if (!mesh_evict())
 			break;
-		arena_reset();
 	}
 	if (!water.refused_logged)
 	{

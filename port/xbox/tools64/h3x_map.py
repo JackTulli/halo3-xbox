@@ -110,6 +110,8 @@ class Block:
 
 
 class MapFile:
+    draws_from_copies = False      # h3x_resources.py --draw-from-copies
+
     def __init__(self, path):
         self.path = path
         # a map inside a disc image ("<image>::maps/x.map") is read in place (isofile.py)

@@ -542,10 +542,12 @@ the renderer refuses, with a line). The swap file then holds the pages from PAGE
 addresses up (the hole starts the frames' size below them). */
 
 #define PAGER_EXTRA 0x01800000UL       /* 24 MB of addresses for the tags: more than any map's */
-#define PAGER_EXTRA_SPLIT 0x05400000UL /* 84 MB with the split: the tags and the page cache's processor part (Sierra 117:
-                                          38 MB and up to 23; Halo: 68 in all, The Covenant with a cutscene: 82.5) */
+#define PAGER_EXTRA_SPLIT 0x06000000UL /* 96 MB with the split: the tags and the page cache's processor part (Sierra 117:
+                                          38 MB and up to 23; Halo: 68 in all, The Covenant with a cutscene: 82.5; Tsavo
+                                          Highway with its geometry there: 100, some of them below these: copies_bytes) */
 #define PAGER_LOAD_TABLES 0x00800000UL /* a load paged from its first byte: the memory left for the conversion's tables */
-#define PAGER_FRAMES_MAXIMUM 0x00800000UL /* the frames' most with the split (the hole starts that far below) */
+#define PAGER_FRAMES_MAXIMUM 0x01400000UL /* the frames', the tables' and the copies' most with the split (the hole starts
+                                             that far below) */
 #define PAGER_SPLIT_TABLES_DEFAULT_KB 1024UL /* the tables touched 776 KB (Epitaph), 712 (Valhalla) */
 #define PAGER_BLOCKS 0x00C00000UL      /* 12 MB of addresses for blocks, below the window (8 held the 128 MB console's
                                           runtime state, network heap and shared world, 4.4 MB, but not its 4 MB
@@ -976,6 +978,44 @@ unsigned long xbox_page_cache_memory_end(void)
 	return split_begin;
 }
 
+/* GEOMETRY DRAWN FROM COPIES (64 MB; SMALL_CONSOLE.md). A level whose largest area does not fit has its models' and its
+own geometry in the pager's part, as its animations are (the converter marks those pages: tools64/h3x_resources.py
+--draw-from-copies), and says in its header how much memory the pages that stay need ("H3XG", KB). What is left between
+those and the tables is one block of memory in which the renderer keeps copies of the meshes it draws (render/xr_copies.c).
+The block does not change hands before the next map. */
+#define COPIES_MARK_AT 0x2FB0
+#define COPIES_BEFORE 0x40000UL  /* what the pool gives between here and the page cache's start: 192 KB */
+#define COPIES_LEAST 0x400000UL
+static unsigned long copies_textures, copies_bytes, copies_serial;
+
+/* the map being loaded, by its header (cache_files.cpp, before xbox_pager_tags_converted) */
+void xbox_pager_copies_map(const unsigned char *header)
+{
+	const unsigned char *mark = header + COPIES_MARK_AT;
+	const unsigned long kb = memcmp(mark, "H3XG", 4) ? 0 :
+		(unsigned long)mark[4] << 24 | (unsigned long)mark[5] << 16 | (unsigned long)mark[6] << 8 | mark[7];
+
+	copies_textures = kb < 0x10000UL ? ((kb << 10) + 0xFFFFUL) & ~0xFFFFUL : 0;
+}
+
+/* the block (0: none), its memory by the kernel's own map; the number changes with every block */
+unsigned long xbox_pager_copies(unsigned char **memory, unsigned long *physical, unsigned long *bytes)
+{
+	if (!split_active || !copies_bytes)
+		return 0;
+	*physical = pool_memory_at(split_begin - pool_window + split_tables);
+	*memory = (unsigned char *)(0x80000000UL | *physical);
+	*bytes = copies_bytes;
+	return copies_serial;
+}
+
+/* the pager's part of the page cache, for the renderer: [*begin, *begin + the answer) */
+unsigned long xbox_pager_copies_from(unsigned long *begin)
+{
+	*begin = split_begin;
+	return split_active && copies_bytes ? split_end - split_begin : 0;
+}
+
 /* The GPU's pages the split could not place in memory: how many, the largest, the largest free run of memory at the
 time (the memory report and the "does not fit" report print them: xbox_pager_split_report) */
 static unsigned long refused_pages, refused_largest, refused_free_run;
@@ -1109,7 +1149,7 @@ void xbox_page_cache_required_refused(unsigned long necessary, unsigned long mem
 	char text[200];
 
 	snprintf(text, sizeof(text), "halo3-xbox: page cache split: %ld of the map's REQUIRED pages for the graphics chip did not "
-		"fit in its %lu KB of memory\n", refused, memory_bytes / 1024);
+		"fit: all of them are %lu KB, its memory %lu KB\n", refused, necessary / 1024, memory_bytes / 1024);
 	nx_print(text);
 	xbox_map_does_not_fit(necessary, memory_bytes);
 }
@@ -2255,6 +2295,15 @@ static unsigned long tags_converted(void)
 
 		split_begin = bottom_end - split_tables;
 		split_end = tags_begin - split_tables;
+		copies_bytes = 0;
+		if (copies_textures && !large_paging && split_begin > free_begin_kept + COPIES_BEFORE + copies_textures + COPIES_LEAST)
+		{
+			copies_bytes = split_begin - (free_begin_kept + COPIES_BEFORE + copies_textures);
+			if (split_begin - copies_bytes < paged_base)
+				copies_bytes = split_begin - paged_base;
+			split_begin -= copies_bytes;
+			copies_serial++;
+		}
 		split_active = split_begin > free_begin_kept && split_begin >= paged_base && split_end > split_begin;
 	}
 	map_bottom();
@@ -2277,6 +2326,13 @@ static unsigned long tags_converted(void)
 			"HALO3_XBOX_SPLIT_TABLES_KB)\n", split_begin, split_begin, split_end - 1, (split_end - split_begin) / 1024,
 			split_end, tags_begin - 1, split_tables / 1024);
 		nx_print(text);
+		if (copies_bytes)
+		{
+			snprintf(text, sizeof(text), "halo3-xbox: pager: this level's geometry is in the pager's part; %lu KB of memory at physical "
+				"%08lx for the copies it is drawn from, %lu KB for its textures\n", copies_bytes / 1024,
+				pool_memory_at(split_begin - pool_window + split_tables), copies_textures / 1024);
+			nx_print(text);
+		}
 		return 0;
 	}
 	return (XBOX_WINDOW_END - tags_bytes) - (pool_window + pool_bytes - frames_bytes);

@@ -36,3 +36,9 @@ clang -m32 mesh_check.o xr_mesh.o xr_fog.o xr_test.o -o mesh_check.exe
 # the HUD's meters (xr_meter.c) against the original's rules
 clang "${FLAGS[@]}" "$render/check/meter_check.c" "$render/xr_meter.c" -o meter_check.exe
 ./meter_check.exe
+# the memory of the water's meshes (xr_water.c; what the check does not call stays unresolved)
+clang "${FLAGS[@]}" -Wno-unused-function "$render/check/water_check.c" -o water_check.exe -Xlinker -force:unresolved > water_check.log 2>&1 || { cat water_check.log; exit 1; }
+./water_check.exe
+# the copies meshes are drawn from (xr_copies.c)
+clang "${FLAGS[@]}" "$render/check/copies_check.c" -o copies_check.exe -Xlinker -force:unresolved > copies_check.log 2>&1 || { cat copies_check.log; exit 1; }
+./copies_check.exe

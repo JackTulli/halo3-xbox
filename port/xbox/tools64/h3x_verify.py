@@ -266,7 +266,9 @@ def main():
           + (f" (first other byte at {stray[0]:#x})" if stray else ""))
     changed = [what for first, end, what in HEADER_CHANGES if h[first:end] != oh[first:end]]
     print("      changed: " + ", ".join(changed))
-    check(h[0x142] == 0 and h[0x168] == 0 and not any(h[0x49C:0x2FBC]),
+    # (0x2FB0: a 64 MB level drawn from copies, h3x_resources.py COPIES_AT)
+    check(h[0x142] == 0 and h[0x168] == 0 and not any(h[0x49C:0x2FB0]) and not any(h[0x2FB8:0x2FBC]) and
+          (h[0x2FB0:0x2FB4] == b"H3XG" or not any(h[0x2FB0:0x2FB8])),
           "no tag resource file header, no level mask: the map names no other file")
     check(h[0x330:0x36C] != oh[0x330:0x36C] and h[0x16C:0x174] != oh[0x16C:0x174],
           "digest and timestamp are new (a cached copy of the retail map cannot pass for this one)")
@@ -598,12 +600,19 @@ def main():
     ntype_count, ntype_at, ntype_size = new.r.types
     processor_kinds = {k for k in range(ntype_count)
                        if new.t[ntype_at + k * ntype_size:ntype_at + k * ntype_size + 16] in processor_types}
+    # (in a level drawn from copies, --draw-from-copies, so are the models' and the level's own geometry)
+    geometry_type = bytes.fromhex("8aeb8021f60a4164970c709123365545")
+    copied = h[0x2FB0:0x2FB4] == b"H3XG"
     page_kinds = defaultdict(set)
     for salt, kind, flags, segment, group in new.resources():
         if salt != -1 and 0 <= segment < len(new_segments):
             for page in new_segments[segment][:2]:
                 if page >= 0:
-                    page_kinds[page].add(kind)
+                    own = copied and group in ("mode", "sbsp", "sLdT") and \
+                        new.t[ntype_at + kind * ntype_size:ntype_at + kind * ntype_size + 16] == geometry_type
+                    page_kinds[page].add("copied" if own else kind)
+    if copied:
+        processor_kinds.add("copied")
     marked = {i for i in range(page_count) if new.page(i)["flags"] & 0x80}
     wrong = [i for i in sorted(marked) if not page_kinds[i] or not page_kinds[i] <= processor_kinds]
     unmarked = [i for i in range(page_count) if i not in marked and page_kinds[i] and page_kinds[i] <= processor_kinds]

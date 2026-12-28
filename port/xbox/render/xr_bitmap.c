@@ -1336,11 +1336,12 @@ void xr_game_host_texture_gone(const void *texture_header)
 drops what was converted from it at its next frame (xr_bitmap_frame_begin):
 the texture cache and the push buffer are that thread's alone. */
 unsigned long xbox_map_generation(void); /* nx_pager.c */
+void nx_spin_wait(void); /* nx_kernel.c */
 
 void xr_game_memory_streamed(const void *base, unsigned long size)
 {
 	while (__sync_lock_test_and_set(&bitmaps.streamed_lock, 1))
-		__asm__ __volatile__("pause");
+		nx_spin_wait();
 	/* (another map's pages lay elsewhere: after a game its span took in the main menu's own memory) */
 	if (bitmaps.streamed_map != xbox_map_generation())
 	{
@@ -1378,7 +1379,7 @@ void xr_bitmap_frame_begin(void)
 	/* newly paged/byte-swapped resources arrived: flush CPU caches before next draw */
 	xr_texture_cache_written = 1;
 	while (__sync_lock_test_and_set(&bitmaps.streamed_lock, 1))
-		__asm__ __volatile__("pause");
+		nx_spin_wait();
 	count = bitmaps.streamed_count;
 	overflow = bitmaps.streamed_overflow;
 	memcpy(ranges, bitmaps.streamed, sizeof(ranges[0]) * (size_t)count);

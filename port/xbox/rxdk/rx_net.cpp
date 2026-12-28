@@ -119,7 +119,7 @@ static rx_monitor *monitor_get(int which)
         return m;
     }
     while (m->state != 2)
-        NtYieldExecution();
+        nx_spin_wait();
     return m;
 }
 

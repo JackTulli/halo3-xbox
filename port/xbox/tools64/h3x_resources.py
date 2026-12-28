@@ -78,7 +78,8 @@ def page_flags(m, parts, page_count, log):
     for part in parts:
         if part.new_page is None:
             continue
-        mine = part.type >= 0 and m.resource_type(part.type)["identifier"] in PROCESSOR_TYPES
+        mine = part.type >= 0 and (m.resource_type(part.type)["identifier"] in PROCESSOR_TYPES or
+                                   m.draws_from_copies and is_copied(m, part))
         processor[part.new_page] = processor.get(part.new_page, True) and mine
     flags = [1 | (PROCESSOR_PAGE if processor.get(index) else 0) for index in range(page_count)]
     log(f"pages for the processor alone (flag {PROCESSOR_PAGE:#x}): {sum(1 for f in flags if f & PROCESSOR_PAGE)} of "
@@ -91,6 +92,12 @@ TAG_MEMORY_END = 0xBFC00000   # g_cache_tag_memory_end (tu/blamlibxbox/cache_fil
 # retail header's digest (+0x330); the console sends these (port/xbox/override/tu/blamlibxbox/cache_files.cpp).
 RETAIL_DIGEST_AT = 0x2FBC
 RETAIL_DIGEST_MAGIC = b"H3XD"
+# A 64 MB level whose largest area does not fit (--draw-from-copies; SMALL_CONSOLE.md, "Geometry drawn from copies"):
+# its models' and its own geometry go to the pager's part too, marked PROCESSOR_PAGE, and the header says how many KB of
+# memory the pages the GPU still reads in place need at the most (nx_pager.c xbox_pager_copies_map)
+COPIES_AT = 0x2FB0
+COPIES_MAGIC = b"H3XG"
+COPIED_GROUPS = ("mode", "sbsp", "sLdT")   # not the particle models ('pmdf'): xr_particles.c reads those in place
 
 
 def retail_digest(header):
@@ -247,6 +254,27 @@ def collect_parts(m):
     return parts, owners
 
 
+def is_copied(m, part):
+    return (part.type >= 0 and part.group in COPIED_GROUPS and
+            m.resource_type(part.type)["identifier"] == h3x_geometry.GEOMETRY_TYPE)
+
+
+def memory_for_the_rest(m, parts, pages, flags):
+    """KB of the pages not marked PROCESSOR_PAGE that can be required at once: a zone set's with the global ones, and
+    with any one cutscene's or designer zone's."""
+    pages_of = defaultdict(set)
+    for part in parts:
+        if part.resource >= 0 and part.new_page is not None and not flags[part.new_page] & PROCESSOR_PAGE:
+            pages_of[part.resource].add(part.new_page)
+    sets = defaultdict(list)
+    for label, index, required, optional, streamed in m.manifests():
+        sets[label].append(set().union(*(pages_of[r] for r in required if r in pages_of)))
+    always = set().union(*sets["global"])
+    beside = [set()] + sets["cinematic zones"] + sets["designer zones"] + sets["designer zones (b)"]
+    return max(sum(round_up(pages[p].size, 4096) for p in always | zone | other)
+               for zone in sets["zone sets, zones only"] or [set()] for other in beside) // 1024
+
+
 def assign_classes(m, parts, options):
     """Gives each part its alignment and the key of the pages it may share."""
     types = [m.resource_type(i) for i in range(m.types.count)]
@@ -278,6 +306,8 @@ def assign_classes(m, parts, options):
         else:
             users = tuple(required_by.get(part.resource, ()))
             part.key = (0 if users else 1, "required" if users else "not required", part.type, users)
+            if m.draws_from_copies and is_copied(m, part):
+                part.key += ("copied",)     # (no page with a particle model)
     return types
 
 
@@ -883,6 +913,10 @@ def write_map(m, parts, pages, options, log, tag_patches=()):
     kept_digest = retail_digest(m.header)
     header[0x49C:0x2FFC] = bytes(0x2FFC - 0x49C)        # trailing_fields and the tag resource file header
     header[RETAIL_DIGEST_AT:RETAIL_DIGEST_AT + 64] = RETAIL_DIGEST_MAGIC + kept_digest
+    if m.draws_from_copies:
+        kb = memory_for_the_rest(m, parts, pages, flags) + 1024    # (room for the holes between them)
+        header[COPIES_AT:COPIES_AT + 8] = COPIES_MAGIC + struct.pack(">I", kb)
+        log(f"--draw-from-copies: the geometry in the pager's part; {kb} KB of memory for the pages read in place")
     # a new identity: the hard disk's cached copy of the retail map must not pass for this file
     resource_hash = hashlib.sha1(contents[1]).digest()
     tags_hash = hashlib.sha1(contents[2]).digest()
@@ -1024,6 +1058,9 @@ def main():
                              "or 0 (left as in the retail map). Classes: " + ", ".join(sorted(h3x_policy.DEFAULTS)) +
                              ". With --layout xbox360 the classes count only when this option is given")
     h3x_geometry.add_arguments(parser)
+    parser.add_argument("--draw-from-copies", action="store_true",
+                        help="a 64 MB level whose largest area does not fit: its geometry is kept on the hard disk and drawn "
+                             "from copies (SMALL_CONSOLE.md)")
     h3x_lightmap.add_arguments(parser)
     parser.add_argument("--fade-mips", action="append", default=[], metavar="GLOB",
                         help="a texture whose smaller levels are made from its largest, not Bungie's (a noise as strong in "
@@ -1182,6 +1219,7 @@ def main():
             f"({', '.join(m.shared_file(i)['file'] for i in range(m.shared.count)) or 'none'})")
         sources = Sources(m, maps_dir, salt)
         parts, owners = collect_parts(m)
+        m.draws_from_copies = options.draw_from_copies
         types = assign_classes(m, parts, options)
         cuts, tag_patches, strips, lit = [], [], [], {}
         if options.keep_pages:

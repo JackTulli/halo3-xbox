@@ -958,6 +958,23 @@ static float light_gain(void)
 	return gain;
 }
 
+/* (xr_game.h) what a shot's exposure leaves of a surface's light, as the display shows it: of a lit one's, and of a glow's,
+which follows by three tenths of the stops (the self-illumination scale of every level's camera settings) */
+static float shot_light = 1.0f, shot_glow = 1.0f;
+
+void xr_game_shot_exposure(float stops)
+{
+	static float last;
+
+	if (stops == last)
+		return;
+	last = stops;
+	shot_light = (float)pow(2.0, stops / 2.2);
+	shot_glow = (float)pow(2.0, stops * 0.3 / 2.2);
+	xr_log("game: a shot's exposure: %ld/1000 stops; the light times %ld/1000, the glows %ld/1000", (long)(stops * 1000.0f),
+		(long)(shot_light * 1000.0f), (long)(shot_glow * 1000.0f));
+}
+
 float xr_game_gain_exposure(void)
 {
 	static float exposure;
@@ -1735,8 +1752,8 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 		xr_game_set_material_scale(-1, 1.0f);
 	scale = family < 0 ? 1.0f : game.material_scale[family];
 	/* (the multiplying blends darken what is behind them and are not exposed; the others take the view's exposure) */
-	if (family >= 0 && game.exposure_applied > 0.0f)
-		scale *= game.exposure_applied;
+	if (family >= 0)
+		scale *= (game.exposure_applied > 0.0f ? game.exposure_applied : 1.0f) * (source->illum_kind ? shot_glow : shot_light);
 	/* the material's own colour: what the game's reading of a surface multiplies the map by */
 	tint[0] = tint[1] = tint[2] = 1.0f;
 	if (source->color_set)
@@ -2243,8 +2260,7 @@ void xr_game_draw_decorators(const struct xr_game_decorators *group)
 	if (!game.material_scale_set)
 		xr_game_set_material_scale(-1, 1.0f);
 	scale = game.material_scale[XR_GAME_MATERIALS_OPAQUE];
-	if (game.exposure_applied > 0.0f)
-		scale *= game.exposure_applied;
+	scale *= (game.exposure_applied > 0.0f ? game.exposure_applied : 1.0f) * shot_light;
 	shade = 1.0f;
 	if (group->render_type == 5)
 	{

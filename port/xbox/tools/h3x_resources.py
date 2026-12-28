@@ -86,6 +86,8 @@ TAG_MEMORY_END = 0xBFC00000   # g_cache_tag_memory_end (tu/blamlibxbox/cache_fil
 # retail header's digest (+0x330); the console sends these (port/xbox/override/tu/blamlibxbox/cache_files.cpp).
 RETAIL_DIGEST_AT = 0x2FBC
 RETAIL_DIGEST_MAGIC = b"H3XD"
+COPIES_AT = 0x2FB0             # tools64/h3x_resources.py --draw-from-copies: "H3XG", KB
+COPIES_MAGIC = b"H3XG"
 
 
 def retail_digest(header):
@@ -189,7 +191,7 @@ class Part:
 
 
 class NewPage:
-    __slots__ = ("key", "compressed", "limit", "placed", "size", "data", "raw", "hashes", "offset", "count")
+    __slots__ = ("key", "compressed", "limit", "placed", "size", "data", "raw", "hashes", "offset", "count", "marked")
 
     def __init__(self, key, compressed, limit):
         self.key, self.compressed, self.limit = key, compressed, limit
@@ -356,6 +358,7 @@ def keep_pages(m, parts, sources, log):
         page.hashes = h3x_hash.page_hashes(sources.salt, page.data)
         if record["flags"] & 1 and page.hashes != struct.pack(">I", record["checksum"]) + record["hashes"]:
             raise MapError(f"page {old} does not have the checksums its record states")
+        page.marked = record["flags"]
         total += page.size
         pages.append(page)
     for part in parts:
@@ -759,6 +762,8 @@ def write_map(m, parts, pages, options, log, tag_patches=()):
 
     # the page table, where the old one lies (each page's flags: its hashes, and whether only the processor reads it)
     flags = page_flags(m, parts, len(pages), log)
+    # (a map whose pages are kept, for its animations' packing: what tools64/h3x_resources.py --draw-from-copies marked)
+    flags = [flag | (getattr(page, "marked", 0) & PROCESSOR_PAGE) for flag, page in zip(flags, pages)]
     at = m.pages.at
     tags[at:at + m.pages.count * PAGE] = bytes(m.pages.count * PAGE)
     codecs = [bytes(m.tags[m.codecs.offset(i): m.codecs.offset(i) + 16]) for i in range(m.codecs.count)]
@@ -815,6 +820,8 @@ def write_file(m, contents, output, finish=None):
     kept_digest = retail_digest(m.header)
     header[0x49C:0x2FFC] = bytes(0x2FFC - 0x49C)        # trailing_fields and the tag resource file header
     header[RETAIL_DIGEST_AT:RETAIL_DIGEST_AT + 64] = RETAIL_DIGEST_MAGIC + kept_digest
+    if m.header[COPIES_AT:COPIES_AT + 4] == COPIES_MAGIC:
+        header[COPIES_AT:COPIES_AT + 8] = m.header[COPIES_AT:COPIES_AT + 8]
     # a new identity: the hard disk's cached copy of the retail map must not pass for this file
     resource_hash = hashlib.sha1(contents[1]).digest()
     tags_hash = hashlib.sha1(contents[2]).digest()

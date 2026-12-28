@@ -1282,6 +1282,21 @@ static int window_entry_free(unsigned long address)
 	return 1;
 }
 
+/* What every busy wait does between two looks (port_abi.h; the engine's own waits come here through SwitchToThread,
+rx_win32_thunks.cpp). There is one processor: what is waited for changes only while another thread runs, so looking again
+at once is of no use. The Xbox 360 had six, one a thread, whatever its priority; here a thread of a lower priority runs
+only while this one sleeps, and giving up the turn (NtYieldExecution) lets those of the same or a higher one run, no
+others. Above APC level nothing may sleep. */
+void nx_spin_wait(void)
+{
+	LARGE_INTEGER one_ms;
+
+	if (KeGetCurrentIrql() > APC_LEVEL)
+		return;
+	one_ms.QuadPart = -10000;
+	KeDelayExecutionThread(KernelMode, FALSE, &one_ms);
+}
+
 /* the window's page tables, empty: its page directory entries must be
 unused */
 static int prepare_window(unsigned long window_begin, unsigned long size)
@@ -2940,12 +2955,15 @@ the screen and in the log, and holds the thread. */
 /* (the block the game last took for a map's resources: the pool's sixth stage, noted by xbox_pool_log) */
 static unsigned long resources_room;
 
+extern long xbox_page_cache_refusals(void); /* tag_resource_cache_paging.cpp */
+
 void xbox_map_does_not_fit(unsigned long necessary, unsigned long room)
 {
 	char text[400];
 
-	/* (the cache's own window is what it last grew to, not what it may have) */
-	if (resources_room > room)
+	/* (the cache's own window is what it last grew to, not what it may have; the graphics chip's pages have the memory's
+	part of it alone) */
+	if (resources_room > room && !xbox_page_cache_refusals())
 		room = resources_room;
 
 	snprintf(text, sizeof(text), "\nhalo3-xbox: THIS MAP DOES NOT FIT IN MEMORY YET.\n"

@@ -1859,6 +1859,8 @@ extern "C" int port_resource_page_class(const s_port_resource_zone_view *view, u
     unsigned int *out_resource);
 // (and the converter's mark for the same, h3x_resources.py page_flags: 1 marked, 0 not, -1 no such page)
 extern "C" int port_resource_page_marked(const s_port_resource_zone_view *view, unsigned int page_index);
+extern "C" unsigned long xbox_pager_copies_from(unsigned long *begin);
+extern "C" void xr_copies_placed(unsigned long address, unsigned long bytes);   // render/xr_copies.c
 extern "C" void xbox_page_cache_mismatch(long page, int marked, unsigned long resource);
 extern "C" void xbox_page_cache_joined(unsigned long pages, unsigned long bytes, unsigned long free_run, unsigned long microseconds);
 extern "C" void nx_gpu_wait_until_idle(void);
@@ -2202,7 +2204,10 @@ int xbox_page_class(long handle, unsigned int *out_resource)
         return 0;
     const unsigned int page = (unsigned int)(handle & 0xffff);
     const int page_class = port_resource_page_class(&view, page, out_resource);
-    int processor = page_class == 1;
+    // (a level drawn from copies: its geometry is in the pager's part, as the converter's marks say)
+    unsigned long copies_from;
+    int processor = page_class == 1 ||
+        (page_class == 0 && xbox_pager_copies_from(&copies_from) && port_resource_page_marked(&view, page) == 1);
     const unsigned long checksum = *(const unsigned long *)((const char *)&g_cache_file_globals.header + 0x2c4);
     if (view.layout != xbox_marks_layout || checksum != xbox_marks_checksum)
     {
@@ -2375,8 +2380,17 @@ extern "C" void xbox_page_cache_check_required(c_tag_resource_page_table *table,
 {
     if (xbox_split_refused == refused_before || !table->m_lruv_cache.m_cache)
         return;
-    unsigned long necessary = 0, reading = 0;
-    tag_resource_page_table_compute_resize_sizes(table, &necessary, &reading);
+    // (the GPU's required pages, in memory or not: what would have had to fit)
+    unsigned long necessary = 0;
+    unsigned int resource;
+    c_data_iterator<s_tag_resource_page_datum> iterator;
+    iterator.begin(table->m_pages);
+    while (iterator.next())
+    {
+        c_tag_resource_page_datum page = table->get_resource_page_from_handle(iterator.get_index());
+        if (page.get_reservation() >= 3 && !xbox_page_class(iterator.get_index(), &resource))
+            necessary += tag_resource_cache_paging_align_to_page_size(table, page.m_datum_handler->get_page_size(page.m_handle));
+    }
     xbox_page_cache_required_refused(necessary, (unsigned long)xbox_page_cache_memory_pages(&table->m_lruv_cache) <<
         table->m_lruv_cache.m_cache->page_size_bits, xbox_split_refused - refused_before);
 }
@@ -2565,6 +2579,7 @@ void *c_tag_resource_page_table::allocate_page_storage(long handle, unsigned lon
         *out_size = tag_resource_cache_paging_lruv_block_size(lruv, block_index);
         if (address != 0)
         {
+            xr_copies_placed((unsigned long)address, *out_size);
             page.set_flag(0, true);
             if (tag_resource_page_datum_is_unavailable(&page))
                 tag_resource_cache_paging_lruv_block(m_lruv_cache.m_cache, handle)->flags |= 2;
@@ -4176,6 +4191,7 @@ static __forceinline long tag_resource_cache_paging_lruv_new_block(
     long page_index = (unsigned long)((char *)buffer.m_address - (char *)lruv->m_buffer.m_address) >> lruv->m_alignment_bits;
     // (the original Xbox: a page of the GPU's that the loader read into the cache's processor part gets a line)
     xbox_page_cache_placed_check(lruv, handle, page_index, buffer.m_size);
+    xr_copies_placed((unsigned long)buffer.m_address, buffer.m_size);
     return lruv_block_new_at_page(lruv->m_cache, handle, page_index, buffer.m_size);
 }
 

@@ -38,10 +38,6 @@ CAMPAIGN = [
     ("130_epilogue", "Epilogue"),
 ]
 
-# the levels of a 64 MB disc: those whose every area's graphics fit in 19 MB, a cutscene's with them (the others: with
-# --maps, for tests)
-CAMPAIGN64 = ("005_intro", "010_jungle", "070_waste", "100_citadel", "110_hc", "120_halo", "130_epilogue")
-
 NAMES = dict(MULTIPLAYER + CAMPAIGN + [("mainmenu", "Main menu")])
 
 # the maps the converted ones are built against (h3x_resources reads their shared resources)
@@ -83,7 +79,9 @@ _CAMPAIGN_EXTRA = {
 # the foliage alone, without the 128 MB level's look
 # (The Ark and The Covenant were 0.1 and 0.8 MB over with every triangle: tools64/h3x_reduce.py)
 _CAMPAIGN64_EXTRA = {"010_jungle": _CAMPAIGN_EXTRA["010_jungle"][1:],
-                     "070_waste": ["--geometry-reduce=0.005"], "100_citadel": ["--geometry-reduce=0.008"]}
+                     "070_waste": ["--geometry-reduce=0.005"], "100_citadel": ["--geometry-reduce=0.008"],
+                     # (2 to 9 MB over: SMALL_CONSOLE.md, "Geometry drawn from copies")
+                     **dict.fromkeys(("020_base", "030_outskirts", "040_voi", "050_floodvoi"), ["--draw-from-copies"])}
 
 _LOOK128_OWN = {"chill", "construct", "cyberdyne", "deadlock", "guardian", "isolation", "salvation", "shrine",
                 "snowbound", "zanzibar"}
@@ -260,5 +258,5 @@ def maps_for(console, campaign=True, multiplayer=True):
     if multiplayer:
         names += [m for m, _ in MULTIPLAYER if m != "riverworld"]
     if campaign:
-        names += [m for m, _ in CAMPAIGN if console == 128 or m in CAMPAIGN64]
+        names += [m for m, _ in CAMPAIGN]
     return names

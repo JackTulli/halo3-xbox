@@ -1,5 +1,6 @@
 #include "geometry/geometry_definitions.h"
 #include "rasterizer/rasterizer_state_globals.h"
+#include "render/camera_fx_globals_types.h"
 // graphicslibxbox/render_mesh.obj: from the records 0x171020 0x174580 0x175810 0x175898 0x230668 0x459f78
 // @compiler xdk6130
 // @flags /TP /O2 /Oc
@@ -168,6 +169,7 @@ struct xr_game_mesh
 extern "C" unsigned char g_render_first_person_active;   // render_player_view.cpp
 extern "C" void xr_game_set_window(long x0, long y0, long x1, long y1, long screen_width, long screen_height);
 extern "C" void xr_game_draw_mesh(const struct xr_game_mesh *mesh);
+extern "C" const void *xr_copy(const void *data, unsigned long bytes);   // where to draw a buffer from: render/xr_copies.c
 extern "C" void xr_game_set_map(const char *name);
 extern "C" int xr_game_sky_layers(void);
 extern "C" void xr_game_mesh_sky_layer(float opacity);
@@ -290,6 +292,10 @@ __forceinline bool render_mesh_game_paused()
 //     render_method_submit_set_shader_state);
 //   - an opaque material that has an albedo shader: at the albedo entry point only;
 //   - any other: at whichever other entry point the game submits it.
+static bool port_xbox_drawn_at_albedo(const rasterizer_implicit_geometry_template *shader_template, long alpha_blend_mode)
+{
+    return alpha_blend_mode == c_rasterizer::_alpha_blend_opaque && (shader_template->entry_point_mask & (1 << _entry_point_albedo)) != 0;
+}
 static bool port_xbox_mesh_draws_at(const rasterizer_implicit_geometry_template *shader_template, long alpha_blend_mode, int mode)
 {
     switch (mode)
@@ -305,9 +311,23 @@ static bool port_xbox_mesh_draws_at(const rasterizer_implicit_geometry_template 
     }
     if (mode < 0 || mode >= k_number_of_entry_points || !(shader_template->entry_point_mask & (1 << mode)))
         return false;
-    if (alpha_blend_mode == c_rasterizer::_alpha_blend_opaque && (shader_template->entry_point_mask & (1 << _entry_point_albedo)))
-        return mode == _entry_point_albedo;
-    return mode != _entry_point_albedo;
+    return port_xbox_drawn_at_albedo(shader_template, alpha_blend_mode) == (mode == _entry_point_albedo);
+}
+
+// The same rule for the renderers of objects and of the level (render_objects.cpp, render_structure.cpp), before they set a
+// part's matrices, lighting and state: the engine submits every surface for both of the Xbox 360's passes. False: nothing of
+// this material is drawn at this entry point. (Which of the lighting entry points it is may still change after this.)
+extern "C" bool port_xbox_material_draws(const geometry_material *materials, long material_index, long mode)
+{
+    const long tag_index = material_index == NONE ? NONE : materials[material_index].render_method.index;
+    if (tag_index == NONE)
+        return true;
+    const c_render_method *tag = TAG_GET('rm  ', c_render_method, tag_index);
+    const s_render_method_postprocess_definition *postprocess = tag->postprocess.count > 0 ? tag->get_postprocess_definition() : 0;
+    if (!postprocess || postprocess->template_reference.index == NONE)
+        return true;
+    return port_xbox_drawn_at_albedo((const rasterizer_implicit_geometry_template *)tag_get('rmt2',
+        postprocess->template_reference.index), postprocess->alpha_blend_mode) == (mode == _entry_point_albedo);
 }
 
 // A material texture's bitmap as the pass at this entry point binds it (render_method_submit_update_animated_state):
@@ -966,6 +986,14 @@ static float port_xbox_gamma(float value)
 
 // (h3_fpshade) sh: the light's nine spherical harmonic coefficients a colour, for the renderer to shade the object's
 // surfaces by the way they face (xr_game.c, "shading"); boost: the game's minimum's factor
+// The exposure a cutscene's shot asks for (camera_fx_set_exposure): what is left of the level's light, linear.
+// render_objects_apply_cinematic_lighting has turned the actors' lamps up by as much.
+static float port_xbox_shot_exposure()
+{
+    const float stops = camera_fx_globals ? camera_fx_globals->exposure_offset : 0.0f;
+    return stops == 0.0f ? 1.0f : (float)pow(2.0, (double)stops);
+}
+
 static bool port_xbox_object_light_compute(float light[3], float sh[3][9], float *boost, bool first_person)
 {
     const render_lighting *lighting = (const render_lighting *)port_xbox_object_lighting;
@@ -1014,10 +1042,12 @@ static bool port_xbox_object_light_compute(float light[3], float sh[3][9], float
     if (minimum && sample->light_scale > 0.0f && sample->light_scale < 1.0e6f && sample->light_scale / sum > scale)
         scale = sample->light_scale / sum;
     const float terms[3] = { red[0], green[0], blue[0] };
+    // (the light is at its most at "one" as the shot shows it: xr_game_shot_exposure takes the exposure off when it draws)
+    const float most = 1.0f / port_xbox_shot_exposure();
     for (long channel = 0; channel < 3; channel++)
     {
         float value = terms[channel] * scale / scale0;
-        value = value > 0.0f ? (value < 1.0f ? value : 1.0f) : 0.0f;
+        value = value > 0.0f ? (value < most ? value : most) : 0.0f;
         light[channel] = port_xbox_gamma(value) * scale1;
     }
     for (long i = 0; i < 9; i++)
@@ -1042,7 +1072,7 @@ struct s_port_xbox_object_light_memo
     long bsp;
     bool first_person, result;
     s_geometry_sample sample;
-    float light[3], sh[3][9], boost;
+    float light[3], sh[3][9], boost, shot;
 };
 static s_port_xbox_object_light_memo port_xbox_object_light_memo[PORT_XBOX_OBJECT_LIGHT_MEMO];
 static long port_xbox_object_light_memo_count = 0, port_xbox_object_light_memo_next = 0;
@@ -1066,7 +1096,7 @@ static bool port_xbox_object_light(float light[3], float sh[3][9], float *boost,
     {
         const s_port_xbox_object_light_memo *entry = &port_xbox_object_light_memo[m];
         if (entry->data == (const void *)data && entry->scenario == (const void *)global_scenario && entry->bsp == bsp &&
-            entry->first_person == first_person && memcmp(&entry->sample, &lighting->sample, sizeof(entry->sample)) == 0)
+            entry->first_person == first_person && entry->shot == port_xbox_shot_exposure() && memcmp(&entry->sample, &lighting->sample, sizeof(entry->sample)) == 0)
         {
             if (!entry->result)
                 return false;
@@ -1084,6 +1114,7 @@ static bool port_xbox_object_light(float light[3], float sh[3][9], float *boost,
     entry->data = (const void *)data;
     entry->bsp = bsp;
     entry->first_person = first_person;
+    entry->shot = port_xbox_shot_exposure();
     memcpy(&entry->sample, &lighting->sample, sizeof(entry->sample));
     entry->result = port_xbox_object_light_compute(entry->light, entry->sh, &entry->boost, first_person);
     // (the compute may have turned the light log on: it reads the settings at its first call)
@@ -1116,7 +1147,7 @@ extern "C" float port_xbox_view_exposure(void)
     if (!data)
         return 1.0f;
     const float scale0 = data->coefficients_map_scale[0].scale;
-    return scale0 > 0.001f && scale0 < 1000.0f ? xr_game_gain_exposure() / scale0 : 1.0f;
+    return scale0 > 0.001f && scale0 < 1000.0f ? xr_game_gain_exposure() * port_xbox_shot_exposure() / scale0 : 1.0f;
 }
 
 // (h3_terrain.py) A terrain material's layers, for the renderer to give each part of the terrain its own material's
@@ -1692,7 +1723,7 @@ static const s_port_xbox_material_look *port_xbox_material_look(const c_render_m
 // Detail levels (port/xbox/tools/h3x_lod.py): behind a model's indices the converter left shorter lists of triangles, each
 // with the distance its surface may lie from the mesh's. The coarsest is drawn whose distance is under
 // HALO3_XBOX_MESH_DETAIL pixels (1.5; 0: always the whole mesh) at the nearest the model's bounds come to the camera.
-static void port_xbox_choose_detail(const s_mesh *mesh, const s_part *part, const D3DIndexBuffer *buffer, xr_game_mesh *draw)
+static void port_xbox_choose_detail(const s_mesh *mesh, const s_part *part, const unsigned short *numbers, long count, xr_game_mesh *draw)
 {
     static float pixels = -1.0f;
     if (pixels < 0.0f)
@@ -1700,8 +1731,6 @@ static void port_xbox_choose_detail(const s_mesh *mesh, const s_part *part, cons
         const char *text = port_xbox_getenv("HALO3_XBOX_MESH_DETAIL");
         pixels = text ? (float)atof(text) : 1.5f;
     }
-    const unsigned short *numbers = (const unsigned short *)(size_t)buffer->Address;
-    long count = (long)(buffer->Size / 2);
     c_player_view *view = c_player_view::get_current();
     if (pixels <= 0.0f || mesh->vertex_type == _vertex_type_world || !port_xbox_nodes || !view || count < 4 ||
         numbers[count - 2] != 0x4C4F || numbers[count - 1] != 0x4453)
@@ -1812,9 +1841,14 @@ static void port_xbox_render_mesh_part(const s_mesh *mesh, const s_part *part, i
         return;
     xr_game_mesh draw;
     memset(&draw, 0, sizeof(draw));
-    draw.vertices = (const void *)((size_t)resource->get_d3d_buffer()->Format.BaseAddress << 2);
     draw.vertex_stride = resource->get_vertex_stride();
     draw.vertex_count = resource->get_vertex_count();
+    // (with them a node-runs mesh's order of nodes: below)
+    draw.vertices = xr_copy((const void *)((size_t)resource->get_d3d_buffer()->Format.BaseAddress << 2),
+        draw.vertex_count * draw.vertex_stride + (mesh->vertex_type == _vertex_type_skinned && mesh->alignment[0] == 1 ? 128 : 0));
+    const unsigned short *indices = (const unsigned short *)xr_copy((const void *)(size_t)index_buffer->Address, index_buffer->Size);
+    if (!draw.vertices || !indices)
+        return;
     draw.vertex_type = mesh->vertex_type;
     draw.primitive_type = buffer->get_primitive_type();
     // The view and projection: render_setup_window hands them to the renderer itself (render.cpp's hook), because the
@@ -2007,8 +2041,9 @@ static void port_xbox_render_mesh_part(const s_mesh *mesh, const s_part *part, i
         port_xbox_level_lightmap(&draw.light_texture_header, &draw.light_scale))
     {
         draw.light_kind = 1;
-        draw.light_vertices = (const void *)((size_t)light->get_d3d_buffer()->Format.BaseAddress << 2);
         draw.light_stride = light->get_vertex_stride();
+        draw.light_vertices = xr_copy((const void *)((size_t)light->get_d3d_buffer()->Format.BaseAddress << 2),
+            light->get_vertex_count() * draw.light_stride);
     }
     // A terrain material ('rmtr') of a converted map: its "diffuse map" is a repeating detail map (one of its layers'
     // base maps) and its "diffuse map green" the converter's colour map of all its layers, which lies once over the
@@ -2205,12 +2240,11 @@ static void port_xbox_render_mesh_part(const s_mesh *mesh, const s_part *part, i
     }
 
     // the part's indices, or the runs of them its selected subparts make (as below)
-    const unsigned short *indices = (const unsigned short *)(size_t)index_buffer->Address;
     if (!selection)
     {
         draw.indices = indices + part->index_start;
         draw.index_count = part->index_count;
-        port_xbox_choose_detail(mesh, part, index_buffer, &draw);
+        port_xbox_choose_detail(mesh, part, indices, (long)(index_buffer->Size / 2), &draw);
         if (draw.index_count)
             xr_game_draw_mesh(&draw);
         return;

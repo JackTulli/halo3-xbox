@@ -52,6 +52,7 @@ __declspec(thread) game_time_globals_definition *game_time_globals;
 
 // The original Xbox: the console's limit of ticks a pass (the game's own is two) and its pace (port/xbox/src/nx_pace.c)
 extern "C" long xbox_pace_frame_ticks(void);
+extern "C" long xbox_pace_cutscene_ticks(void);
 extern "C" void xbox_pace_frame(long game_time, int running, long ticks, int limited, long dropped_hundredths,
     long blank_microseconds);
 extern "C" void xbox_pace_tick(void);
@@ -491,6 +492,7 @@ bool game_time_update(float world_seconds_elapsed, float *game_seconds_elapsed_o
     // The original Xbox: what the pace log reports (time the limit dropped, in ticks)
     bool limited = false;
     float game_ticks_dropped = 0.0f;
+    long ticks_owed_limit = 0;
 
     game_time_update_pause_state();
     if (game_is_cooperative())
@@ -530,7 +532,18 @@ bool game_time_update(float world_seconds_elapsed, float *game_seconds_elapsed_o
                 game_ticks_limit = game_ticks_limit <= film_ticks ? game_ticks_limit : film_ticks;
         }
         else
+        {
             game_ticks_limit = globals->ticks_per_second * 5;
+            // The original Xbox: a cutscene keeps to its sound, and the game lets it run all the ticks it owes in one pass, up
+            // to five seconds of them. Here that was a still picture for a second or more after every hitch, and what those
+            // ticks took was owed again. So a pass runs what fits in a quarter of a second and still owes the rest (below)
+            if (unrestricted_time)
+            {
+                ticks_owed_limit = game_ticks_limit;
+                const long maximum_ticks = xbox_pace_cutscene_ticks();
+                game_ticks_limit = game_ticks_limit <= maximum_ticks ? game_ticks_limit : maximum_ticks;
+            }
+        }
 
         if (!match_remote_time && !unrestricted_time)
         {
@@ -580,6 +593,12 @@ bool game_time_update(float world_seconds_elapsed, float *game_seconds_elapsed_o
             // The original Xbox: the pace log
             limited = true;
             game_ticks_dropped = game_ticks - (float)game_ticks_limit;
+            if (ticks_owed_limit)
+            {
+                game_ticks_leftover = game_ticks_dropped < (float)ticks_owed_limit ? game_ticks_dropped : (float)ticks_owed_limit;
+                game_ticks_dropped -= game_ticks_leftover;
+                limited = game_ticks_dropped > 0.0f;
+            }
         }
         else
             game_ticks_elapsed = game_ticks_target;

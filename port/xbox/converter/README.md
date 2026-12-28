@@ -41,8 +41,8 @@ first time with the Xcode command line tools (`xcode-select --install`).
 2. **Your console**:
    - **128 MB**: campaign and multiplayer. This is for consoles with upgraded memory, or for xemu set to 128 MB
      (xemu: Machine, Settings, System, Memory 128 MiB).
-   - **64 MB**: a console as it came from the shop. Multiplayer and the seven campaign levels that fit,
-     with smaller textures. The game needs about 104 MB free on the console's `E:`.
+   - **64 MB**: a console as it came from the shop. Campaign and multiplayer, with smaller textures. The game
+     needs about 128 MB free on the console's `E:`.
    - **Processor**: keep **733 MHz** unless your console has a CPU upgrade. Then choose its speed, so that the
      game's clock runs at the right rate.
    - **Campaign** and **Multiplayer**: leave one out to make a smaller disc in less time.

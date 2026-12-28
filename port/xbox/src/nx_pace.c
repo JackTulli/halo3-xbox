@@ -170,6 +170,16 @@ long xbox_pace_frame_ticks(void)
 	return limit;
 }
 
+/* the most ticks a pass may run in a cutscene (game_time.cpp): what fits in a quarter of a second. That is a still picture
+nobody minds, and room enough to catch up with the sound with ticks of up to about 26 ms (33 ms is one's time) and a
+frame of 60 ms; a shorter one would leave a slow cutscene behind its sound for good */
+long xbox_pace_cutscene_ticks(void)
+{
+	const long fit = tick_average_us > 0 ? 250000L / tick_average_us : limit_ticks;
+
+	return !console_pacing() ? PACE_MAXIMUM_TICKS * 5 : fit < 2 ? 2 : fit;
+}
+
 /* ---------- the render thread below the main thread */
 
 static PKTHREAD main_thread, render_thread;

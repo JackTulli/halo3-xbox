@@ -723,14 +723,15 @@ extern "C" long chud_draw_is_coop_vehicle_visible(long user_index)
 // (constants 23 to 29: c_curved_hud_test), and with one of 25 pixel shaders fed by the widget's six colours and six
 // scalars (chud_apply_render_data). Those shaders are microcode in the map; here the corners are computed on the
 // processor with the game's own form of the projection (chud_compute_projection_point, which the game uses to size
-// the HUD) and the quads are drawn by three of those shaders' rules: chud_simple, chud_meter, and the meters that fill
-// along their texture (xr_meter.c); the rest as the widget's texture times its first colour. NOT DONE: the saved
-// films' bar (chud_meter_double_gradient), emblems, the motion sensor's blips, the damage arrows, anything without a
+// the HUD) and the quads are drawn by five of those shaders' rules: chud_simple, chud_meter, the meters that fill
+// along their texture (xr_meter.c), chud_crosshair and chud_sensor; the rest as the widget's texture times its first
+// colour. NOT DONE: the saved films' bar (chud_meter_double_gradient), emblems, the damage arrows, anything without a
 // texture.
 #define PORT_XBOX_RENDER 1
 #ifdef PORT_XBOX_RENDER
 #include "rasterizer/rasterizer_vertex_screen_types.h"
 #include "rasterizer/rasterizer_render_globals_types.h"
+#include "math/real_constant_pool.h"
 #include "../../../render/xr_game.h"
 extern "C" void xr_log(const char *format, ...);
 static s_chud_render_data port_xbox_chud_render;
@@ -925,8 +926,9 @@ static void port_xbox_hud_cache_find(int held, const s_widget_geometry *geometry
     *store = &port_xbox_hud_cache.points[entry->first];
 }
 
+// quad_colors: a colour for each of the geometry's quads (the motion sensor's contacts), in place of the widget's one
 static void port_xbox_chud_draw(s_widget_geometry *geometry, const real_matrix4x3 *matrix, bool mirror_x, bool mirror_y,
-    long address_mode)
+    long address_mode, const unsigned long *quad_colors = NULL)
 {
     c_player_view *view = c_player_view::get_current();
     c_rasterizer_texture_ref texture(geometry->texture_handle);
@@ -949,7 +951,8 @@ static void port_xbox_chud_draw(s_widget_geometry *geometry, const real_matrix4x
     if (alpha > 1.0f)
         alpha = 1.0f;
     // which of the HUD's shaders the widget asked for (the index in the chud globals' list: 0 chud_simple, 1 meter,
-    // 3 meter_shield, 4 meter_gradient, 9 meter_single_color, 18 meter_double_gradient, 19 meter_radial_gradient ...)
+    // 3 meter_shield, 4 meter_gradient, 5 crosshair, 8 sensor, 9 meter_single_color, 18 meter_double_gradient, 19
+    // meter_radial_gradient ...)
     long shader = NONE;
     if (chud_globals)
     {
@@ -984,6 +987,10 @@ static void port_xbox_chud_draw(s_widget_geometry *geometry, const real_matrix4x
     unsigned long color = ((unsigned long)(alpha * 255.0f + 0.5f) << 24);
     // the tint: the widget's first colour, or white where it has none (black would hide the widget)
     const real_vector4d *tint = &render->chud_color_outputs[0];
+    // chud_crosshair: colour B from scalar A of 1 up (an enemy in the sights), C from -1 down (a friend), A between them;
+    // the colour alone, its opacity the texture's alpha (from the retail microcode, as the meters)
+    if (shader == 5)
+        tint = &render->chud_color_outputs[render->chud_scalar_output_abcd.i >= 1.0f ? 1 : render->chud_scalar_output_abcd.i <= -1.0f ? 2 : 0];
     bool tinted = tint->i > 0.0f || tint->j > 0.0f || tint->k > 0.0f;
     for (long channel = 0; channel < 3; channel++)
     {
@@ -1111,7 +1118,7 @@ static void port_xbox_chud_draw(s_widget_geometry *geometry, const real_matrix4x
                 {
                     s_widget_geometry_vertex clipped = quad->vertices[corner];
                     float u = corner_u[corner];
-                    unsigned long vertex_color = color;
+                    unsigned long vertex_color = quad_colors ? quad_colors[character] : color;
                     if (piece)
                     {
                         // (a corner past the piece's end comes in to it, along the quad)
@@ -1170,13 +1177,46 @@ static void port_xbox_chud_draw(s_widget_geometry *geometry, const real_matrix4x
             if (count)
                 xr_game_draw_screen(13 /* a quad list */, vertices, count, (const void *)texture.get_d3d_texture(),
                     3 /* alpha blended */, 2 /* bilinear */, address_mode,
-                    shader == 23 ? XR_GAME_SHADER_TEXTURE_ALPHA /* the colour alone, shaped by the texture's alpha */ :
+                    shader == 23 || shader == 5 ? XR_GAME_SHADER_TEXTURE_ALPHA /* the colour alone, shaped by the texture's alpha */ :
                     simple || piece ? XR_GAME_SHADER_CHUD_SIMPLE : shader == 1 ? XR_GAME_SHADER_CHUD_METER :
                     2 /* the default screen shader */);
         }
     }
     if (projection_held)
         chud_projection_end();
+}
+
+// The motion sensor's contacts (c_chud_motion_sensor::draw): quads that lie on the HUD's virtual screen already, each of one
+// colour (chud_sensor: the texture times it, at the HUD's opacity). Gathered into one widget, drawn when it is full and at
+// the end.
+static s_widget_geometry port_xbox_sensor;
+static unsigned long port_xbox_sensor_colors[96];
+
+static void port_xbox_sensor_draw()
+{
+    if (port_xbox_sensor.character_count)
+        port_xbox_chud_draw(&port_xbox_sensor, &k_real_math_identity_matrix_storage, false, false, 1, port_xbox_sensor_colors);
+    port_xbox_sensor.character_count = 0;
+}
+
+static void port_xbox_sensor_quads(const s_widget_geometry_quad_fancy *quads, long count)
+{
+    for (long index = 0; index < count; index++)
+    {
+        if (port_xbox_sensor.character_count == 96)
+            port_xbox_sensor_draw();
+        const long to = port_xbox_sensor.character_count++;
+        for (long corner = 0; corner < 4; corner++)
+        {
+            s_widget_geometry_vertex *vertex = &port_xbox_sensor.characters[to].vertices[corner];
+            vertex->position.x = quads[index].vertices[corner].position.x;
+            vertex->position.y = quads[index].vertices[corner].position.y;
+            vertex->texcoord = quads[index].vertices[corner].texcoord;
+        }
+        const unsigned long color = quads[index].vertices[0].color;
+        const float opacity = PIN(port_xbox_chud_render.chud_scalar_output_ef.l, 0.0f, 1.0f);
+        port_xbox_sensor_colors[to] = (color & 0x00FFFFFFUL) | (unsigned long)((float)(color >> 24) * opacity + 0.5f) << 24;
+    }
 }
 #endif // PORT_XBOX_RENDER
 
@@ -2412,6 +2452,9 @@ void c_chud_motion_sensor::draw()
             ::bitmap_group_get_xenon_hardware_format(
                 chud_globals->blip_shape.index, 0, &texture, (bitmap_data const **)&entry, (__int64 *)(0));
             c_rasterizer::set_sampler_texture(0, texture);
+#ifdef PORT_XBOX_RENDER
+            port_xbox_sensor.texture_handle = texture.get_datum_ref();
+#endif
         }
         c_rasterizer::set_sampler_address_mode(
             0, c_rasterizer::_sampler_address_clamp, c_rasterizer::_sampler_address_clamp, c_rasterizer::_sampler_address_clamp);
@@ -2427,7 +2470,11 @@ void c_chud_motion_sensor::draw()
             long index = (m_valid_index + i + 1) % 10;
             long count = history_build_geometry(index, fraction, history_quads, 100);
             if (count > 0)
+#ifdef PORT_XBOX_RENDER
+                port_xbox_sensor_quads(history_quads, count);
+#else
                 D3DDevice_DrawVerticesUP(device, D3DPT_QUADLIST, count << 2, history_quads, 24);
+#endif
         }
         if (m_custom_blip_count > 0)
         {
@@ -2438,8 +2485,15 @@ void c_chud_motion_sensor::draw()
             for (long i = 0; i < m_custom_blip_count; ++i)
                 blip_build_geometry(&quads[i], &m_custom_blips[i], (long)(m_navpoint_data[i] * 255.0f), 1.5f, forward_scale, &position, scale);
             if (m_custom_blip_count > 0)
+#ifdef PORT_XBOX_RENDER
+                port_xbox_sensor_quads(quads, m_custom_blip_count);
+#else
                 D3DDevice_DrawVerticesUP(device, D3DPT_QUADLIST, m_custom_blip_count << 2, quads, 24);
+#endif
         }
+#ifdef PORT_XBOX_RENDER
+        port_xbox_sensor_draw();
+#endif
     }
 }
 

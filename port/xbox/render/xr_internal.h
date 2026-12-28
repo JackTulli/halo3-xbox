@@ -374,6 +374,8 @@ physical memory the GPU can read (below the 64 MB the retail kernel gives
 it), else 0: the game's pool is such a run by construction; anything else is
 checked page by page. */
 unsigned long xr_physical_run(const void *memory, unsigned long bytes);
+void xr_write_back_caches(void);
+unsigned long xr_copies_physical(const void *memory, unsigned long bytes);   /* xr_copies.c */
 
 void xr_state_program(int program);
 /* count four-float constants from the program's c[first] */

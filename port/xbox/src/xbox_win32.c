@@ -724,23 +724,8 @@ static int fiber_stack_spare_made;
 
 static void fiber_stacks_lock(void)
 {
-	unsigned spins = 0;
-
-	/* AUDIT 72: NtYieldExecution lets only threads of the same or a higher priority run: a holder of lower
-	priority runs only if the waiter sleeps */
 	while (__sync_lock_test_and_set(&fiber_stack_lock, 1))
-	{
-		if (++spins >= 8)
-		{
-			LARGE_INTEGER one_ms;
-
-			spins = 0;
-			one_ms.QuadPart = -10000;
-			KeDelayExecutionThread(KernelMode, FALSE, &one_ms);
-		}
-		else
-			NtYieldExecution();
-	}
+		nx_spin_wait();
 }
 
 static void fiber_stacks_unlock(void)

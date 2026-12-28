@@ -234,9 +234,15 @@ struct xr_game_mesh
 };
 
 void xr_game_draw_mesh(const struct xr_game_mesh *mesh);
+/* (xr_copies.c) where to draw a vertex or index buffer of the game's from: where it is, or its copy when it is on the
+hard disk; 0 when there is no room for one */
+const void *xr_copy(const void *data, unsigned long bytes);
 /* (build 87) the map now loaded (its header's name: deadlock, guardian, ...), for the sky dome's colours */
 void xr_game_set_map(const char *name);
 float xr_game_level_fog_light(int channel);
+/* a view's exposure of its own, in stops: some shots of the cutscenes turn the level down by it (and the actors' lamps up
+by as much, so that they stay as they are in a darker place). Before the view's meshes */
+void xr_game_shot_exposure(float stops);
 /* the light gain (HALO3_XBOX_LIGHT_GAIN) in linear light: what it adds to the exposure the lightmap was baked at */
 float xr_game_gain_exposure(void);
 void xr_game_sky_colors(unsigned long *zenith, unsigned long *horizon);

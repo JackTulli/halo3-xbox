@@ -1743,6 +1743,7 @@ unsigned char g_breakable_surface_stencil_ref;
 //   3  one light for the whole instance (a probe: 36 half floats, the first of each colour's nine its constant term).
 // The scales are the level lightmap's (coefficients_map_scale[0] and [1]).
 extern "C" {
+const void *xr_copy(const void *data, unsigned long bytes);   // where to draw a buffer from: port/xbox/render/xr_copies.c
 struct port_xbox_instance_light_data
 {
     long kind;
@@ -1803,11 +1804,17 @@ static void port_xbox_instance_light_set(const s_scenario_lightmap_bsp_data *str
     }
     if (light->kind)
     {
-        light->vertices = (const void *)((size_t)buffer->get_d3d_buffer()->Format.BaseAddress << 2);
         light->stride = buffer->get_vertex_stride();
         light->count = buffer->get_vertex_count();
+        // (a word a vertex, whatever the stride says of its halves)
+        light->vertices = xr_copy((const void *)((size_t)buffer->get_d3d_buffer()->Format.BaseAddress << 2),
+            light->count * (light->stride < 4 ? 4 : light->stride));
+        if (!light->vertices)
+            light->kind = 0;
     }
 }
+
+extern "C" bool port_xbox_material_draws(const geometry_material *materials, long material_index, long mode);   // PORT_XBOX: render_mesh.cpp
 
 namespace {
 void render_structure_draw_instance_part(s_render_structure_instance_part_context &context, long part_index, long mode, long count)
@@ -1847,6 +1854,13 @@ void render_structure_draw_instance_part(s_render_structure_instance_part_contex
         const structure_instanced_geometry_instance *instance = context.instance;
         const structure_instanced_geometry_definition *definition = context.definition;
         long definition_index = context.definition_index;
+        // PORT_XBOX: a surface not drawn at this entry point (the cracks of glass that breaks are drawn after it: below)
+        {
+            const long material_index = ((const s_render_part *)context.mesh->parts.address)[instance_part->part_index].render_method_index;
+            if (material_index != NONE && materials[material_index].breakable_surface_index == 255 &&
+                !port_xbox_material_draws(materials, material_index, mode))
+                return;
+        }
         if (bsp_index != g_render_structure_globals.stack_b[5])
         {
             g_render_structure_globals.stack_b[5] = bsp_index;
@@ -2202,6 +2216,9 @@ void c_structure_renderer::render_cluster_mesh_part(long mesh_part, e_entry_poin
         {
             unsigned long *selection = 0;
             const geometry_material *material = &materials[part->render_method_index];
+            // PORT_XBOX: as for the instances above
+            if (material->breakable_surface_index == 255 && !port_xbox_material_draws(materials, part->render_method_index, entry_point))
+                return;
             if (material->breakable_surface_index != 255)
             {
                 s_breakable_surface_set *sets = breakable_surface_get_first_set(bsp_index, -1);
@@ -2404,9 +2421,10 @@ void c_structure_renderer::render_decorators()
                     continue;
                 port_xbox_decorators draw;
                 memset(&draw, 0, sizeof(draw));
-                draw.vertices = (const void *)((size_t)vertices->get_d3d_buffer()->Format.BaseAddress << 2);
                 draw.vertex_stride = vertices->get_vertex_stride();
                 draw.vertex_count = vertices->get_vertex_count();
+                draw.vertices = xr_copy((const void *)((size_t)vertices->get_d3d_buffer()->Format.BaseAddress << 2),
+                    draw.vertex_count * draw.vertex_stride);
                 draw.index_count = subpart->index_count;
                 draw.compression[0] = compression->x.upper - compression->x.lower;
                 draw.compression[1] = compression->y.upper - compression->y.lower;

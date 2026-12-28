@@ -997,8 +997,7 @@ sheets at half size (the UI agent's HUD work needs them).
 
 ## Campaign levels at 64 MB (2026-12-23)
 
-`converter/recipes.py` (`CAMPAIGN64`: the levels a 64 MB disc has; any other one with `verify_recipes.py ... --console 64
---maps <level>`), `tools/look/mb64/campaign64.args`. On the console Arrival holds 28 to 30 frames a second. Sierra 117 plays, at 25 to
+`converter/recipes.py` (a level alone: `verify_recipes.py ... --console 64 --maps <level>`), `tools/look/mb64/campaign64.args`. On the console Arrival holds 28 to 30 frames a second. Sierra 117 plays, at 25 to
 30 where its pages are in memory and 5 to 10 where they are read back from the drive.
 
 - **Tags larger than the memory** (Sierra 117: 39 MB) are paged from their first byte (`load_paged`, `nx_pager.c`) and
@@ -1196,7 +1195,8 @@ use hold of the last area (100 to 600):
 | Epilogue | 4 | 7,064 |
 
 A cutscene's own graphics come on top of its area's: The Ark's most is 18,764 with them, The Covenant's 19,604, Halo's
-18,300. So a 64 MB disc has seven levels: Arrival, Sierra 117, The Ark, The Covenant, Cortana, Halo and the Epilogue.
+18,300. So seven levels are drawn in place: Arrival, Sierra 117, The Ark, The Covenant, Cortana, Halo and the Epilogue. The
+other four are drawn from copies ("Geometry drawn from copies", below).
 
 What made room for The Ark, The Covenant and Halo, all in the models (`tools64/h3x_geometry.py`; the level's own geometry
 has next to nothing to gain):
@@ -1209,8 +1209,8 @@ has next to nothing to gain):
   borders, seams and first-person models stay, and so do 60% of a mesh's triangles. 11% of The Covenant's model bytes. Seen
   close, an arm or a neck is a little more angular.
 - **addresses**: the tags, the pages only the processor reads and 1 MB of tables share the addresses above the pool
-  (`PAGER_EXTRA_SPLIT`, `nx_pager.c`): 84 MB, where it was 64 (Halo needs 67.8, The Ark 75.8, The Covenant 82.5). The swap
-  file is about 104 MB with that, which `Z:` has no room for, since the game fills it with its map cache: it is on `T:` (the
+  (`PAGER_EXTRA_SPLIT`, `nx_pager.c`): 84 MB, where it was 64 (Halo needs 67.8, The Ark 75.8, The Covenant 82.5), and 96
+  since 2026-12-28. The swap file is about 104 MB with that (128 now), which `Z:` has no room for, since the game fills it with its map cache: it is on `T:` (the
   title's folder on `E:`). The scratch window went below the pool's (`scratch_window_below`, `nx_kernel.c`): the pool's
   window covers its old place.
 
@@ -1445,3 +1445,48 @@ the film recorder reading a file it opened to write; harmless.
 **Tight levels.** The Covenant's zone set 2 and Halo's last one each lack a few KB of graphics memory at 64 MB (one page not
 loaded: the Mauler's model, the sky's stars); so before this work too. Textures start on 4 KB pages, as the Xbox 360's header
 can only name those, though the NV2A needs 128 bytes: 0.5 MB (Halo) to 0.8 MB (The Covenant) of a map's textures is padding.
+
+## Geometry drawn from copies (2026-12-28)
+
+Crow's Nest, Tsavo Highway, The Storm and Floodgate need 2 to 9 MB more graphics memory in their largest area than a 64 MB
+console has. Triangles are not where to take that from: an area holds all the meshes one could see from anywhere in it, and a
+frame draws 0.4 to 4 MB of them. So these levels' models and their own geometry are where the animations already are, in the
+pager's part of the page cache on the hard disk, and what is drawn is drawn from copies in memory. Nothing else changes in
+them, and the other levels are drawn in place as before.
+
+- **The converter** (`tools64/h3x_resources.py --draw-from-copies`, `recipes.py`) marks the pages of `mode`, `sbsp` and `sLdT`
+  as the processor's (the flag the animations' pages have) and writes in the header, at 0x2FB0, `H3XG` and the KB the pages that
+  stay need at once: the textures and the particle models of the largest area with any one cutscene or designer zone, and
+  1 MB for what objects still in use hold. 6.9 to 7.4 MB.
+- **The pager** (`nx_pager.c`, "GEOMETRY DRAWN FROM COPIES") makes the rest of the graphics memory one block, 11.6 to 12.2 MB.
+- **The renderer** (`render/xr_copies.c`) keeps the vertex and index buffers it draws in it: a ring, the oldest out first,
+  never what this frame or the last one drew. A page placed anew by a change of area makes its addresses' copies stale by a
+  number, so no other thread touches the ring. `render/check/copies_check.c` draws 200,000 meshes against a model of it.
+
+In the emulator, all four toured through their areas and walked for a minute: no exception, nothing refused. The first picture
+of an area copies 1 to 5 MB. Walking, most new things are a few KB, the most in a frame was 1.2 MB. The log's `copies:` line
+says it every 300 frames. **Not measured: the console's drive**, on which such a copy is a read of 5 to 10 ms for each 32 KB.
+If the walk stutters, the next step is to read ahead what the engine's own visibility says the next clusters show.
+
+## Six faults upstream's builds pointed at (2026-12-28)
+
+Upstream (compared up to its build 108) had patches for six things that go wrong here too. Each was taken back to its cause;
+none is upstream's code.
+
+- **Busy waits.** One processor and strict priorities: a thread that looks at a lock again and again never lets a holder of a
+  lower priority run. All the port's waits, and the engine's through `SwitchToThread`, sleep a millisecond (`nx_spin_wait`).
+- **Pages several resources share** (`tag_resource_cache_control.cpp`): a page has one reservation, and it was that of the
+  resource the loop came to last. One nobody wanted took it from a page in use, which could then be put out of memory. The
+  wanted ones now claim after all the releases. The Ark's area 7 needs 19,308 KB with those pages, not 19,132.
+- **Surfaces submitted twice.** The engine submits each for both of the Xbox 360's passes and the port draws it in one. The other
+  is left before its matrices, light and state are set (`port_xbox_material_draws`): 44 to 49% of the parts submitted. The
+  gain on the console is not measured (up to 3% in the emulator, within its noise).
+- **Water** (`xr_water.c`): when its room was full, all the meshes were forgotten, also those the GPU was drawing. Now the one
+  drawn longest ago gives its place (`check/water_check.c`).
+- **Cutscenes.** After a hitch the game ran up to five seconds of ticks in one pass: a still picture. A pass now runs what fits
+  in a quarter of a second and owes the rest (`game_time.cpp`, `nx_pace.c`). And a shot's own exposure is applied: the engine
+  turns the actors' lamps up by as much as the shot turns the level down, and only the first half was there.
+- **The crosshair's colours and the motion tracker's dots** (`chud_draw.cpp`), from the retail shaders.
+
+**Tight levels, on a console**: it has 19,776 KB for the graphics, the emulator 19,136. With `HALO3_XBOX_SPLIT_TABLES_KB=384` the
+emulator has the console's. The stop's report now gives what all the required pages need (The Ark 19,308, Halo 19,232).
