@@ -360,6 +360,26 @@ stand, added to it (or taken from it), the depth tested and not written.
 bright on, and the polish, for all eleven multiplayer levels, fitted against pictures of the original at the same places.
 `HALO3_XBOX_LOOK=zenith,horizon,red,green,blue,light,toward_sun` tries one without a build.
 
+## Build 108: suns, rounds, crosshair, a stream among trees
+
+- Suns (`xr_flare.h`, `HALO3_XBOX_SUN`, 1 unless told; 0 none, 2 without the flares): the disc, its glow and, under the
+  Forerunner skies, its rays are added to the painted sky before anything else, so that the level stands before them. Over
+  the finished view go a veil of light and a row of ghosts, as strong as the part of the disc that can be seen, which the
+  GPU's pixel counter tells a frame or two later. Each sun stands where the level's own sky model has it. Guardian,
+  Epitaph and Cortana have none.
+- The rounds left in a magazine (`xr_game_draw_counter`): the map carries a picture of them with the order they go out in
+  (`tools/h3x_meters.py`), drawn through a palette made for each count. Without that picture (an older map) the grid is
+  drawn as before.
+- The crosshair is red on an enemy and green on a friend, by the colours the weapon's HUD has for them (`chud_draw.cpp`).
+- The motion tracker's contacts (`c_chud_motion_sensor::draw`): the quads the game makes of its last ten sweeps, the older
+  the fainter, are laid on the HUD's curved screen like its widgets and drawn in one batch a sweep.
+- Water (`xr_water.c`, `water_looks[]`): what a level's water mirrors besides the sky. Sierra 117's stream runs under trees
+  and mirrored a bare sky, which made hard white stripes; Tsavo Highway's river lies in a valley and did the same.
+  `HALO3_XBOX_WATER_LOOK` tries values without a build.
+- Under the painted sky's lower edge, 8 degrees below the horizon (`xr_game_sky_panorama`), its last row was stretched
+  downwards into stripes wherever a camera high up looked down past the land (Floodgate's cutscene). The picture is
+  mirrored there now and gives way to the horizon's colour over 12 degrees.
+
 ## Textures: what `xr_bitmap.c` does with each Xbox 360 format
 
 | Xbox 360 format | Direct (sides powers of two, within the size limit) | Otherwise |

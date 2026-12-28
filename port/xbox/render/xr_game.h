@@ -88,6 +88,13 @@ void xr_game_draw_screen(long primitive, const void *vertices, long vertex_count
 xr_game_set_chud_colors's; the alpha the texture's times the vertices') */
 #define XR_GAME_SHADER_CHUD_SIMPLE 1001
 void xr_game_set_chud_colors(const float colors[3][3]);
+/* (build 108) A round counter (the HUD's shader 1 over ui\\chud\\bitmaps\\ballistic_meters): each round of the picture
+has a number, 0 for the first. The converter (h3x_meters.py) stores the picture as 8-bit indices with, in its last
+rows, what each index is (number, green, alpha), and this draws it through a palette made for the amount: the rounds
+under it in the colours first and second (mixed by the picture's green), the others in the colour rest. The alphas are
+the parts' own, times the vertices'. 0: not such a picture (the caller draws it its own way). */
+int xr_game_draw_counter(const void *vertices, long vertex_count, const void *texture_header, float amount,
+	const float first[3], const float second[3], const float rest[3], float filled_alpha, float rest_alpha);
 
 /* ---------- meshes (render_mesh_part)
 
@@ -181,6 +188,12 @@ struct xr_game_mesh
 	float layer_transform[4][2][4];
 	long layer_address_mode[4][2];
 	long layer_filter_mode[4][2];
+	/* (build 107, h3x_ground.py) and the weights as the converter made them (NULL: made here from the blend map): a texture,
+	its red, green and blue the shares of up to three places, its alpha the diffuse map's; terrain_places says which map each
+	place draws, four bits each from the lowest: 1 + 2 * the layer + 0 its base map, 1 its detail map; 0 no more */
+	const void *terrain_weights_header;
+	long terrain_weights_address_mode;
+	long terrain_places;
 	/* (mpvis: h3_objlight.py) a part of an object (object_light_set nonzero): the level's light where the object
 	stands, as a lightmap texel there would hold it times the lightmap's factor (red, green, blue; the sun's about 1) */
 	long object_light_set;
@@ -310,6 +323,10 @@ void xr_game_water_set_mode(long mode);
 long xr_game_water_wants_sun(void);
 void xr_game_water_set_level_sun(long wanted);
 void xr_game_draw_water(const struct xr_game_water *water);
+/* (build 108) a sea past the level's own water: the structure BSPs that look out on it, a bit each (0: none), and its draw,
+as a piece of the level's water whose material, eye and clock `like` has */
+unsigned long xr_game_water_sheet(void);
+void xr_game_draw_water_sheet(const struct xr_game_water *like);
 
 /* ---------- particles (particle_block.cpp's hook; xr_particles.c, PARTICLES.md)
 
@@ -405,6 +422,9 @@ void xr_game_sky_gradient(float forward_up);
 it, premultiplied by its alpha) over the gradient; its texture header, or NULL for none. HALO3_XBOX_SKY_PICTURE=0: never;
 HALO3_XBOX_SKY_HAZE: how much of the air lies before it (1: all of it) */
 void xr_game_sky_panorama(const void *texture_header);
+/* (build 108) the level's sun: its disc behind everything, after the sky; its lens flare over the finished view */
+void xr_game_sky_sun(void);
+void xr_game_sun_flare(void);
 /* the gradient's colours for the sky object in view, before xr_game_sky_gradient: the zenith's in the high 16 bits, the
 horizon's in the low (5, 6 and 5 bits), 0 for the level's (the converter's --sky-dome: a level's skies differ) */
 void xr_game_sky_object_colors(unsigned long colors);
@@ -432,6 +452,8 @@ meshes are only written down for their shadow; 0 after it. Returns whether there
 int xr_game_shadow_only(int on);
 /* (build 98) whether the level's metal has its polish (the level's look, or HALO3_XBOX_GLOSS=1 or 0): how much, 0 none */
 float xr_game_gloss(void);
+/* (build 107) the place of a converted ground's weights that covers most of it (0 to 2; -1: its grain) */
+int xr_game_ground_main_place(const void *weights_header);
 /* (build 98) how much of the light the level's lightmap holds: its conversion's --lightmap-k-scale */
 float xr_game_lightmap_level(void);
 /* (build 105) how much of the level's light a cutscene's shot leaves (1: all of it, outside cutscenes always). Halo 3's

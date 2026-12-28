@@ -3285,30 +3285,46 @@ static void main_probe_face_update()
 // camera probe (build 84): HALO3_PROBE_CAMERA=x,y,z,tx,ty,tz[/x,y,z,tx,ty,tz...] holds the player (immune) with the
 // eye at x y z looking at tx ty tz, the next spot every HALO3_PROBE_CAMERA_SECONDS (10): a level's look against
 // screenshots of the original taken from the same place
+// (build 108) z:x,y,z,tx,ty,tz switches to zone set z first and counts the time from when it is in; more spots in
+// HALO3_PROBE_CAMERA2 to HALO3_PROBE_CAMERA8
 static void main_probe_camera_update()
 {
     static int spots = -1;
-    static float spot[8][6];
+    static float spot[32][6];
+    static short zone[32];
+    static long current, asked = -1;
     static long seconds;
     static unsigned long started_ms;
     static long logged = -1;
     if (spots == -1) {
         spots = 0;
-        const char *setting = getenv("HALO3_PROBE_CAMERA");
-        while (setting != 0 && spots < 8) {
-            int count = 0;
-            for (; count < 6; count++) {
-                while (*setting == ' ' || *setting == ',' || *setting == '/' || *setting == ';')
-                    setting++;
-                char *end;
-                spot[spots][count] = (float)strtod(setting, &end);
-                if (end == setting)
+        for (int part = 1; part <= 8; part++) {
+            char name[24];
+            if (part == 1)
+                csnzprintf(name, sizeof(name), "HALO3_PROBE_CAMERA");
+            else
+                csnzprintf(name, sizeof(name), "HALO3_PROBE_CAMERA%d", part);
+            const char *setting = getenv(name);
+            while (setting != 0 && spots < 32) {
+                int count = 0;
+                zone[spots] = -1;
+                for (; count < 6; count++) {
+                    while (*setting == ' ' || *setting == ',' || *setting == '/' || *setting == ';')
+                        setting++;
+                    char *end;
+                    spot[spots][count] = (float)strtod(setting, &end);
+                    if (end == setting)
+                        break;
+                    if (count == 0 && *end == ':') {
+                        zone[spots] = (short)spot[spots][0];
+                        spot[spots][0] = (float)strtod(end + 1, &end);
+                    }
+                    setting = end;
+                }
+                if (count < 6)
                     break;
-                setting = end;
+                spots++;
             }
-            if (count < 6)
-                break;
-            spots++;
         }
         const char *period = getenv("HALO3_PROBE_CAMERA_SECONDS");
         seconds = period != 0 && atol(period) > 0 ? atol(period) : 10;
@@ -3316,9 +3332,41 @@ static void main_probe_camera_update()
     if (spots <= 0 || global_scenario == 0 || !game_in_progress())
         return;
     const unsigned long now = GetTickCount();
+    {
+        static unsigned long camera_held;   // (when a cutscene was last seen: three seconds more for its fade)
+        s_cinematic_globals_definition *cinematic = tls_cinematic_globals();
+        if (cinematic != 0 && cinematic->in_progress)
+            camera_held = now != 0 ? now : 1;
+        if (camera_held != 0) {
+            if (now - camera_held < 3000UL)
+                return;
+            camera_held = 0;
+            started_ms = 0;
+        }
+    }
     if (started_ms == 0)
-        started_ms = now | 1;
-    const long index = (long)((now - started_ms) / 1000UL / (unsigned long)seconds) % spots;
+        started_ms = now != 0 ? now : 1;
+    long index = current;
+    if ((now - started_ms) / 1000UL >= (unsigned long)seconds) {
+        index = (current + 1) % spots;
+        if (zone[index] >= 0 && zone[index] != global_zone_set_index && zone[index] < global_scenario->zone_sets.count) {
+            if (asked != index) {
+                asked = index;
+                main_switch_zone_set(zone[index]);
+            }
+            return;
+        }
+        asked = -1;
+        started_ms = now != 0 ? now : 1;
+        current = index;
+    } else if (logged == -1 && zone[index] >= 0 && zone[index] != global_zone_set_index && zone[index] < global_scenario->zone_sets.count) {
+        started_ms = now != 0 ? now : 1;
+        if (asked != index) {
+            asked = index;
+            main_switch_zone_set(zone[index]);
+        }
+        return;
+    }
     const long unit = main_probe_tour_player_unit();
     if (unit == -1)
         return;

@@ -505,6 +505,10 @@ struct xr_texture *xr_bitmap_texture(const void *header);
 struct xr_texture *xr_bitmap_texture_capped(const void *header, unsigned long side);
 /* (build 98) a texel of a converted map's texture as a shader reads it, and that texture's sides (0: not such a texture) */
 int xr_bitmap_console_texel(const void *header, float u, float v, unsigned long level, int clamp, float rgba[4]);
+/* (build 108) 256-colour palettes kept in the particles' memory (xr_particles.c), under an odd key and a check: the
+physical address, or 0 */
+unsigned long xr_palette_find(unsigned long key, long check);
+unsigned long xr_palette_keep(unsigned long key, long check, const unsigned long words[256]);
 int xr_bitmap_console_size(const void *header, unsigned long *width, unsigned long *height);
 /* why a header has no texture: 0 it has one, 1 the header describes none, 2 its data is not in memory, 3 a format or
 kind this renderer does not read, 4 anything else (the cache without room); *format is its Xbox 360 format */
@@ -698,6 +702,7 @@ unsigned long xr_fog_at(const float *point);
 unsigned long xr_fog_sky(const float *direction, unsigned long background);
 /* (build 102) how much of the sky the whole air lets through in a direction (unit), 0 to 1 (1 without fog) */
 float xr_fog_sky_through(const float *direction);
+void xr_fog_sun_direction(float direction[3]);   /* (build 108) */
 /* the views the atmosphere was given so far (a new view: a new number) */
 unsigned long xr_fog_view(void);
 

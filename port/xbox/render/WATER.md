@@ -91,7 +91,7 @@ The wave set, the horizon and the mapping were tried on a PC model of this shade
 first set, one to seven cycles spread 25 degrees about the wind, showed the tile's repeat from above as rows of
 chevrons).
 
-Vertex program (`xr_water.vp`, 16 instructions, loaded over the end of the program memory while water is drawn:
+Vertex program (`xr_water.vp`, 50 instructions since build 108, 17 before the fog and the calming were added, loaded over the end of the program memory while water is drawn:
 `xr_state_overlay_program`): the position to the screen as the mesh programs do it; texture coordinate 0 = the world
 position turned so that x lies along the wind, times the tile scale, less the drift; coordinates 1 to 3 = the rows of
 the matrix from the normal map to the world (the turn back, times s = 0.5 * `HALO3_XBOX_WATER_WAVES`; the third row
@@ -118,14 +118,25 @@ Blend: source alpha / inverse source alpha over the bed; depth read, not written
 
 One 64x64 L8 texture of the waves at one moment as light and dark, a fifth either way (5,504 bytes with its
 levels), read twice: at two scales, the second a quarter turn from the first so that their repeats do not line up,
-drifting two ways; no texture shader, no cube map, nothing remade per frame. Vertex program `xr_water_cheap.vp` (20
-instructions): Fresnel's term a vertex (inexact across the sea's very large triangles). Two combiner stages:
+drifting two ways; no texture shader, no cube map, nothing remade per frame. Vertex program `xr_water_cheap.vp` (48
+instructions, 20 of them before the fog): Fresnel's term a vertex (inexact across the sea's very large triangles). Two combiner stages:
 
     colour = (water colour * (1 - f) + sky colour * f) * (ripple a + ripple b)
     alpha  = cover * (1 - f) + f
 
 The sky colour is the sky's a third of the way up from the horizon (5/8 horizon, 3/8 zenith), about what the full
 water's waves mirror on the whole.
+
+## Fog, far waves and The Covenant's sea (build 108)
+
+- **The air's fog** lies over the water as it does over the land (both programs work it out a vertex with the mesh
+  programs' lines). Without it a distant sea kept its full colour in front of hills that had long gone pale.
+- **Far waves lie flat.** `calm` in `water_looks[]` is a distance in world units: past it the matrix's rows shrink with
+  1 / distance, so that the wave texture's repeats do not show as a grid on open water. (Full water only.)
+- **`water_sheets[]`**: The Covenant's own water mesh ends about 300 units out. In the original the sea goes on from
+  there as a sheet of the level's SKY model, a little lower, with a hole where the land is. The sky here is a picture, so
+  that sheet was missing and the bare sea floor showed. `xr_game_draw_water_sheet` draws a grid in its place, just before
+  the level's own water and in the same look, with the cells over dry land left out.
 
 ## Costs
 

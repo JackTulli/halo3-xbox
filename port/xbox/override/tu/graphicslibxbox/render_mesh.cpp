@@ -144,6 +144,9 @@ struct xr_game_mesh
     float layer_transform[4][2][4];
     long layer_address_mode[4][2];
     long layer_filter_mode[4][2];
+    const void *terrain_weights_header;
+    long terrain_weights_address_mode;
+    long terrain_places;
     long object_light_set;
     float object_light[3];
     long object_shade;          // (h3_fpshade) object_sh holds the light's spherical harmonics
@@ -174,6 +177,7 @@ extern "C" unsigned char g_render_first_person_active;   // render_player_view.c
 extern "C" void xr_game_set_window(long x0, long y0, long x1, long y1, long screen_width, long screen_height);
 extern "C" void xr_game_draw_mesh(const struct xr_game_mesh *mesh);
 extern "C" float xr_game_gloss(void);
+extern "C" int xr_game_ground_main_place(const void *weights_header);
 extern "C" float xr_game_lightmap_level(void);
 extern "C" void xr_game_set_map(const char *name);
 extern "C" int xr_game_sky_layers(void);
@@ -1293,6 +1297,9 @@ struct port_xbox_terrain_layers
     const void *headers[4][2];
     float transforms[4][2][4];
     long address_modes[4][2], filter_modes[4][2];
+    const void *weights;            // (build 107) the converter's own (its entry's constant: 1, 1, the places, 107)
+    long weights_address_mode;
+    long places;
 };
 static port_xbox_terrain_layers port_xbox_terrain_cache[8];
 
@@ -1375,9 +1382,23 @@ static void port_xbox_terrain_layers_find(port_xbox_terrain_layers *layers, cons
                 &layers->address_modes[layer][kind], &layers->filter_modes[layer][kind]);
         }
     }
+    // (build 107, h3x_ground.py) the weights the converter made, in a relief map's entry
+    for (long entry = 3; entry < textures; entry++)
+    {
+        const long constant = ((const s_render_method_texture *)postprocess->textures.address)[entry].transform;
+        if (constant == 255 || constant >= postprocess->real_constants.count())
+            continue;
+        const real_vector4d *value = &((const real_vector4d *)((const s_tag_block &)postprocess->real_constants).address)[constant];
+        if (value->l != 107.0f || value->k < 1.0f || value->k > 4095.0f)
+            continue;
+        float transform[4];
+        layers->weights = port_xbox_terrain_texture(postprocess, entry, transform, &layers->weights_address_mode, &filter_mode);
+        layers->places = (long)value->k;
+        break;
+    }
 }
 
-static void port_xbox_terrain_layers_fill(xr_game_mesh *draw, const c_render_method *tag,
+static const port_xbox_terrain_layers *port_xbox_terrain_layers_of(const c_render_method *tag,
     const s_render_method_postprocess_definition *postprocess, long tag_index)
 {
     const unsigned long frame = xr_frame_count() + 1;
@@ -1389,6 +1410,13 @@ static void port_xbox_terrain_layers_fill(xr_game_mesh *draw, const c_render_met
         layers->frame = frame;
         port_xbox_terrain_layers_find(layers, tag, postprocess);
     }
+    return layers;
+}
+
+static void port_xbox_terrain_layers_fill(xr_game_mesh *draw, const c_render_method *tag,
+    const s_render_method_postprocess_definition *postprocess, long tag_index)
+{
+    const port_xbox_terrain_layers *layers = port_xbox_terrain_layers_of(tag, postprocess, tag_index);
     if (!layers->blend || layers->grain_layer < 0)
         return;
     draw->blend_texture_header = layers->blend;
@@ -1400,6 +1428,9 @@ static void port_xbox_terrain_layers_fill(xr_game_mesh *draw, const c_render_met
     memcpy(draw->layer_transform, layers->transforms, sizeof(draw->layer_transform));
     memcpy(draw->layer_address_mode, layers->address_modes, sizeof(draw->layer_address_mode));
     memcpy(draw->layer_filter_mode, layers->filter_modes, sizeof(draw->layer_filter_mode));
+    draw->terrain_weights_header = layers->weights;
+    draw->terrain_weights_address_mode = layers->weights_address_mode;
+    draw->terrain_places = layers->places;
 }
 
 // (build 85) A common shader's ('rmsh') look beyond its diffuse map, as its template's options and named parameters
@@ -2398,7 +2429,15 @@ static void port_xbox_render_mesh_part(const s_mesh *mesh, const s_part *part, i
     draw.first_person = g_render_first_person_active ? 1 : 0;
     // (mpvis: h3_albedo.py) a common shader baked the tint way, on a surface without the lightmap: its colour map
     // alone, times the constant's y offset (4 * the overlay's mean / the gain), without the overlay's grain
-    if (!draw.tint_texture_header && materials[part->material_index].render_method.group_tag == 'rmsh' &&
+    // (build 107) and a converted ground's parts without the level's lightmap (placed rocks): its colour map, and over it
+    // the layer that covers most of the material (or its grain), as it has no weights here. They showed the grain alone,
+    // which is one flat grey from afar.
+    const port_xbox_terrain_layers *ground = !draw.tint_texture_header && draw.texture_header &&
+        materials[part->material_index].render_method.group_tag == 'rmtr' ?
+        port_xbox_terrain_layers_of(tag, postprocess, tag_index) : 0;
+    if (ground && !ground->weights)
+        ground = 0;
+    if (!draw.tint_texture_header && (ground || materials[part->material_index].render_method.group_tag == 'rmsh') &&
         postprocess->query_constants[s_render_method_postprocess_definition::_runtime_queryable_property_diffuse_map_green] != NONE)
     {
         real_vector4d bake_transform = { 1.0f, 1.0f, 0.0f, 0.0f };
@@ -2434,6 +2473,15 @@ static void port_xbox_render_mesh_part(const s_mesh *mesh, const s_part *part, i
                     draw.detail_transform[2] = draw.texture_transform[2];
                     draw.detail_transform[3] = draw.texture_transform[3];
                     draw.detail_address_mode = draw.address_mode;
+                    const int place = ground ? xr_game_ground_main_place(ground->weights) : -1;
+                    const long code = place < 0 ? 0 : (ground->places >> (4 * place)) & 15;
+                    if (code && ground->headers[((code - 1) >> 1) & 3][(code - 1) & 1])
+                    {
+                        const long layer = ((code - 1) >> 1) & 3, kind = (code - 1) & 1;
+                        draw.detail_texture_header = ground->headers[layer][kind];
+                        memcpy(draw.detail_transform, ground->transforms[layer][kind], sizeof(draw.detail_transform));
+                        draw.detail_address_mode = 0;
+                    }
                 }
                 draw.texture_header = bake_ref.get_d3d_texture();
                 draw.texture_state = 0;

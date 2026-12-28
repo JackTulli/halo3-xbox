@@ -1870,6 +1870,8 @@ struct xr_game_water
 };
 extern "C" void xr_game_set_window(long x0, long y0, long x1, long y1, long screen_width, long screen_height);
 extern "C" void xr_game_draw_water(const struct xr_game_water *water);
+extern "C" unsigned long xr_game_water_sheet(void);                        // (build 108: the sea past a level's own water)
+extern "C" void xr_game_draw_water_sheet(const struct xr_game_water *like);
 extern "C" long xr_game_water_mode(void);
 extern "C" long xr_game_water_wants_sun(void);
 
@@ -1877,10 +1879,14 @@ extern "C" long xr_game_water_wants_sun(void);
 // game builds its own list (below), which is the last moment the view's parts are known to be the ones just collected
 static unsigned short port_xbox_water_parts[512];
 static long port_xbox_water_part_count;
+static unsigned long port_xbox_water_structures;     // the structure BSPs the view draws, a bit each
+static xr_game_water port_xbox_water_sea;            // the last piece of the sea that was drawn, for the sheet past it
+static bool port_xbox_water_sea_known;
 
 static void port_xbox_water_collect()
 {
     port_xbox_water_part_count = 0;
+    port_xbox_water_structures = 0;
     // (the view's own cluster parts start at its marker: what the game's list builder reads as stack_a[depth - 1],
     // the same word; depth is -1 between views and 0 for a view's first level)
     long depth = g_render_structure_globals.depth;
@@ -1895,6 +1901,7 @@ static void port_xbox_water_collect()
     for (long index = first; index < end; index++)
     {
         const s_render_cluster_part *part = &g_render_structure_globals.cluster_parts[index];
+        port_xbox_water_structures |= 1UL << (part->cluster_reference.bsp_index & 31);
         const s_render_geometry *geometry = g_render_structure_globals.render_geometry[part->cluster_reference.bsp_index];
         if (!geometry || part->mesh_index >= geometry->meshes.count)
             continue;
@@ -1972,7 +1979,9 @@ static bool port_xbox_water_animation(const c_render_method *method, long name, 
 
 extern "C" void port_xbox_render_water()
 {
-    if (port_xbox_water_part_count <= 0 || !xr_game_water_mode() || !c_player_view::get_current())
+    const unsigned long sheet_structures = xr_game_water_sheet();
+    const bool sheet = (sheet_structures & port_xbox_water_structures) != 0 && port_xbox_water_sea_known;
+    if ((port_xbox_water_part_count <= 0 && !sheet) || !xr_game_water_mode() || !c_player_view::get_current())
         return;
     const render_camera *camera = &c_player_view::get_current()->rasterizer_camera;
     // the window the view and projection map onto: the player view's, at its place on the screen (render_mesh.cpp)
@@ -1983,7 +1992,7 @@ extern "C" void port_xbox_render_water()
     // view (which the forward pass leaves out); its direction is the way the light travels
     real_vector3d sun = { 0.0f, 0.0f, 0.0f };
     bool sun_set = false;
-    if (xr_game_water_wants_sun())
+    if (port_xbox_water_part_count > 0 && xr_game_water_wants_sun())
     {
         s_weighted_atmosphere_parameters atmosphere;
         memset(&atmosphere, 0, sizeof(atmosphere));
@@ -1991,6 +2000,15 @@ extern "C" void port_xbox_render_water()
             g_render_structure_globals.cluster_parts[port_xbox_water_parts[0]].cluster_reference, &atmosphere);
         sun = atmosphere.sun_direction;
         sun_set = atmosphere.valid && (sun.i != 0.0f || sun.j != 0.0f || sun.k != 0.0f);
+    }
+    // (build 108) first the sea past the level's own water, a little below it, under the pieces that lie over it
+    if (sheet)
+    {
+        port_xbox_water_sea.eye[0] = camera->position.x;
+        port_xbox_water_sea.eye[1] = camera->position.y;
+        port_xbox_water_sea.eye[2] = camera->position.z;
+        port_xbox_water_sea.seconds = game_time_get_safe_in_seconds();
+        xr_game_draw_water_sheet(&port_xbox_water_sea);
     }
     for (long list_index = 0; list_index < port_xbox_water_part_count; list_index++)
     {
@@ -2078,6 +2096,11 @@ extern "C" void port_xbox_render_water()
         if (port_xbox_water_animation(method, k_port_xbox_water_time_warp, 0, &rate, &period) && period > 0.05f && period < 60.0f)
             water.period = period;
         xr_game_draw_water(&water);
+        if ((sheet_structures >> (bsp_index & 31)) & 1UL)
+        {
+            port_xbox_water_sea = water;
+            port_xbox_water_sea_known = true;
+        }
     }
 }
 #endif // PORT_XBOX_RENDER

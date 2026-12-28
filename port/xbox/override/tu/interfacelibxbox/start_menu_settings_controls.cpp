@@ -88,6 +88,14 @@ enum
     _port_string_fov_values = 0x00fe0003,           // the picker's datasource
     _port_string_fov_degrees = 0x00fe1000,          // plus the degrees: "75"
     _port_string_fov_degrees_default = 0x00fe2000,  // plus the degrees: "70 (Default)", drawn in capitals as the rest
+    // (build 108) Halo 2's button layouts, presets 6 to 9: their names, plus 0x10 what they are, and the words round the
+    // controller that differ from Halo 3's
+    _port_string_layouts = 0x00fe0020,
+    _port_string_layout_about = 0x00fe0030,
+    _port_string_label_action = 0x00fe0040,
+    _port_string_label_switch,
+    _port_string_label_grenades,
+    _port_string_label_equipment,
     // the row's element handle in the pane's list (the map's elements are numbered from 0)
     k_port_fov_element = 0x00fe0001,
 };
@@ -95,6 +103,12 @@ enum
 static long port_fov_degrees_string(long degrees)
 {
     return (degrees == port_xbox_fov_game_default() ? _port_string_fov_degrees_default : _port_string_fov_degrees) + degrees;
+}
+
+// (build 108) Halo 2's layouts for the BUTTON LAYOUT page (start_menu_settings_controls_button.cpp)
+extern "C" long port_xbox_button_layout_string(long preset)
+{
+    return _port_string_layouts + (preset - 6);
 }
 
 // The text of the port's string ids (English, in the case the map's own rows and values have).
@@ -109,6 +123,42 @@ extern "C" bool port_xbox_ui_string(long string_id, c_static_wchar_string<1024> 
         return true;
     case _port_string_fov_description:
         string->set(L"Select how wide your view is. A wider view shows more around you, but makes everything in it look smaller.");
+        return true;
+    case _port_string_layouts:
+        string->set(L"Halo 2");
+        return true;
+    case _port_string_layouts + 1:
+        string->set(L"Halo 2 Southpaw");
+        return true;
+    case _port_string_layouts + 2:
+        string->set(L"Halo 2 Boxer");
+        return true;
+    case _port_string_layouts + 3:
+        string->set(L"Halo 2 Green Thumb");
+        return true;
+    case _port_string_layout_about:
+        string->set(L"Halo 2's controls. Hold Y to dual wield.");
+        return true;
+    case _port_string_layout_about + 1:
+        string->set(L"Halo 2's controls, for lefties.");
+        return true;
+    case _port_string_layout_about + 2:
+        string->set(L"Halo 2's controls. Pulling the left trigger will melee.");
+        return true;
+    case _port_string_layout_about + 3:
+        string->set(L"Halo 2's controls. Pressing the right stick will melee.");
+        return true;
+    case _port_string_label_action:
+        string->set(L"Action/Reload Both");
+        return true;
+    case _port_string_label_switch:
+        string->set(L"Swap/Hold: Dual Wield");
+        return true;
+    case _port_string_label_grenades:
+        string->set(L"Switch Grenades");
+        return true;
+    case _port_string_label_equipment:
+        string->set(L"Use Equipment");
         return true;
     }
     long degrees = string_id & 0xfff;
@@ -373,6 +423,12 @@ bool c_settings_controls_sidebar_items_datasource::get_string_id_value(long elem
         c_gui_data *base = this->get_base_datasource();
         if (base->get_string_id_value(element, _string_id_name, &name))
         {
+            // (build 108) Halo 2's layouts have the port's names
+            if (name == _string_id_button_layout && (long)this->profile->get_button_preset() >= 6)
+            {
+                *value = port_xbox_button_layout_string(this->profile->get_button_preset());
+                return true;
+            }
             c_gui_data *data = start_menu_settings_find_data(this->screen, (int)name, 0);
             if (data)
             {
@@ -531,6 +587,19 @@ bool parse_xml_controller_setting(c_gui_screen_widget *screen, wchar_t *buffer, 
 {
     bool result = false;
     long string_id;
+    // (build 108) a Halo 2 layout: the port's own words
+    if (name == _string_id_button_layout && value >= 6 && value < 10)
+    {
+        static const wchar_t *const about[4] =
+        {
+            L"Current Setting: Halo 2. X reloads both of your weapons, holding Y picks up a second one, Black switches grenades and White uses equipment.",
+            L"Current Setting: Halo 2 Southpaw. Halo 2's controls with the triggers swapped for the left-handed.",
+            L"Current Setting: Halo 2 Boxer. Halo 2's controls, but you pull the left trigger to melee attack. B throws grenades.",
+            L"Current Setting: Halo 2 Green Thumb. Halo 2's controls, but you press the right stick to melee attack. B zooms.",
+        };
+        ustrnzcpy(buffer, about[value - 6], buffer_length > 1024 ? 1024 : buffer_length);
+        return true;
+    }
     c_gui_data *data = 0;
     for (int datasource_index = 0; datasource_index < screen->m_datasource_count; ++datasource_index)
     {
@@ -558,6 +627,18 @@ bool parse_xml_controller_setting(c_gui_screen_widget *screen, wchar_t *buffer, 
                             count = 1024;
                         }
                         ustrnzcpy(buffer, text.m_string, count);
+                        // (build 108) the page's picture is of the Xbox 360's controller
+                        if (name == _string_id_button_layout)
+                        {
+                            static const wchar_t bumpers[] = L" The left bumper is the White button, the right one the Black.";
+                            unsigned int end = 0;
+                            while (end + 1 < count && buffer[end])
+                                end++;
+                            for (unsigned int at = 0; at < sizeof(bumpers) / sizeof(bumpers[0]) - 1 && end + 1 < count; at++)
+                                buffer[end++] = bumpers[at];
+                            if (count)
+                                buffer[end] = 0;
+                        }
                         result = true;
                         break;
                     }
@@ -1528,3 +1609,22 @@ typedef char settings_controls_unknown_bool_116_offset[(offsetof(c_player_profil
 
 typedef char settings_controls_xuser_data_size[(sizeof(void *) != 4 || ((sizeof(XUSER_DATA) == 16))) ? 1 : -1];
 typedef char settings_controls_xuser_setting_data_offset[(offsetof(XUSER_PROFILE_SETTING, data) == 24) ? 1 : -1];
+
+// (build 108) the words round the controller on a Halo 2 layout's page, by their places in the group
+extern "C" long port_xbox_button_label_string(long preset, long place, long string_id)
+{
+    switch (place)
+    {
+    case 1:         // the left bumper: White
+        return _port_string_label_equipment;
+    case 6:         // the right bumper: Black
+        return _port_string_label_grenades;
+    case 7:         // X
+        return _port_string_label_action;
+    case 8:         // Y
+        return _port_string_label_switch;
+    case 13:        // what the layout is, under its name
+        return _port_string_layout_about + (preset - 6);
+    }
+    return string_id;
+}

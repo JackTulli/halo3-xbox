@@ -47,7 +47,7 @@ __asm__(
 	ZERO(port_invite_presence_session_deleted) ZERO(port_invite_trace) ZERO(invite_lobby_update)
 	/* keyboard and mouse */
 	ZERO(port_input_kbm_action_label) ZERO(port_input_keyboard_actions) ZERO(port_input_keyboard_context)
-	ZERO(port_input_keyboard_diag_preset) ZERO(port_input_keyboard_report_game) ZERO(port_input_keyboard_report_player)
+	ZERO(port_input_keyboard_report_game) ZERO(port_input_keyboard_report_player)
 	ZERO(port_input_keyboard_report_zoom) ZERO(port_input_keyboard_state) ZERO(port_input_keyboard_suppress)
 	ZERO(port_input_keyboard_trace) ZERO(port_input_keyboard_trace_actions) ZERO(port_input_last_source_is_kbm)
 	ZERO(port_input_mouse_aiming) ZERO(port_input_mouse_look) ZERO(port_input_note_gamepad_activity)
@@ -90,6 +90,17 @@ __asm__(
 	ZERO(port_stfs_open) ZERO(port_stfs_path) ZERO(port_stfs_peek) ZERO(port_stfs_read) ZERO(guide_open)
 	"\tmovl $1, %eax\n"
 	"\tret\n");
+
+/* The layout HALO3_DIAG_BUTTON_PRESET (0 to 9) or HALO3_DIAG_JOYSTICK_PRESET (0 to 3) asks for, -1 for none. (Answered
+0 with the others above until build 107: that is the Default layout, put back every tick whatever the player chose.) */
+char *port_xbox_getenv(const char *name);
+
+int port_input_keyboard_diag_preset(int joystick)
+{
+	const char *text = port_xbox_getenv(joystick ? "HALO3_DIAG_JOYSTICK_PRESET" : "HALO3_DIAG_BUTTON_PRESET");
+
+	return text && text[0] >= '0' && text[0] <= '9' && !text[1] ? text[0] - '0' : -1;
+}
 
 /* the Vulkan frontend's frame clock (null_device.cpp paces Present by it):
 the console's NTSC refresh, the game's 30 frames a second, two blanks a frame */

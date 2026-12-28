@@ -724,7 +724,7 @@ extern "C" long chud_draw_is_coop_vehicle_visible(long user_index)
 // scalars (chud_apply_render_data). Those shaders are microcode in the map; here the corners are computed on the
 // processor with the game's own form of the projection (chud_compute_projection_point, which the game uses to size
 // the HUD) and the quads are drawn as the widget's texture times its first colour. NOT DONE: the meters' fill (the
-// shield bar and the ammunition are drawn full), the second colour, emblems, the motion sensor's blips, the damage
+// shield bar and the ammunition are drawn full), the second colour, emblems, the damage
 // arrows, anything without a texture.
 #define PORT_XBOX_RENDER 1
 #ifdef PORT_XBOX_RENDER
@@ -837,10 +837,20 @@ static __forceinline unsigned long port_xbox_hud_bits(float value)
     return bits;
 }
 
+// (build 108) A meter in parts, each a stretch of the bar (fractions of the texture's width, as Bungie's chud_meter_*
+// shaders measure it) in its own colours: colors[0] * green + colors[1] * (1 - green) + colors[2] * blue, the alpha the
+// texture's times this and the widget's own.
+struct s_port_xbox_meter_cut
+{
+    float from, to, alpha;
+    float colors[3][3];
+};
+#define PORT_XBOX_METER_CUTS 4
+
 // the widget's kept points (*cached), or where to keep the ones about to be made (*store), or neither
 static void port_xbox_hud_cache_find(int held, const s_widget_geometry *geometry, const real_matrix4x3 *matrix,
-    bool mirror_x, bool mirror_y, bool meter, float meter_amount, const float *view, long view_count, float **cached,
-    float **store)
+    bool mirror_x, bool mirror_y, const s_port_xbox_meter_cut *cuts, long cut_count, const float *view, long view_count,
+    float **cached, float **store)
 {
     *cached = NULL;
     *store = NULL;
@@ -861,12 +871,16 @@ static void port_xbox_hud_cache_find(int held, const s_widget_geometry *geometry
         port_xbox_hud_cache.hits = port_xbox_hud_cache.misses = port_xbox_hud_cache.resets = 0;
     }
     const long characters = geometry->character_count < 96 ? geometry->character_count : 96;
-    const unsigned long floats = (meter ? 2UL : 1UL) * (mirror_x ? 2UL : 1UL) * (mirror_y ? 2UL : 1UL) *
+    const unsigned long floats = (cut_count ? (unsigned long)cut_count : 1UL) * (mirror_x ? 2UL : 1UL) * (mirror_y ? 2UL : 1UL) *
         (unsigned long)characters * 4UL * 2UL;
     unsigned long a = 2166136261UL, b = 0x7F4A7C15UL;
     port_xbox_hud_hash(&a, &b, (unsigned long)characters);
-    port_xbox_hud_hash(&a, &b, (mirror_x ? 1UL : 0UL) | (mirror_y ? 2UL : 0UL) | (meter ? 4UL : 0UL));
-    port_xbox_hud_hash(&a, &b, meter ? port_xbox_hud_bits(meter_amount) : 0UL);
+    port_xbox_hud_hash(&a, &b, (mirror_x ? 1UL : 0UL) | (mirror_y ? 2UL : 0UL) | ((unsigned long)cut_count << 2));
+    for (long index = 0; index < cut_count; index++)
+    {
+        port_xbox_hud_hash(&a, &b, port_xbox_hud_bits(cuts[index].from));
+        port_xbox_hud_hash(&a, &b, port_xbox_hud_bits(cuts[index].to));
+    }
     port_xbox_hud_hash(&a, &b, chud_projection_stamp());
     for (long index = 0; index < view_count; index++)
         port_xbox_hud_hash(&a, &b, port_xbox_hud_bits(view[index]));
@@ -883,6 +897,8 @@ static void port_xbox_hud_cache_find(int held, const s_widget_geometry *geometry
         {
             port_xbox_hud_hash(&a, &b, port_xbox_hud_bits(geometry->characters[character].vertices[corner].position.x));
             port_xbox_hud_hash(&a, &b, port_xbox_hud_bits(geometry->characters[character].vertices[corner].position.y));
+            if (cut_count)
+                port_xbox_hud_hash(&a, &b, port_xbox_hud_bits(geometry->characters[character].vertices[corner].texcoord.x));
         }
     }
     s_port_xbox_hud_cache_widget *entry = &port_xbox_hud_cache.widgets[slot];
@@ -921,6 +937,81 @@ static void port_xbox_hud_cache_find(int held, const s_widget_geometry *geometry
 
 // (build 93) chud_simple's three colours for the renderer's shader 1001 (XR_GAME_SHADER_CHUD_SIMPLE, xr_game.c)
 extern "C" void xr_game_set_chud_colors(const float colors[3][3]);
+// (build 108) the ammo's grids: xr_game.h
+extern "C" int xr_game_draw_counter(const void *vertices, long vertex_count, const void *texture_header, float amount,
+    const float first[3], const float second[3], const float rest[3], float filled_alpha, float rest_alpha);
+
+static __forceinline float port_xbox_chud_unit(float value)
+{
+    return !(value > 0.0f) ? 0.0f : value > 1.0f ? 1.0f : value;
+}
+// one stretch of a meter, if there is any of it
+static void port_xbox_meter_add(s_port_xbox_meter_cut *cuts, long *count, float from, float to, float alpha,
+    const float first[3], const float second[3])
+{
+    from = port_xbox_chud_unit(from);
+    to = port_xbox_chud_unit(to);
+    if (!(to > from) || !(alpha > 0.0f) || *count >= PORT_XBOX_METER_CUTS)
+        return;
+    s_port_xbox_meter_cut *cut = &cuts[(*count)++];
+    cut->from = from;
+    cut->to = to;
+    cut->alpha = port_xbox_chud_unit(alpha);
+    for (long channel = 0; channel < 3; channel++)
+    {
+        cut->colors[0][channel] = port_xbox_chud_unit(first[channel]);
+        cut->colors[1][channel] = port_xbox_chud_unit(second[channel]);
+        cut->colors[2][channel] = 0.0f;
+    }
+}
+// The meters' shaders (3 meter_shield, 4 meter_gradient, 9 meter_single_color) as stretches of flat or graded colour.
+static long port_xbox_meter_cuts(long shader, const s_chud_render_data *render, s_port_xbox_meter_cut *cuts)
+{
+    const real_vector4d *color = render->chud_color_outputs;
+    const float a = render->chud_scalar_output_abcd.i, b = render->chud_scalar_output_abcd.j;
+    const float c = render->chud_scalar_output_abcd.k, d = render->chud_scalar_output_abcd.l;
+    const float e = render->chud_scalar_output_ef.i;
+    float first[3], second[3], other[3];
+    long count = 0;
+    if (shader == 3)
+    {
+        // the shield: full to a, what a hit just took from a to b (it flashes in C), empty past them
+        const float regular = a * (1.0f / 255.0f), previous = b * (1.0f / 255.0f), flash = port_xbox_chud_unit(e);
+        port_xbox_meter_add(cuts, &count, 0.0f, regular < previous ? regular : previous, 1.0f, color[1].n, color[0].n);
+        port_xbox_meter_add(cuts, &count, regular, previous, c, color[2].n, color[2].n);
+        for (long channel = 0; channel < 3; channel++)
+            other[channel] = color[3].n[channel] * (1.0f - flash) + color[4].n[channel] * flash;
+        port_xbox_meter_add(cuts, &count, previous, 1.0f, (1.0f - flash) * d + flash, other, other);
+    }
+    else if (shader == 4)
+    {
+        // a charge or heat of e: full to a, its last stretch glowing in C, empty past it in D
+        const float whole = e > 0.0f ? 1.0f / e : 1.0f / 255.0f;
+        const float edge = a * whole, glow = b * whole * 0.3f;
+        port_xbox_meter_add(cuts, &count, 0.0f, edge - glow, 1.0f, color[1].n, color[0].n);
+        for (long channel = 0; channel < 3; channel++)
+        {
+            first[channel] = color[1].n[channel] + color[2].n[channel] * 0.5f;
+            second[channel] = color[0].n[channel] + color[2].n[channel] * 0.5f;
+        }
+        port_xbox_meter_add(cuts, &count, edge - glow > 0.0f ? edge - glow : 0.0f, edge, 0.5f + 0.5f * port_xbox_chud_unit(c), first, second);
+        port_xbox_meter_add(cuts, &count, edge > 0.0f ? edge : 0.0f, 1.0f, d, color[3].n, color[3].n);
+    }
+    else
+    {
+        // one colour, shaded by the picture's green from its square to twice it; past the amount fainter
+        const float edge = b > 0.0f ? a / b : 0.0f;
+        for (long channel = 0; channel < 3; channel++)
+        {
+            const float value = port_xbox_chud_unit(color[0].n[channel]);
+            first[channel] = value * 2.0f;
+            second[channel] = value * value;
+        }
+        port_xbox_meter_add(cuts, &count, 0.0f, edge, 1.0f, first, second);
+        port_xbox_meter_add(cuts, &count, edge, 1.0f, 0.2f + 0.8f * port_xbox_chud_unit(d), first, second);
+    }
+    return count;
+}
 
 static void port_xbox_chud_draw(s_widget_geometry *geometry, const real_matrix4x3 *matrix, bool mirror_x, bool mirror_y,
     long address_mode)
@@ -981,6 +1072,12 @@ static void port_xbox_chud_draw(s_widget_geometry *geometry, const real_matrix4x
     unsigned long color = ((unsigned long)(alpha * 255.0f + 0.5f) << 24);
     // the tint: the widget's first colour, or white where it has none (black would hide the widget)
     const real_vector4d *tint = &render->chud_color_outputs[0];
+    // (build 108) the crosshair (shader 5): the second colour over an enemy, the third over a friend, by the first scalar
+    if (shader == 5)
+    {
+        const float aimed = render->chud_scalar_output_abcd.i;
+        tint = &render->chud_color_outputs[aimed >= 0.5f ? 1 : aimed <= -0.5f ? 2 : 0];
+    }
     bool tinted = tint->i > 0.0f || tint->j > 0.0f || tint->k > 0.0f;
     for (long channel = 0; channel < 3; channel++)
     {
@@ -992,7 +1089,16 @@ static void port_xbox_chud_draw(s_widget_geometry *geometry, const real_matrix4x
     // flash colour D by scalar A; + C * b; the alpha the texture's times scalar F (the vertices' alpha). The single
     // tint above (A, or white where A is black) missed B, C and D: the motion tracker's disc (blue full: + C) came
     // out solid blue, and widgets the flash colour draws came out white.
-    const bool simple = shader == 0;
+    bool simple = shader == 0;
+    // (build 108) the flashes and borders the meter's shader (1) draws over pictures that count nothing: one colour, from
+    // C to D by the second scalar, and so its opacity. The ammo's grids are drawn further down.
+    bool counts = false;
+    if (shader == 1)
+    {
+        const float flash = port_xbox_chud_unit(render->chud_scalar_output_abcd.j);
+        counts = true;
+        alpha *= port_xbox_chud_unit(render->chud_scalar_output_abcd.l * (1.0f - flash) + render->chud_scalar_output_abcd.k * flash);
+    }
     if (simple)
     {
         float flash = render->chud_scalar_output_abcd.i;
@@ -1037,38 +1143,16 @@ static void port_xbox_chud_draw(s_widget_geometry *geometry, const real_matrix4x
     float half_y = (float)(g_chud_draw_globals.pixel_bounds.y1 - g_chud_draw_globals.pixel_bounds.y0) * 0.5f;
     c_curved_hud_test curve;
     static rasterizer_vertex_screen vertices[96 * 4];
-    // A meter (the shield bar, a weapon's charge ...): the amount is the first scalar, 0 to 255.
-    bool meter = shader == 1 || shader == 3 || shader == 4 || shader == 9 || shader == 18;
-    float meter_amount = render->chud_scalar_output_abcd.i * (1.0f / 255.0f);
-    meter_amount = meter_amount < 0.0f ? 0.0f : meter_amount > 1.0f ? 1.0f : meter_amount;
-    float meter_x0 = 0.0f, meter_x1 = 0.0f;
-    unsigned long meter_back = 0;
-    if (meter)
+    // (build 108) A meter (the shield bar, a weapon's charge ...): its stretches. The ammo's grid is a pass of its own.
+    s_port_xbox_meter_cut cuts[PORT_XBOX_METER_CUTS];
+    long cut_count = 0;
+    if (shader == 3 || shader == 4 || shader == 9)
     {
-        // (the widget's extent, in its own space, which the fill is cut across)
-        meter_x0 = meter_x1 = geometry->characters[0].vertices[0].position.x;
-        for (long character = 0; character < geometry->character_count && character < 96; character++)
-        {
-            for (long corner = 0; corner < 4; corner++)
-            {
-                float x = geometry->characters[character].vertices[corner].position.x;
-                if (x < meter_x0) meter_x0 = x;
-                if (x > meter_x1) meter_x1 = x;
-            }
-        }
-        // the empty bar: the second colour (the first where there is none), at a third of the opacity
-        const real_vector4d *back = &render->chud_color_outputs[1];
-        bool back_set = back->i > 0.0f || back->j > 0.0f || back->k > 0.0f;
-        if (!back_set)
-            back = tint;
-        meter_back = (unsigned long)(alpha * 0.35f * 255.0f + 0.5f) << 24;
-        for (long channel = 0; channel < 3; channel++)
-        {
-            float value = tinted || back_set ? back->n[channel] : 1.0f;
-            value = value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value;
-            meter_back |= (unsigned long)(value * 255.0f + 0.5f) << (16 - 8 * channel);
-        }
+        cut_count = port_xbox_meter_cuts(shader, render, cuts);
+        if (!cut_count)
+            return;
     }
+    const bool meter = cut_count > 0;
     // (the view's window at its place on the screen: window_offset, xr_game.h)
     const point2d *offset = &view->rasterizer_camera.window_offset;
     xr_game_set_window(window->x0 + offset->x, window->y0 + offset->y, window->x1 + offset->x, window->y1 + offset->y,
@@ -1085,12 +1169,12 @@ static void port_xbox_chud_draw(s_widget_geometry *geometry, const real_matrix4x
     {
         const float view_numbers[8] = { origin_x, origin_y, half_x, half_y, inverse_hud_width, inverse_hud_height,
             clip_scale_x, clip_scale_y };
-        port_xbox_hud_cache_find(projection_held, geometry, matrix, mirror_x, mirror_y, meter, meter_amount,
+        port_xbox_hud_cache_find(projection_held, geometry, matrix, mirror_x, mirror_y, cuts, cut_count,
             view_numbers, 8, &cached_points, &stored_points);
     }
     // (build 100) nothing it comes from changed, and nothing to cut: the kept points with their texture coordinates, as
     // the loop below makes them
-    if (cached_points && !meter)
+    if (cached_points && !meter && !counts)
     {
         const long characters = geometry->character_count < 96 ? geometry->character_count : 96;
         const float scale_u = render->texture_transform.i, scale_v = render->texture_transform.j;
@@ -1121,7 +1205,7 @@ static void port_xbox_chud_draw(s_widget_geometry *geometry, const real_matrix4x
         return;
     }
     unsigned long point_index = 0;
-    for (long meter_pass = 0; meter_pass < (meter ? 2 : 1); meter_pass++)
+    for (long meter_pass = 0; meter_pass < (meter ? cut_count : 1); meter_pass++)
     for (long pass_y = 0; pass_y < (mirror_y ? 2 : 1); pass_y++)
     {
         for (long pass_x = 0; pass_x < (mirror_x ? 2 : 1); pass_x++)
@@ -1129,8 +1213,8 @@ static void port_xbox_chud_draw(s_widget_geometry *geometry, const real_matrix4x
             float sign_x = pass_x ? -1.0f : 1.0f;
             float sign_y = pass_y ? -1.0f : 1.0f;
             long count = 0;
-            // (a meter's second pass: its filled part, the widget cut at the amount)
-            float cut_x = meter_x0 + (meter_x1 - meter_x0) * meter_amount;
+            const unsigned long pass_color = meter ? 0x00FFFFFFUL |
+                (unsigned long)(alpha * cuts[meter_pass].alpha * 255.0f + 0.5f) << 24 : counts ? 0xFFFFFFFFUL : color;
             for (long character = 0; character < geometry->character_count && character < 96; character++)
             {
                 const s_widget_geometry_character *quad = &geometry->characters[character];
@@ -1141,16 +1225,44 @@ static void port_xbox_chud_draw(s_widget_geometry *geometry, const real_matrix4x
                     if (quad->vertices[corner].position.x < quad_x0) { quad_x0 = quad->vertices[corner].position.x; quad_u0 = quad->vertices[corner].texcoord.x; }
                     if (quad->vertices[corner].position.x > quad_x1) { quad_x1 = quad->vertices[corner].position.x; quad_u1 = quad->vertices[corner].texcoord.x; }
                 }
-                if (meter && meter_pass == 1 && quad_x0 >= cut_x)
-                    continue;
+                // (a meter's stretch: where the picture's own coordinate reaches its two ends, whichever way it runs)
+                float cut_x0 = quad_x0, cut_x1 = quad_x1;
+                if (meter)
+                {
+                    float base = 0.0f, across = 1.0f;
+                    if (shader == 9)
+                    {
+                        // (that shader measures along the widget's own part of the picture)
+                        base = quad_u0 < quad_u1 ? quad_u0 : quad_u1;
+                        across = quad_u0 < quad_u1 ? quad_u1 - quad_u0 : quad_u0 - quad_u1;
+                    }
+                    const float run = quad_u1 - quad_u0;
+                    if (run > 0.0001f || run < -0.0001f)
+                    {
+                        const float slope = (quad_x1 - quad_x0) / run;
+                        float left = quad_x0 + (base + cuts[meter_pass].from * across - quad_u0) * slope;
+                        float right = quad_x0 + (base + cuts[meter_pass].to * across - quad_u0) * slope;
+                        if (left > right)
+                        {
+                            const float swap = left;
+                            left = right;
+                            right = swap;
+                        }
+                        cut_x0 = left > quad_x0 ? left : quad_x0;
+                        cut_x1 = right < quad_x1 ? right : quad_x1;
+                    }
+                    if (!(cut_x1 > cut_x0))
+                        continue;
+                }
                 for (long corner = 0; corner < 4; corner++)
                 {
                     s_widget_geometry_vertex clipped = quad->vertices[corner];
-                    if (meter && meter_pass == 1 && clipped.position.x > cut_x && quad_x1 > quad_x0)
+                    if (meter && quad_x1 > quad_x0 && (clipped.position.x > cut_x1 || clipped.position.x < cut_x0))
                     {
                         // (the corner comes in to the cut; its texture coordinate with it)
-                        clipped.texcoord.x = quad_u0 + (quad_u1 - quad_u0) * (cut_x - quad_x0) / (quad_x1 - quad_x0);
-                        clipped.position.x = cut_x;
+                        const float to = clipped.position.x > cut_x1 ? cut_x1 : cut_x0;
+                        clipped.texcoord.x = quad_u0 + (quad_u1 - quad_u0) * (to - quad_x0) / (quad_x1 - quad_x0);
+                        clipped.position.x = to;
                     }
                     const s_widget_geometry_vertex *source = &clipped;
                     rasterizer_vertex_screen *vertex = &vertices[count++];
@@ -1186,18 +1298,103 @@ static void port_xbox_chud_draw(s_widget_geometry *geometry, const real_matrix4x
                     point_index++;
                     vertex->u = source->texcoord.x * render->texture_transform.i + render->texture_transform.k;
                     vertex->v = source->texcoord.y * render->texture_transform.j + render->texture_transform.l;
-                    vertex->color = meter && meter_pass == 0 ? meter_back : color;
+                    vertex->color = pass_color;
                 }
             }
+            if (counts)
+            {
+                // (build 108) the meter's shader: a round of the ammo's grid is lit while the amount is past its number
+                const real_vector4d *part = render->chud_color_outputs;
+                const float flash = port_xbox_chud_unit(render->chud_scalar_output_abcd.j);
+                const float shown = port_xbox_chud_unit(render->chud_scalar_output_ef.l);
+                float rest[3];
+                for (long channel = 0; channel < 3; channel++)
+                    rest[channel] = part[2].n[channel] * (1.0f - flash) + part[3].n[channel] * flash;
+                if (!count || xr_game_draw_counter(vertices, count, (const void *)texture.get_d3d_texture(),
+                        render->chud_scalar_output_abcd.i, part[0].n, part[1].n, rest,
+                        shown * port_xbox_chud_unit(render->chud_scalar_output_abcd.k), alpha))
+                    continue;
+                // (a picture without numbers: its blue is 1 all over, so all of it is past any amount)
+                const unsigned long whole = (unsigned long)(alpha * 255.0f + 0.5f) << 24 |
+                    (unsigned long)(port_xbox_chud_unit(rest[0]) * 255.0f + 0.5f) << 16 |
+                    (unsigned long)(port_xbox_chud_unit(rest[1]) * 255.0f + 0.5f) << 8 |
+                    (unsigned long)(port_xbox_chud_unit(rest[2]) * 255.0f + 0.5f);
+                for (long index = 0; index < count; index++)
+                    vertices[index].color = whole;
+            }
+            else if (meter)
+                xr_game_set_chud_colors(cuts[meter_pass].colors);
             if (count)
                 xr_game_draw_screen(13 /* a quad list */, vertices, count, (const void *)texture.get_d3d_texture(),
                     3 /* alpha blended */, 2 /* bilinear */, address_mode,
-                    meter || shader == 23 ? 1000 /* the colour alone, shaped by the texture's alpha */ :
-                    simple ? 1001 /* (build 93) chud_simple's colours (XR_GAME_SHADER_CHUD_SIMPLE) */ :
+                    counts || shader == 23 ? 1000 /* the colour alone, shaped by the texture's alpha */ :
+                    simple || meter ? 1001 /* (build 93) chud_simple's colours (XR_GAME_SHADER_CHUD_SIMPLE) */ :
                     2 /* the default screen shader */);
         }
     }
     if (projection_held)
+        chud_projection_end();
+}
+
+// (build 108) the motion tracker's contacts: quads that already lie on the HUD's virtual screen (its origin the top left
+// corner, y down), each corner with its colour. Begin takes the view's window and the curve once for all of them.
+static struct
+{
+    c_curved_hud_test *curve;     // (the draw's own: it has a constructor)
+    int held;
+    float x, y, half_x, half_y, across, down;
+} port_xbox_sensor;
+static bool port_xbox_sensor_begin(c_curved_hud_test *curve)
+{
+    c_player_view *view = c_player_view::get_current();
+    if (!view || g_chud_draw_globals.width <= 0.0f || g_chud_draw_globals.height <= 0.0f)
+        return false;
+    const rectangle2d *window = &view->rasterizer_camera.window_pixel_bounds;
+    const point2d *offset = &view->rasterizer_camera.window_offset;
+    const float width = (float)(window->x1 - window->x0), height = (float)(window->y1 - window->y0);
+    if (width <= 0.0f || height <= 0.0f)
+        return false;
+    port_xbox_sensor.across = 2.0f / width;
+    port_xbox_sensor.down = 2.0f / height;
+    port_xbox_sensor.half_x = (float)(g_chud_draw_globals.pixel_bounds.x1 - g_chud_draw_globals.pixel_bounds.x0) * 0.5f;
+    port_xbox_sensor.half_y = (float)(g_chud_draw_globals.pixel_bounds.y1 - g_chud_draw_globals.pixel_bounds.y0) * 0.5f;
+    port_xbox_sensor.x = (float)(g_chud_draw_globals.pixel_bounds.x0 - window->x0) + port_xbox_sensor.half_x;
+    port_xbox_sensor.y = (float)(g_chud_draw_globals.pixel_bounds.y0 - window->y0) + port_xbox_sensor.half_y;
+    xr_game_set_window(window->x0 + offset->x, window->y0 + offset->y, window->x1 + offset->x, window->y1 + offset->y,
+        c_rasterizer::render_globals.width, c_rasterizer::render_globals.height);
+    port_xbox_sensor.curve = curve;
+    port_xbox_sensor.held = chud_projection_begin(curve);
+    return true;
+}
+static void port_xbox_sensor_quads(const s_widget_geometry_quad_fancy *quads, long count, const void *texture)
+{
+    static rasterizer_vertex_screen vertices[100 * 4];
+    const float across = 1.0f / g_chud_draw_globals.width, down = 1.0f / g_chud_draw_globals.height;
+    const float shown = port_xbox_chud_unit(g_chud_draw_globals.global_hud_alpha);
+    rasterizer_vertex_screen *vertex = vertices;
+    if (count > 100)
+        count = 100;
+    for (long index = 0; index < count; index++)
+    {
+        for (long corner = 0; corner < 4; corner++, vertex++)
+        {
+            const real_point3d *from = &quads[index].vertices[corner].position;
+            const unsigned long color = quads[index].vertices[corner].color;
+            real_point2d point;
+            port_xbox_chud_project(port_xbox_sensor.curve, port_xbox_sensor.held, from->x * across, 1.0f - from->y * down, &point);
+            vertex->x = (port_xbox_sensor.x + point.x * port_xbox_sensor.half_x) * port_xbox_sensor.across - 1.0f;
+            vertex->y = 1.0f - (port_xbox_sensor.y + point.y * port_xbox_sensor.half_y) * port_xbox_sensor.down;
+            vertex->u = quads[index].vertices[corner].texcoord.x;
+            vertex->v = quads[index].vertices[corner].texcoord.y;
+            vertex->color = (color & 0x00FFFFFFUL) | (unsigned long)((float)(color >> 24) * shown + 0.5f) << 24;
+        }
+    }
+    if (count > 0)
+        xr_game_draw_screen(13, vertices, count * 4, texture, 3, 2, 1, 2);
+}
+static void port_xbox_sensor_end()
+{
+    if (port_xbox_sensor.held)
         chud_projection_end();
 }
 #endif // PORT_XBOX_RENDER
@@ -2418,8 +2615,36 @@ void chud_draw_widget_geometry(s_widget_geometry *widget_geometry, real_matrix4x
 void c_chud_motion_sensor::draw()
 {
 #ifdef PORT_XBOX_RENDER
-    // (build 100) the contacts of the last ten sweeps were made into quads for the Xbox 360's device, which draws
-    // nothing here
+    // (build 108) the contacts of the last ten sweeps, the oldest first and faintest, and the marked places: the quads
+    // the Xbox 360 was given, on the HUD's curved screen like every widget
+    if (!chud_globals || chud_globals->blip_shape.index == -1 || !(g_chud_draw_globals.global_hud_alpha > 0.0f))
+        return;
+    long contacts = m_custom_blip_count;
+    for (long i = 0; i < 10; ++i)
+        contacts += m_contacts[i].active;
+    if (contacts <= 0)
+        return;
+    c_rasterizer_texture_ref blips(NONE);
+    const bitmap_data *blip_bitmap;
+    ::bitmap_group_get_xenon_hardware_format(chud_globals->blip_shape.index, 0, &blips, &blip_bitmap, 0);
+    c_curved_hud_test curve;
+    if (!blips.valid() || !port_xbox_sensor_begin(&curve))
+        return;
+    static s_widget_geometry_quad_fancy contact_quads[100];
+    for (long i = 0; i < 10; ++i)
+    {
+        const long index = (m_valid_index + i + 1) % 10;
+        if (m_contacts[index].active > 0)
+            port_xbox_sensor_quads(contact_quads, history_build_geometry(index, (float)(i + 1) * 0.1f, contact_quads, 100),
+                (const void *)blips.get_d3d_texture());
+    }
+    long marks = 0;
+    for (; marks < m_custom_blip_count && marks < 20; ++marks)
+        blip_build_geometry(&contact_quads[marks], &m_custom_blips[marks], (long)(m_navpoint_data[marks] * 255.0f), 1.5f,
+            g_chud_draw_globals.curvature_info->blip_forward_scale, &g_chud_draw_globals.origin,
+            g_chud_draw_globals.curvature_info->blip_scale);
+    port_xbox_sensor_quads(contact_quads, marks, (const void *)blips.get_d3d_texture());
+    port_xbox_sensor_end();
     return;
 #endif
     s_chud_render_data render;

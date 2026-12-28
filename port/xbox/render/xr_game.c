@@ -437,6 +437,137 @@ void xr_game_draw_screen(long primitive, const void *vertices, long vertex_count
 	xr_2d_draw(&state, kind, vertices, (unsigned long)vertex_count);
 }
 
+/* ---------- (build 108) the round counters */
+
+#define COUNTER_SIGNATURE 0x314D3348UL   /* "H3M1" */
+#define COUNTER_ROWS 4                   /* the picture's last rows: 256 indices' numbers, greens and alphas */
+#define NV097_SET_TEXTURE_PALETTE 0x1B20
+
+static struct
+{
+	const unsigned char *memory;         /* the picture the table was read from */
+	unsigned char entries[256][3];       /* number, green, alpha */
+	unsigned long reported;
+} counter;
+
+static unsigned long counter_byte(float value)
+{
+	return !(value > 0.0f) ? 0UL : value >= 1.0f ? 255UL : (unsigned long)(value * 255.0f + 0.5f);
+}
+
+/* the table in the picture's last rows, in reading order: the signature, then three bytes an index */
+static int counter_table(const struct xr_texture *texture)
+{
+	const unsigned long width = texture->width, height = texture->height;
+	unsigned long mask_x, mask_y, at_x, at_y = 0, row, index, place = 0;
+	unsigned char head[4];
+
+	if (texture->format != XR_FORMAT_L8 || texture->linear || width * COUNTER_ROWS < 4 + 256 * 3 || height < 2 * COUNTER_ROWS)
+		return 0;
+	xr_swizzle_masks(width, height, &mask_x, &mask_y);
+	for (row = 0; row < height - COUNTER_ROWS; row++)
+		at_y = (at_y - mask_y) & mask_y;
+	for (at_x = 0, index = 0; index < 4; index++, at_x = (at_x - mask_x) & mask_x)
+		head[index] = texture->memory[at_x | at_y];
+	if ((head[0] | (unsigned long)head[1] << 8 | (unsigned long)head[2] << 16 | (unsigned long)head[3] << 24) != COUNTER_SIGNATURE)
+		return 0;
+	if (counter.memory == texture->memory)
+		return 1;
+	for (row = 0; row < COUNTER_ROWS; row++, at_y = (at_y - mask_y) & mask_y)
+	{
+		for (at_x = 0, index = 0; index < width; index++, place++, at_x = (at_x - mask_x) & mask_x)
+		{
+			if (place >= 4 && place < 4 + 256 * 3)
+				counter.entries[(place - 4) / 3][(place - 4) % 3] = texture->memory[at_x | at_y];
+		}
+	}
+	counter.memory = texture->memory;
+	return 1;
+}
+
+int xr_game_draw_counter(const void *vertices, long vertex_count, const void *texture_header, float amount,
+	const float first[3], const float second[3], const float rest[3], float filled_alpha, float rest_alpha)
+{
+	static struct xr_texture copy;       /* (the state cache keeps its address for a moment) */
+	struct xr_2d_state state;
+	struct xr_texture *texture;
+	unsigned long numbers[6], a = 2166136261UL, b = 0x7F4A7C15UL, palette;
+	int index, channel;
+
+	if (!xr_in_frame() || !vertices || vertex_count <= 0 || !texture_header || texture_header == (const void *)-1)
+		return 1;
+	texture = xr_bitmap_texture(texture_header);
+	if (!texture)
+	{
+		game.skipped++;
+		return 1;
+	}
+	if (!counter_table(texture))
+		return 0;
+	numbers[0] = numbers[1] = numbers[2] = 0;
+	for (channel = 0; channel < 3; channel++)
+	{
+		numbers[0] |= counter_byte(first[channel]) << (16 - 8 * channel);
+		numbers[1] |= counter_byte(second[channel]) << (16 - 8 * channel);
+		numbers[2] |= counter_byte(rest[channel]) << (16 - 8 * channel);
+	}
+	numbers[3] = counter_byte(filled_alpha);
+	numbers[4] = counter_byte(rest_alpha);
+	/* (the first round past the amount: the numbers are whole) */
+	numbers[5] = amount > 254.0f ? 255UL : amount > -0.5f ? (unsigned long)(amount + 0.5f) : 0UL;
+	for (index = 0; index < 6; index++)
+	{
+		const unsigned long mixed = b + numbers[index] * 0x9E3779B1UL;
+
+		a = (a ^ numbers[index]) * 16777619UL;
+		b = ((mixed << 13) | (mixed >> 19)) * 5UL + 0xE6546B64UL;
+	}
+	a |= 1UL;
+	palette = xr_palette_find(a, (long)b);
+	if (!palette)
+	{
+		static unsigned long words[256];
+
+		for (index = 0; index < 256; index++)
+		{
+			const unsigned char *entry = counter.entries[index];
+			const int filled = entry[0] < numbers[5];
+			const float green = (float)entry[1] * (1.0f / 255.0f);
+			unsigned long word = (unsigned long)((float)entry[2] * (filled ? (float)numbers[3] : (float)numbers[4]) *
+				(1.0f / 255.0f) + 0.5f) << 24;
+
+			for (channel = 0; channel < 3; channel++)
+				word |= counter_byte(filled ? second[channel] + (first[channel] - second[channel]) * green : rest[channel]) <<
+					(16 - 8 * channel);
+			words[index] = word;
+		}
+		palette = xr_palette_keep(a, (long)b, words);
+		if (!palette)
+		{
+			if (counter.reported++ < 4)
+				xr_log("game: no palette free for a round counter");
+			return 1;
+		}
+	}
+	copy = *texture;
+	copy.format_word = (copy.format_word & ~0xFF00UL) | 0x0B00UL;   /* (SZ_I8_A8R8G8B8) */
+	xr_push_end(xr_push1(xr_push_begin(2), NV097_SET_TEXTURE_PALETTE, palette));
+	xr_2d_state_default(&state);
+	state.texture = &copy;
+	state.blend = XR_BLEND_ALPHA;
+	state.filter = XR_FILTER_LINEAR;
+	state.address_u = state.address_v = XR_ADDRESS_CLAMP;
+	state.combine = XR_COMBINE_MODULATE;
+	state.space = XR_SPACE_CLIP;
+	game.draws++;
+	game.frame_draws++;
+	xr_2d_draw(&state, XR_QUADS, vertices, (unsigned long)vertex_count);
+	/* (the copy's fence is the texture's) */
+	texture->used_frame = copy.used_frame;
+	texture->fence = copy.fence;
+	return 1;
+}
+
 /* ---------- the sky's stand-in */
 
 static unsigned long sky_color(const char *name, unsigned long fallback)
@@ -859,10 +990,13 @@ static void lamps_on_person(float lamps[3], const float own[3])
 	}
 }
 
+void xr_water_set_map(const char *name);
+
 void xr_game_set_map(const char *name)
 {
 	unsigned long index;
 
+	xr_water_set_map(name);
 	lightmap_level_now = 1.0f;
 	for (index = 0; name && index < sizeof(lightmap_levels) / sizeof(lightmap_levels[0]); index++)
 		if (strncmp(name, lightmap_levels[index].map, 32) == 0)
@@ -1133,6 +1267,9 @@ texture wraps there. */
 #define PANORAMA_ROWS 9
 #define PANORAMA_LOW (-8.0f)
 #define PANORAMA_HIGH 56.0f
+/* (build 108) below the picture: mirrored, and gone over so many degrees into the horizon's colour (its last row
+stretched down made stripes wherever one looks past the level's edge) */
+#define PANORAMA_FADE 12.0f
 
 void xr_game_sky_panorama(const void *texture_header)
 {
@@ -1202,6 +1339,8 @@ void xr_game_sky_panorama(const void *texture_header)
 				direction[axis] /= length;
 			through = 1.0f - haze * (1.0f - xr_fog_sky_through(direction));
 			through = through < 0.0f ? 0.0f : through > 1.0f ? 1.0f : through;
+			if (elevation < PANORAMA_LOW)
+				through *= elevation > PANORAMA_LOW - PANORAMA_FADE ? 1.0f + (elevation - PANORAMA_LOW) / PANORAMA_FADE : 0.0f;
 			share = (unsigned long)(through * 255.0f + 0.5f);
 			vertex->x = left + width * along;
 			vertex->y = top + height * across;
@@ -1215,8 +1354,11 @@ void xr_game_sky_panorama(const void *texture_header)
 		/* (a row wholly above the picture or behind solid air) */
 		int seen = 0;
 
+		state.address_v = XR_ADDRESS_CLAMP;
 		for (column = 0; column < PANORAMA_COLUMNS; column++)
 		{
+			if (grid[row + 1][column].v > 1.0f || grid[row][column].v > 1.0f)
+				state.address_v = XR_ADDRESS_MIRROR;
 			strip[2 * column] = grid[row][column];
 			strip[2 * column + 1] = grid[row + 1][column];
 			seen |= (grid[row][column].v > 0.0f || grid[row + 1][column].v > 0.0f) &&
@@ -1228,6 +1370,9 @@ void xr_game_sky_panorama(const void *texture_header)
 		game.frame_draws++;
 	}
 }
+
+/* (build 108) the suns and their flares */
+#include "xr_flare.h"
 
 /* ---------- the screen effect */
 
@@ -1790,6 +1935,8 @@ struct terrain_source
 	const void *headers[4][2];
 	float transforms[4][2][4];
 	long address_modes[4][2], filter_modes[4][2];
+	const void *weights;               /* (build 107) the converter's own */
+	long places;
 };
 
 struct terrain_setup
@@ -1851,12 +1998,107 @@ static void terrain_source_of(const struct xr_game_mesh *source, struct terrain_
 	memcpy(from->transforms, source->layer_transform, sizeof(from->transforms));
 	memcpy(from->address_modes, source->layer_address_mode, sizeof(from->address_modes));
 	memcpy(from->filter_modes, source->layer_filter_mode, sizeof(from->filter_modes));
+	from->weights = source->terrain_weights_header;
+	from->places = source->terrain_places;
 }
 
 /* (a number for the log: tenths) */
 static long terrain_tenths(float value)
 {
 	return (long)(value * 10.0f + (value < 0.0f ? -0.5f : 0.5f));
+}
+
+/* (build 107, h3x_ground.py) A terrain whose weights the converter made: its places' maps as they are named, each with its
+layers' relief lit in, every one of them stored with one half as its mean. */
+static void terrain_work_out_places(struct terrain_setup *setup, const struct xr_game_mesh *source, const struct xr_texture *grain)
+{
+	unsigned long places = (unsigned long)source->terrain_places, outcome;
+	int slot, channel;
+
+	setup->split = 0;
+	setup->count = 0;
+	setup->complete = 1;
+	setup->frame = xr_frame_count();
+	if (!xr_texture_mean_color(grain, setup->grain_mean))
+	{
+		setup->complete = 0;
+		return;
+	}
+	for (slot = 0; slot < 3 && (places & 15UL); slot++, places >>= 4)
+	{
+		const int layer = (int)((places & 15UL) - 1) >> 1 & 3, kind = (int)((places & 15UL) - 1) & 1;
+		const void *header = source->layer_texture_header[layer][kind];
+		struct xr_texture *texture = header && header != (const void *)-1 ? xr_bitmap_texture_capped(header, mesh_texture_side()) : NULL;
+		float mean[3];
+
+		if (!texture || !xr_texture_mean_color(texture, mean))
+		{
+			/* (its page is not in yet: the ground without its layers until then) */
+			setup->complete = 0;
+			setup->count = 0;
+			return;
+		}
+		setup->layers[slot] = layer;
+		setup->kinds[slot] = kind;
+		setup->headers[slot] = header;
+		setup->scales[slot][0] = source->layer_transform[layer][kind][0];
+		setup->scales[slot][1] = source->layer_transform[layer][kind][1];
+		setup->filters[slot] = XR_FILTER_TRILINEAR;
+		setup->addresses[slot][0] = setup->addresses[slot][1] = XR_ADDRESS_WRAP;
+		for (channel = 0; channel < 3; channel++)
+		{
+			const float factor = 0.125f / (mean[channel] > 0.004f ? mean[channel] : 0.004f);
+
+			setup->factors[slot][channel] = factor > 1.0f ? 1.0f : factor;
+		}
+		setup->keeps[slot] = 0;
+		setup->shares[slot] = 0.0f;
+		setup->count = slot + 1;
+	}
+	setup->split = 1;
+	outcome = 0x10000UL + (unsigned long)source->terrain_places;
+	if (outcome == setup->reported)
+		return;
+	setup->reported = outcome;
+	xr_log("terrain: material %08lx: the converter's weights, %d places (%03lx); the diffuse map's mean %ld of 255", (unsigned long)
+		source->material, setup->count, (unsigned long)source->terrain_places, (long)(setup->grain_mean[1] * 255.0f + 0.5f));
+}
+
+/* (build 107) Which of a converted ground's places covers most of it, 0 to 2, or -1: its grain does (or the weights'
+page is not in yet). For its parts without a lightmap (placed rocks), which get one layer. The weights are read at their
+smallest level, once in a while. */
+int xr_game_ground_main_place(const void *weights_header)
+{
+	static struct { const void *header; unsigned long frame; int place; } known[6];
+	static unsigned long next;
+	const unsigned long frame = xr_frame_count() + 1;
+	struct xr_texture *texture;
+	float mean[3], most;
+	int index, place = -1;
+
+	if (!weights_header || weights_header == (const void *)-1)
+		return -1;
+	for (index = 0; index < 6; index++)
+		if (known[index].header == weights_header && frame - known[index].frame < 600)
+			return known[index].place;
+	texture = xr_bitmap_texture_capped(weights_header, mesh_texture_side());
+	if (!texture || !xr_texture_mean_color(texture, mean))
+		return -1;
+	most = 1.0f - mean[0] - mean[1] - mean[2];
+	for (index = 0; index < 3; index++)
+		if (mean[index] > most)
+		{
+			most = mean[index];
+			place = index;
+		}
+	for (index = 0; index < 6 && known[index].header != weights_header; index++)
+		;
+	if (index == 6)
+		index = (int)(next++ % 6);
+	known[index].header = weights_header;
+	known[index].frame = frame;
+	known[index].place = place;
+	return place;
 }
 
 static void terrain_work_out(struct terrain_setup *setup, const struct xr_game_mesh *source,
@@ -1872,6 +2114,11 @@ static void terrain_work_out(struct terrain_setup *setup, const struct xr_game_m
 	unsigned long outcome;
 	int layer, kind, index;
 
+	if (source->terrain_weights_header)
+	{
+		terrain_work_out_places(setup, source, grain);
+		return;
+	}
 	setup->split = 0;
 	setup->count = 0;
 	setup->complete = 1;
@@ -2045,7 +2292,8 @@ static void terrain_layers(const struct xr_game_mesh *source, struct xr_mesh *me
 		if (setup->keeps[index])
 			keep |= 1UL << index;
 	}
-	weights = xr_bitmap_terrain_weights(source->blend_texture_header, (unsigned long)source->terrain_layer_mask, slots,
+	weights = source->terrain_weights_header ? xr_bitmap_texture_capped(source->terrain_weights_header, mesh_texture_side()) :
+		xr_bitmap_terrain_weights(source->blend_texture_header, (unsigned long)source->terrain_layer_mask, slots,
 		keep, (source->blend_address_mode & 15) == 0, shares);
 	if (!weights)
 		return;
