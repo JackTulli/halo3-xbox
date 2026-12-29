@@ -47,8 +47,13 @@ import h3x_hash  # noqa: E402
 import h3x_lightmap  # noqa: E402
 import h3x_policy  # noqa: E402
 import h3x_terrain  # noqa: E402
+import h3x_people  # noqa: E402
+import h3x_relief  # noqa: E402
 import h3x_display  # noqa: E402
 import h3x_tint  # noqa: E402
+import h3x_objcut  # noqa: E402  (build 104: objects cut out)
+import h3x_sky  # noqa: E402
+import h3x_zones  # noqa: E402
 import h3x_albedo  # noqa: E402  (mpvis: h3_albedo.py)
 import h3x_textures  # noqa: E402
 from h3x_map import HEADER_SIZE, MAXIMUM_FILE_SIZE, PAGE, MapError, MapFile  # noqa: E402
@@ -383,6 +388,8 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
     # (build 87, h3x_display.py) linear colour textures to the display's terms, before the bakes read them
     h3x_display.mark(m, textures, options, log)
     h3x_display.mark_fades(textures, options, log)
+    h3x_relief.prepare(m, textures, parts, retail, options, log)     # (build 98)
+    h3x_people.prepare(m, textures, parts, retail, options, log)     # (build 110)
     h3x_terrain.prepare(m, textures, parts, retail, options, log)
     h3x_albedo.prepare(m, textures, parts, retail, options, log)    # (mpvis: h3_albedo.py)
     cuts = h3x_cut.plan(m, textures, options, fixups)
@@ -403,6 +410,22 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
     tag_patches += albedo_patches
     tag_patches += h3x_albedo.water_colours(m, textures, parts, retail, log)
     shine = h3x_albedo.shine(m, textures, parts, retail, options, log)
+    # (build 102, h3x_sky.py) the skies' pictures, in the hosts those two left
+    panoramas, sky_patches = h3x_sky.make(m, textures, parts, retail, [c for c in cuts if c.resource not in dropped],
+                                          options, log, taken=set(composites))
+    composites.update(panoramas)
+    tag_patches += sky_patches
+    # (build 102, h3x_zones.py) a campaign level's borrowed entries load where what they stand for does
+    if m.scenario_type == 0 and composites:
+        by_tag = h3x_zones.resources_of(m)
+        held = {t.tag: t.resource for t in textures if t.resource in composites}
+        stands = h3x_zones.pairs_of(m, by_tag, [(at, struct.unpack(">I", data)[0]) for at, data in tag_patches if len(data) == 4], held)
+        stands += [(host, by_tag.get(tag, [])) for host, tag in getattr(options, "sky_hosts", ())]
+        # (build 108, h3x_ground.py: a ground's pictures, where the ground's blend map does)
+        grounds = getattr(getattr(options, "ground", None), "stands", {})
+        stands = [(host, tags) for host, tags in stands if host not in {held[t] for t in grounds}]
+        stands += [(held[t], by_tag.get(blend, [])) for t, blends in grounds.items() for blend in sorted(blends)]
+        h3x_zones.follow(m, stands, log)
     tag_patches += h3x_tint.patches(m, options, log)    # (build 96)
     for cut in cuts:
         if cut.resource in dropped:
@@ -483,8 +506,18 @@ def drop_resources(m, parts, options, log):
         tags, more = flock_tags(m, log)
         patches += more
         groups.append(("the flocks' own tags", tags))
+    if options.drop_painted_skies and options.sky_panorama:
+        groups.append(("the painted skies' own tags", h3x_sky.own_tags(m, log)))
     if options.drop_unplaced_fp:
         groups.append(("first-person graphs of weapons not on the map", unplaced_weapon_graphs(m, options, log)))
+    if h3x_objcut.wanted(options):
+        # objects cut out of the map (h3x_objcut.py): placements, Forge's entries, the data only they lead to
+        try:
+            tags, more = h3x_objcut.plan(m, options, log)
+        except h3x_objcut.CutError as error:
+            raise MapError(f"--cut: {error}")
+        patches += more
+        groups.append(("the objects cut out (h3x_objcut.py)", tags))
     if not groups:
         return parts, set(), []
     owners = {}
@@ -685,9 +718,14 @@ def strip_geometry(m, parts, retail, options, log, dropped=()):
     """Stage 3 (h3x_geometry.py, which has the rules): vertex data the console never reads is taken out of the
     render geometry. As h3x_geometry.apply(), but for the resources --drop leaves without data: those keep only
     the changes to their tables (a fix-up list may be shared with a resource that stays)."""
-    strips = h3x_geometry.plan(m, h3x_geometry.collect(m), options)
+    geometries = h3x_geometry.collect(m)
     by_segment = {(part.segment, part.tier): part for part in parts}
-    tag_patches = []
+    # (build 110) rounder heads first: their buffers are then stripped as the others
+    def primary_of(g):
+        return retail.part(by_segment[(g.record["segment"], 0)]) if (g.record["segment"], 0) in by_segment and g.resource not in dropped else None
+    tag_patches = h3x_people.smooth(m, geometries, primary_of, options, log)
+    h3x_people.bones(m, geometries, primary_of, log)
+    strips = h3x_geometry.plan(m, geometries, options)
     for strip in strips:
         if not strip.method:
             continue
@@ -972,8 +1010,12 @@ def main():
                         help="linear colour textures (diffuse and detail maps with the curve 'linear'): as the retail "
                              "map has them (default), or taken to the display's terms and marked xRGB (h3x_display.py)")
     h3x_terrain.add_arguments(parser)
+    h3x_relief.add_arguments(parser)
+    h3x_people.add_arguments(parser)
     h3x_albedo.add_arguments(parser)    # (mpvis: h3_albedo.py)
     h3x_tint.add_arguments(parser)
+    h3x_sky.add_arguments(parser)
+    h3x_objcut.add_arguments(parser)
     parser.add_argument("--ui-halve", type=int, default=0, metavar="N",
                         help="interface bitmaps are halved N more times after --ui-side, while their longer side is over 32 "
                              "(the console shows 640x480, the art was drawn for 1280x720); meter masks by box filter only")
@@ -986,6 +1028,9 @@ def main():
     parser.add_argument("--fp-floor", type=int, default=0, metavar="N",
                         help="the limit for the first-person colour maps of the weapons --fp-budget leaves out (default 0: "
                              "they get what any other texture of their class gets)")
+    parser.add_argument("--drop-painted-skies", action="store_true",
+                        help="with --sky-panorama: no data for the skies' own models and the pictures only they use (the "
+                             "console paints the sky from the panorama and never draws them)")
     parser.add_argument("--drop-unplaced-fp", action="store_true",
                         help="no data for the first-person animation graphs of the weapons the scenario places nowhere "
                              "and --keep-weapons does not name")
@@ -1023,6 +1068,9 @@ def main():
                         help="a larger limit for the colour maps (policy classes base and other) of the bitmap tags whose "
                              "name matches: a family of models by its path (--raise 'objects\\vehicles\\*=128'), whose "
                              "bump and other maps keep what their classes give them (may be repeated; the first match counts)")
+    parser.add_argument("--raise-alone", action="append", default=[], metavar="GLOB=N",
+                        help="the size of the bitmap tags whose name matches, on their own: a bitmap_data record they share "
+                             "with other textures follows those (may be repeated; the first match counts)")
     parser.add_argument("--one-level", action="append", default=[], metavar="GROUP",
                         help="(look64) a texture in the console's layout all of whose users are tags of these "
                              "groups (prt3, decs, lens, ...; commas or repeated) keeps level 0 alone where its "
@@ -1065,6 +1113,7 @@ def main():
     try:
         options.side = [(text.rsplit("=", 1)[0], int(text.rsplit("=", 1)[1])) for text in options.side]
         options.raise_side = [(text.rsplit("=", 1)[0], int(text.rsplit("=", 1)[1])) for text in options.raise_side]
+        options.raise_alone = [(text.rsplit("=", 1)[0], int(text.rsplit("=", 1)[1])) for text in options.raise_alone]
         # (look64) --weapon-side GLOB=N
         options.weapon_side = [(text.rsplit("=", 1)[0], int(text.rsplit("=", 1)[1])) for text in options.weapon_side]
         # (look64) --one-level GROUP[,GROUP...]

@@ -180,6 +180,188 @@ long xbox_pace_cutscene_ticks(void)
 	return !console_pacing() ? PACE_MAXIMUM_TICKS * 5 : fit < 2 ? 2 : fit;
 }
 
+/* ---------- a test aid (build 109): stand still at given ticks of a cutscene
+
+HALO3_PROBE_HOLD=<tick>,<tick>,...: the game runs as fast as it can to each of these ticks and stands there for
+HALO3_PROBE_HOLD_SECONDS (3) for each of HALO3_PROBE_PHASES (n), words of letters with commas between them: what the
+renderer leaves out meanwhile (xbox_probe). So that two pictures of the same moment differ in one thing alone. */
+
+static volatile const char *probe_word = "";
+
+int xbox_probe(int letter)
+{
+	const volatile char *text = probe_word;
+
+	for (; *text && *text != ','; text++)
+		if (*text == letter)
+			return 1;
+	return 0;
+}
+
+/* (build 110) HALO3_PROBE_CUTSCENE's scene that plays now and its first tick (main.cpp); 0: none yet, no holds */
+static long scene_number = -1, scene_begun, scene_changes;
+
+void xbox_probe_scene(long number, long tick)
+{
+	scene_number = number;
+	scene_begun = tick;
+	scene_changes++;
+}
+
+/* (HALO3_PROBE_HOLD=shots) a shot of the scene has begun: its first tick and its length; the holds are in it */
+static long shot_holds[256], shot_hold_count = -1;
+
+void xbox_probe_shot(long tick, long length)
+{
+	static const short parts[3][3] = { { 50, 0, 0 }, { 30, 75, 0 }, { 20, 50, 85 } };
+	const int row = length <= 240 ? 0 : length <= 600 ? 1 : 2;
+	int part;
+
+	if (shot_hold_count < 0)
+		return;
+	tick -= scene_begun;
+	for (part = 0; part <= row; part++)
+		if (shot_hold_count < 256)
+			shot_holds[shot_hold_count++] = tick + length * parts[row][part] / 100;
+}
+
+static volatile long frames_shown;      /* (since the start) */
+
+/* the ticks this pass may run: ticks, or what the holds make of them */
+long xbox_probe_ticks(long time, long ticks)
+{
+	static long scene_seen;
+	static long hold_list[96], count = -1, next, seconds, phase = -1;
+	const long *holds = hold_list;
+	static const char *phases;
+	static unsigned long long begun;
+	const char *word;
+	long now_phase, index;
+
+	if (count < 0)
+	{
+		const char *text = port_xbox_getenv("HALO3_PROBE_HOLD");
+		char *end;
+
+		if (text && *text == 's')
+		{
+			shot_hold_count = 0;
+			text = "";
+		}
+		for (count = 0; text && *text && count < 96; text = *end == ',' ? end + 1 : "")
+		{
+			hold_list[count++] = strtol(text, &end, 10);
+			if (end == text)
+				break;
+		}
+		/* (every <n> ticks from the first of two on: <first>,-<n>) */
+		if (count == 2 && hold_list[1] < 0)
+			for (index = 1; index < 96; index++, count = index)
+				hold_list[index] = hold_list[index - 1] - (index == 1 ? hold_list[1] : hold_list[0] - hold_list[1]);
+		seconds = setting_number("HALO3_PROBE_HOLD_SECONDS", 3);
+		phases = port_xbox_getenv("HALO3_PROBE_PHASES");
+		if (!phases || !*phases)
+			phases = "n";
+	}
+	if (scene_number == 0)
+	{
+		probe_word = "";
+		return ticks;
+	}
+	if (scene_seen != scene_changes)
+	{
+		scene_seen = scene_changes;
+		next = 0;
+		begun = 0;
+		if (shot_hold_count > 0)
+			shot_hold_count = 0;
+	}
+	if (shot_hold_count >= 0)
+	{
+		holds = shot_holds;
+		count = shot_hold_count;
+	}
+	time -= scene_begun;
+	while (next < count && holds[next] < time)
+		next++;
+	if (next >= count)
+	{
+		probe_word = "";
+		return shot_hold_count >= 0 ? 5 : ticks;   /* (between a shot's holds and the next shot: quickly on) */
+	}
+	if (time < holds[next])
+	{
+		probe_word = "";
+		return holds[next] - time < 12 ? holds[next] - time : 12;
+	}
+	if (!begun)
+	{
+		static unsigned long long waiting;
+		static long first_frame;
+		const unsigned long long now = nx_microseconds();
+
+		if (!waiting)
+		{
+			waiting = now;
+			first_frame = frames_shown;
+		}
+		if (now - waiting < 15000000ULL && (now - waiting < 1200000ULL || frames_shown - first_frame < 8))
+			return 0;
+		waiting = 0;
+		begun = now;
+		phase = -1;
+	}
+	now_phase = (long)((nx_microseconds() - begun) / (1000000ULL * (unsigned long long)(seconds > 0 ? seconds : 1)));
+	for (word = phases, index = 0; index < now_phase && word; index++)
+	{
+		word = strchr(word, ',');
+		word = word ? word + 1 : NULL;
+	}
+	if (!word)
+	{
+		begun = 0;
+		next++;
+		return 1;
+	}
+	probe_word = word;
+	/* (build 110) a phase is told of when three frames have been drawn in it, and lasts from then on: on a slow machine the
+	picture taken at once was still the phase before's */
+	{
+		static long phase_frame, phase_waited = -1;
+		const unsigned long long now = nx_microseconds();
+
+		if (now_phase != phase && phase_waited != now_phase)
+		{
+			phase_waited = now_phase;
+			phase_frame = frames_shown;
+		}
+		if (now_phase != phase)
+		{
+			begun = now - (unsigned long long)now_phase * 1000000ULL * (unsigned long long)(seconds > 0 ? seconds : 1);
+			if (frames_shown - phase_frame < 3)
+				return 0;
+			phase_waited = -1;
+		}
+	}
+	if (now_phase != phase)
+	{
+		char text[80];
+
+		phase = now_phase;
+		snprintf(text, sizeof(text), "halo3-xbox: probe: tick %ld phase %ld\n", time + (scene_number > 0 ? scene_number * 100000L : 0L), phase);
+		nx_print(text);
+		{
+			extern const float *xr_view_eye(void);
+			const float *eye = xr_view_eye();
+
+			snprintf(text, sizeof(text), "halo3-xbox: probe: eye %ld %ld %ld/100\n", (long)(eye[0] * 100.0f), (long)(eye[1] * 100.0f),
+				(long)(eye[2] * 100.0f));
+			nx_print(text);
+		}
+	}
+	return 0;
+}
+
 /* ---------- the render thread below the main thread */
 
 static PKTHREAD main_thread, render_thread;
@@ -194,12 +376,71 @@ static long render_floor_us(void)
 
 static void frame_drawn(void);
 
+/* (build 102) HALO3_XBOX_GOVERNOR=1 (the default): how hard pressed the processor is, from the frames' average time: 0
+(under about 45 ms a frame), 1, 2 (over about 60 ms) or 3 (over about 75 ms: under 13 frames a second). In the campaign the levels of detail nobody watches come and go
+take shorter steps while it lasts: far bipeds' and vehicles' poses (objects.cpp) and far actors' thoughts (actors.cpp).
+It moves one step at most once a second, and back only when the frames are clearly faster. 0: it stays at 0 */
+int nx_pace_strain;
+
+/* (build 102) and the drawing with it: how far away the models' full detail, the level's small pieces and the grass
+reach, 1 (all of it) down to 0.7. It moves a hundredth a frame, so that they go one by one. 1 in cinematics
+(nx_pace_eases, set each tick by objects.cpp; build 104: in multiplayer too) */
+float nx_draw_ease = 1.0f;
+int nx_pace_eases;
+
+/* (build 102) the ticks still to run before the next frame is drawn (game.cpp's game_update_ticks) */
+int nx_ticks_left;
+
+static void strain_update(unsigned long long now)
+{
+	static long average_us, wanted = -1;
+	static unsigned long long moved;
+	const unsigned long long frame = now - render_last;
+
+	if (wanted < 0)
+		wanted = setting_number("HALO3_XBOX_GOVERNOR", 1) != 0;
+	if (!wanted || !render_last || frame > 400000ULL)   /* (a load, a hitch) */
+		return;
+	average_us = average_us ? average_us + ((long)frame - average_us) / 16 : (long)frame;
+	{
+		static const float reach[4] = { 1.0f, 0.92f, 0.8f, 0.7f };
+		const float target = reach[nx_pace_strain];
+
+		if (!nx_pace_eases)
+			nx_draw_ease = 1.0f;
+		else if (nx_draw_ease < target - 0.01f)
+			nx_draw_ease += 0.01f;
+		else if (nx_draw_ease > target + 0.01f)
+			nx_draw_ease -= 0.01f;
+	}
+	if (now - moved < 1000000ULL)
+		return;
+	{
+		/* (up past the step's own limit, down only when clearly under the one below) */
+		static const long up[3] = { 45000, 60000, 75000 }, down[3] = { 37000, 50000, 62000 };
+
+		if (nx_pace_strain < 3 && average_us > up[nx_pace_strain])
+			nx_pace_strain++;
+		else if (nx_pace_strain > 0 && average_us < down[nx_pace_strain - 1])
+			nx_pace_strain--;
+		else
+			return;
+	}
+	moved = now;
+}
+
 /* each frame the render thread finishes (main_render, after it is presented) */
 void xbox_pace_render_frame(void)
 {
 	if (!render_thread)
 		render_thread = KeGetCurrentThread();
-	render_last = nx_microseconds();
+	frames_shown++;
+	{
+		const unsigned long long now = nx_microseconds();
+
+		strain_update(now);
+		render_last = now;
+	}
 	frame_drawn();
 	xbox_stall_frame();
 	/* (AUDIT 72: not when the main thread draws the frames itself) */
@@ -451,11 +692,20 @@ static void window_pass(struct pace_window *window, unsigned long long now, long
 /* each pass of the main loop that measured game time (game_time_update, on the main thread): the game's tick count
 before the pass's ticks (they run after this), whether time ran, the ticks the pass runs, whether the limit cut it,
 the ticks of real time it dropped (hundredths), and the blank clock's microseconds */
+static unsigned long ticks_run; /* the ticks the passes ran since the start (nx_profile.c's reports) */
+
+unsigned long nx_pace_ticks(void)
+{
+	return ticks_run;
+}
+
 void xbox_pace_frame(long game_time, int running, long ticks, int limited, long dropped_hundredths,
 	long blank_microseconds)
 {
 	unsigned long long now;
 
+	if (running && ticks > 0)
+		ticks_run += (unsigned long)ticks;
 	read_settings();
 	passes++;
 	xbox_stall_game_time(game_time);

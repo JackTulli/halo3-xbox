@@ -1,0 +1,25 @@
+{"tiles": {
+  "waste_rock_marcro": {"side": 512, "repeat": [24.0, 8.0], "maps": [["waste_rock_marcro", 1]], "relief": [["waste_rock_bump", 1, 1.0]], "flatten": 0.5, "room": 2},
+  "waste_rock_marcro_": {"side": 512, "repeat": [72.0, 24.0], "maps": [["waste_rock_marcro", 1]], "relief": [["waste_rock_bump", 2, 1.0]], "flatten": 0.5, "room": 2},
+  "waste_rock_dif": {"side": 512, "repeat": [150.0, 50.0], "maps": [["waste_rock_dif", 1]], "relief": [["rock_cliff_smooth_bump", 2, 1.0]], "flatten": 0.5},
+  "waste_sand_detail": {"side": 512, "repeat": [600.0, 200.0], "maps": [["waste_sand_detail", 1]], "relief": [["luma", 1, 1.0]], "flatten": 0.5, "room": 2},
+  "waste_metal_a_dif": {"side": 256, "repeat": [150.0, 150.0], "maps": [["waste_metal_a_dif", 1]], "relief": [["luma", 1, 1.0]], "flatten": 0.5},
+  "waste_rock_dif_": {"side": 512, "repeat": [50.0, 50.0], "maps": [["waste_rock_dif", 1]], "relief": [["rock_cliff_smooth_bump", 1, 1.0]], "flatten": 0.5}
+ },
+ "materials": {
+  "000_cliff": {"colour": [512, 128], "weights": [256, 64], "grain": ["waste_rock_marcro_", 72.0, 24.0], "under": [1], "layers": {"0": ["waste_rock_marcro", 24.0, 8.0], "2": ["waste_rock_dif", 150.0, 50.0]}},
+  "000_cliff_low": {"colour": [512, 128], "weights": [256, 64], "grain": ["waste_rock_marcro_", 72.0, 24.0], "under": [1], "layers": {"0": ["waste_sand_detail", 600.0, 200.0], "2": ["waste_rock_dif", 150.0, 50.0]}},
+  "000_sand": {"colour": [256, 256], "weights": [128, 128], "grain": ["waste_sand_detail", 150.0, 150.0], "under": [0, 1, 2], "layers": {}, "relief": {"0": [["sand_wispy_bump", 3.0, 3.0, 0.8]], "1": [["waste_sand_bump", 40.0, 40.0, 0.8]]}},
+  "000_sandb": {"colour": [256, 256], "weights": [128, 128], "grain": ["waste_sand_detail", 150.0, 150.0], "under": [0, 1, 2], "layers": {}, "relief": {"1": [["waste_sand_bump", 40.0, 40.0, 0.8]]}},
+  "010_cliff": {"colour": [512, 256], "weights": [256, 128], "grain": ["waste_rock_marcro_", 48.0, 24.0], "under": [1], "layers": {"0": ["waste_rock_marcro", 16.0, 8.0], "2": ["waste_rock_dif", 100.0, 50.0]}},
+  "010_cliff_low": {"colour": [512, 256], "weights": [256, 128], "grain": ["waste_rock_marcro_", 48.0, 24.0], "under": [1], "layers": {"0": ["waste_sand_detail", 350.0, 175.0], "2": ["waste_rock_dif", 100.0, 50.0]}},
+  "010_metal": {"colour": [512, 512], "weights": [256, 256], "grain": ["waste_sand_detail", 300.0, 300.0], "under": [0, 2], "layers": {"1": ["waste_metal_a_dif", 150.0, 150.0]}, "relief": {"0": [["sand_wispy_bump", 6.0, 6.0, 0.8]]}},
+  "010_sand": {"colour": [512, 512], "weights": [256, 256], "grain": ["waste_sand_detail", 300.0, 300.0], "under": [0, 1, 2], "layers": {}, "relief": {"0": [["sand_wispy_bump", 6.0, 6.0, 0.8]]}},
+  "011_cliff": {"colour": [512, 512], "weights": [256, 256], "grain": ["waste_rock_marcro", 8.0, 8.0], "under": [0], "layers": {"1": ["waste_rock_marcro_", 24.0, 24.0], "2": ["waste_rock_dif_", 50.0, 50.0]}},
+  "011_cliff_low": {"colour": [512, 512], "weights": [256, 256], "grain": ["waste_sand_detail", 200.0, 200.0], "under": [0], "layers": {"1": ["waste_rock_marcro_", 24.0, 24.0], "2": ["waste_rock_dif_", 50.0, 50.0]}},
+  "011_sand": {"colour": [256, 256], "weights": [128, 128], "grain": ["waste_sand_detail", 150.0, 150.0], "under": [0, 1, 2], "layers": {}, "relief": {"0": [["sand_wispy_bump", 2.0, 2.0, 0.8]], "1": [["waste_sand_bump", 35.0, 35.0, 0.8]]}},
+  "030_cliff": {"colour": [512, 512], "weights": [256, 256], "grain": ["waste_rock_marcro", 8.0, 8.0], "under": [0], "layers": {"1": ["waste_rock_marcro", 40.0, 40.0], "2": ["waste_rock_dif_", 70.0, 70.0]}},
+  "030_cliff_low": {"colour": [512, 512], "weights": [256, 256], "grain": ["waste_sand_detail", 300.0, 300.0], "under": [0], "layers": {"1": ["waste_rock_marcro", 40.0, 40.0], "2": ["waste_rock_dif_", 70.0, 70.0]}},
+  "030_metal": {"colour": [512, 512], "weights": [256, 256], "grain": ["waste_sand_detail", 300.0, 300.0], "under": [0], "layers": {"1": ["waste_metal_a_dif", 150.0, 150.0], "2": ["waste_sand_detail", 225.0, 225.0]}, "relief": {"0": [["sand_wispy_bump", 6.0, 6.0, 0.8]]}},
+  "030_sand": {"colour": [512, 512], "weights": [256, 256], "grain": ["waste_sand_detail", 300.0, 300.0], "under": [0, 1, 2], "layers": {}, "relief": {"0": [["sand_wispy_bump", 6.0, 6.0, 0.8]]}}
+ }}

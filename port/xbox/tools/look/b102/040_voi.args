@@ -1,0 +1,22 @@
+# 040_voi: build 102's colours in the display's terms, glow masks and the particles' larger pictures
+--display-also=levels\*
+--display-also=objects\*
+--linear-colours=display
+--side=levels\solo\030_outskirts\bitmaps\out_lightbox_inc=64
+--side=levels\solo\040_voi\bitmaps\glass\glass_window_office_illum=64
+--side=levels\solo\040_voi\bitmaps\metals\metal_conveyor_structure_a_illum=64
+--side=levels\solo\040_voi\bitmaps\metals\metal_crane_platform_illum=64
+--side=levels\solo\040_voi\bitmaps\metals\metal_crane_upper_illum=64
+--side=levels\solo\040_voi\bitmaps\metals\metal_doodad_a_illum=64
+--side=levels\solo\040_voi\bitmaps\tech\metal_panel_human_tech_a_illum=64
+--side=fx\particles\atmospheric\_bitmaps\rolling_smoke_plate=128
+--side=fx\particles\flare\_bitmaps\muzzle_flash_long_fiery=128
+--side=fx\particles\flare\_bitmaps\muzzle_flash_long_gaseous=128
+--terrain-grain-detail=out_roada
+--terrain-side-for=out_roada=512
+--terrain-grain-detail=lakebed
+--terrain-side-for=lakebed=512
+--terrain-grain-detail=lakebed_b
+--terrain-side-for=lakebed_b=512
+--terrain-grain-detail=asphalt_c_wet_puddle
+--terrain-side-for=asphalt_c_wet_puddle=512

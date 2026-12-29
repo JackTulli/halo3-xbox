@@ -1,0 +1,8 @@
+# cyberdyne, 128 MB (build 104): vehicles in the level's own list that nothing places and neither Forge nor a game type can bring
+--drop=objects\vehicles\hornet\hornet
+--drop=objects\vehicles\hornet\garbage\*
+--drop=objects\vehicles\hornet\bitmaps\hornet*
+--drop=objects\vehicles\pelican\pelican_parked\*
+--drop=objects\vehicles\pelican\bitmaps\pelican_hull*
+--drop=objects\vehicles\pelican\bitmaps\pelican_instances*
+--drop=objects\vehicles\pelican\bitmaps\pelican_interior*

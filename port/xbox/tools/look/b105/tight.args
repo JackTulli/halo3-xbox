@@ -1,0 +1,18 @@
+# Build 105: the campaign's people, vehicles, weapons and props. Until build 104 only Sierra 117 had them sharper than 64
+# texels a side (campaign_look.args): on the ten other levels a Marine's face, a Pelican's hull, the Warthog, the Scarab
+# and the backdrops painted for the cutscenes were 64 x 64. Before @look/tier_a.args: the first match counts.
+# This file: Tsavo Highway and The Storm, whose largest zone sets leave 3 to 5 MB.
+--raise=objects\cinematics\matte_paintings\*=256
+--raise=objects\giants\*=256
+--raise=objects\characters\masterchief\*=128
+--raise=objects\characters\elite\*=128
+--raise=objects\characters\marine\bitmaps\*johnson*=256
+--raise=objects\characters\marine\bitmaps\marine_standard*=256
+--raise=objects\characters\brute\*=256
+--raise=objects\characters\miranda\bitmaps\miranda_head=256
+--raise=objects\characters\lord_hood\bitmaps\l_hood_head=256
+--raise=objects\characters\*=128
+--raise=objects\cinematics\*=128
+--raise=objects\vehicles\warthog\bitmaps\warthog=256
+--raise=objects\vehicles\*=128
+--raise=objects\weapons\*=128

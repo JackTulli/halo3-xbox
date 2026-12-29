@@ -28,6 +28,8 @@ import struct
 from collections import Counter, defaultdict
 
 import h3x_native
+import h3x_people
+import h3x_relief
 import h3x_pixels as pixels
 import h3x_policy
 import h3x_textures
@@ -172,6 +174,10 @@ def first_person(m, textures, options, classes, sizes):
     return chosen, lines
 
 
+# (build 107) --raise-alone: the bitmap tags whose shared bitmap_data records follow the other textures
+_ALONE = set()
+
+
 def allowances(textures, options, classes, sizes):
     """id(texture) -> (class, limit, by area), and the bitmap_data records that keep their authored size.
     The map's bitmap tags share bitmap_data records when their images are described alike (the map's builder stores
@@ -192,8 +198,11 @@ def allowances(textures, options, classes, sizes):
         # a map that is A of some material gets the terrain's size, whatever it is elsewhere; the materials' other
         # base maps are drawn by nothing: no data, or what their other uses allow if something that is no terrain
         # material uses them too. A blend map is read on the processor and stays as it is.
+        gone = t.tag in (getattr(options, "terrain_ground_only", None) or ()) and t.tag in h3x_policy.TERRAIN_ONLY
         if classes is not None and cls != "--side" and "blend" not in classes[t.tag]:
-            if t.tag in grain:
+            if gone:
+                cls, limit, by_area = "terrain undrawn", "none", False      # (h3x_ground.py: only its own tiles are drawn)
+            elif t.tag in grain:
                 cls, limit, by_area = h3x_policy.allowance(classes[t.tag] | {"terrain"}, sizes, options)
             elif t.tag in undrawn:
                 if t.tag in h3x_policy.TERRAIN_ONLY:
@@ -207,7 +216,7 @@ def allowances(textures, options, classes, sizes):
         # (h3_terrain_layers.py) the map a terrain layer is drawn with by the renderer's second pass: at least the
         # side the terrain tool settled on (a detail map's class would keep it at 32 texels, where its grain is gone)
         layer_maps = getattr(options, "terrain_layer_maps", None) or {}
-        if classes is not None and cls != "--side" and "blend" not in classes[t.tag] and t.tag in layer_maps and \
+        if classes is not None and cls != "--side" and "blend" not in classes[t.tag] and t.tag in layer_maps and not gone and \
                 t.type == 0 and not by_area and (limit == "none" or (isinstance(limit, int) and limit < layer_maps[t.tag])):
             cls, limit, by_area = "terrain layer", layer_maps[t.tag], False
         # --raise GLOB=N: a larger side for the colour maps (the classes the console draws on a 3D surface: base and
@@ -238,6 +247,12 @@ def allowances(textures, options, classes, sizes):
                     break
         if t.pair_index is not None and isinstance(limit, int) and not by_area:
             limit = min(limit, options.pair_side)
+        # (build 107) --raise-alone: its size is its own; a record it shares is written by the others
+        for pattern, side in getattr(options, "raise_alone", None) or ():
+            if t.type == 0 and t.pair_index is None and fnmatch.fnmatchcase(t.tag_name.lower(), pattern.lower()):
+                cls, limit, by_area = "base", side, False
+                _ALONE.add(t.tag)
+                break
         allow[id(t)] = (cls, limit, by_area)
         shared[t.data_at].append(t)
 
@@ -247,7 +262,7 @@ def allowances(textures, options, classes, sizes):
     for at, group in shared.items():
         if any(x.interface for x in group):
             authored.add(at)
-        live = [x for x in group if allow[id(x)][1] != "none"]
+        live = [x for x in group if allow[id(x)][1] != "none" and x.tag not in _ALONE]
         if len(live) > 1 and len({allow[id(x)][1:] for x in live}) > 1:
             if any(allow[id(x)][0] in ("blend", "lightmap") for x in live):
                 best = max((allow[id(x)] for x in live), key=rank)
@@ -485,6 +500,8 @@ def plan(m, textures, options, fixups):
                 levels[shape.texture.data_at].add(shape.levels)
         else:
             for x in cut.textures:
+                if x.tag in _ALONE and len(shared[x.data_at]) > 1:
+                    continue
                 levels[x.data_at].add(cut.shapes[0].levels if cut.shapes and cut.method not in (None, "none") else x.levels)
     uncounted.update(at for at, counts in levels.items() if len(counts) > 1)
     return cuts
@@ -549,7 +566,7 @@ def build(cut, primary, secondary):
                 part, address = source.level_source(level, t.split)
                 if parts[part] is None:
                     raise MapError(f"{t.tag_name}: level {level} is in a part the map does not have")
-                return read_level(source, level, 0, parts[part], address)
+                return h3x_people.paint(t, level, h3x_relief.lit(t, level, read_level(source, level, 0, parts[part], address)))
             if shape.power2:
                 data, name, count, word = h3x_native.build_power2(t.d3d_format, t.width, t.height, t.levels, read,
                                                                   shape.width, shape.height, dxt1=shape.dxt1,
@@ -607,6 +624,8 @@ def patches(m, cut, fixups):
         if shape.word != shape.texture.d3d_format:
             out.append((at + 8, struct.pack(">I", shape.word)))
         for x in (cut.textures if not cut.pair else [shape.texture]):
+            if x.tag in _ALONE:
+                continue
             if x.data_at not in cut.authored:
                 out.append((x.data_at + 4, struct.pack(">hh", shape.width, shape.height)))
             if x.data_at not in cut.uncounted:

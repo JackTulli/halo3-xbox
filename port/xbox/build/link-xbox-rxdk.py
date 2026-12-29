@@ -690,6 +690,12 @@ def main() -> int:
     undef_file = out / "undefined.txt"
     undef_file.write_text("\n".join(undefined) + ("\n" if undefined else ""), encoding="utf-8")
     print(f"[rxdk] {len(undefined)} undefined symbols")
+    # The functions nobody has are known, and nothing calls them; a new one is a call into nothing at run time (an inline
+    # function defined in one unit only, which a build with a profile no longer emits there): the build stops
+    known = (repo / "port" / "xbox" / "build" / "undefined-known.txt").read_text(encoding="utf-8").split()
+    unknown = sorted(set(undefined) - set(known))
+    if unknown:
+        raise SystemExit("ERROR: unresolved, defined nowhere (known ones: port/xbox/build/undefined-known.txt):\n  " + "\n  ".join(unknown))
 
     relocs_file = out / "relocs.txt"
     defined_file = out / "defined.txt"

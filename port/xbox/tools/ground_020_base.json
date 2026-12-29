@@ -1,0 +1,10 @@
+{"tiles": {
+  "hb_rock_detail": {"side": 512, "repeat": [30.0, 30.0], "maps": [["hb_rock_detail", 1]], "relief": [["hb_rock_detail_bump", 1, 0.7]], "flatten": 0.5, "room": 2},
+  "hb_ground_dirt_b_detail": {"side": 256, "repeat": [250.0, 250.0], "maps": [["hb_ground_dirt_b_detail", 1]], "relief": [["luma", 1, 1.0]], "flatten": 0.5},
+  "hb_metal_grime_macro_diffuse": {"side": 512, "repeat": [10.0, 10.0], "maps": [["hb_metal_grime_macro_diffuse", 1]], "relief": [["riverworld_ground_dirt_bump", 6, 1.0], ["deadlock_ground_dirtroad_detail_bump", 8, 0.7]], "flatten": 0.5},
+  "hb_metal_grime_macro_diffuse_": {"side": 512, "repeat": [10.0, 10.0], "maps": [["hb_metal_grime_macro_diffuse", 1]], "relief": [["riverworld_ground_dirt_bump", 3, 1.0], ["deadlock_ground_dirtroad_detail_bump", 4, 0.7]], "flatten": 0.5}
+ },
+ "materials": {
+  "cave_evac": {"colour": [256, 256], "weights": [128, 128], "grain": ["hb_rock_detail", 30.0, 30.0], "under": [0], "layers": {"1": ["hb_ground_dirt_b_detail", 250.0, 250.0], "2": ["hb_rock_detail", 250.0, 250.0]}, "relief": {"0": [["hb_caverock_bump", 5.0, 5.0, 0.8]], "1": [["hb_ground_dirt_b_bump", 30.0, 30.0, 0.8], ["hb_rock_detail_bump", 10.0, 10.0, 0.8]], "2": [["hb_caverock_bump", 25.0, 25.0, 0.8]]}},
+  "cave_floor_a": {"colour": [512, 512], "weights": [256, 256], "grain": ["hb_rock_detail", 50.0, 50.0], "under": [0], "layers": {"1": ["hb_metal_grime_macro_diffuse", 10.0, 10.0], "2": ["hb_metal_grime_macro_diffuse_", 10.0, 10.0]}, "relief": {"0": [["hb_caverock_bump", 8.0, 8.0, 0.8]]}}
+ }}

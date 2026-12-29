@@ -1,0 +1,22 @@
+{"tiles": {
+  "out_road_detail": {"side": 512, "repeat": [12.0, 12.0], "maps": [["out_road_detail", 1]], "relief": [["out_road_detail_bump", 1, 1.0]], "flatten": 0.5},
+  "out_road_detail_": {"side": 512, "repeat": [12.0, 12.0], "maps": [["out_road_detail", 1]], "relief": [["out_road_cracks_detail_bump", 1, 1.0]], "flatten": 0.5},
+  "deadlock_ground_gravel_col_correct": {"side": 512, "repeat": [6.0, 6.0], "maps": [["deadlock_ground_gravel_col_correct", 1]], "relief": [["cracked_road_detail_bump", 1, 1.0]], "flatten": 0.5, "room": 2},
+  "rock_rough_detail": {"side": 512, "repeat": [35.0, 35.0], "maps": [["rock_rough_detail", 1]], "relief": [["luma", 1, 1.0]], "flatten": 0.5, "room": 2},
+  "lb_base_detail": {"side": 512, "repeat": [25.0, 25.0], "maps": [["lb_base_detail", 1]], "relief": [["luma", 1, 1.0]], "flatten": 0.5},
+  "floodvoi_ground_dirtroad_detail": {"side": 512, "repeat": [30.0, 30.0], "maps": [["floodvoi_ground_dirtroad_detail", 1]], "relief": [["deadlock_ground_dirtroad_detail_bump", 1, 0.7]], "flatten": 0.5},
+  "deadlock_ground_grassdirt_detail": {"side": 512, "repeat": [40.0, 40.0], "maps": [["deadlock_ground_grassdirt_detail", 1]], "relief": [["deadlock_ground_dirtroad_bump", 1, 1.0]], "flatten": 0.5, "room": 2},
+  "lb_base_detail_": {"side": 512, "repeat": [75.0, 75.0], "maps": [["lb_base_detail", 1]], "relief": [["out_caverock_bump", 1, 1.0]], "flatten": 0.5},
+  "deadlock_ground_dirtroad_detail": {"side": 512, "repeat": [45.0, 45.0], "maps": [["deadlock_ground_dirtroad_detail", 1]], "relief": [["deadlock_ground_dirtroad_detail_bump", 1, 0.7]], "flatten": 0.5},
+  "voi_ground_burnt_sand_detail": {"side": 512, "repeat": [50.0, 100.0], "maps": [["voi_ground_burnt_sand_detail", 1]], "relief": [["luma", 1, 1.0]], "flatten": 0.5},
+  "flood_corner_clump_3_detail": {"side": 512, "repeat": [90.0, 90.0], "maps": [["flood_corner_clump_3_detail", 1]], "relief": [["flood_corner_clump_3_detail_bump", 1, 0.7]], "flatten": 0.5, "room": 2},
+  "flood_film_detail": {"side": 512, "repeat": [400.0, 400.0], "maps": [["flood_film_detail", 1]], "relief": [["luma", 1, 1.0]], "flatten": 0.5}
+ },
+ "materials": {
+  "out_roada": {"colour": [256, 256], "weights": [128, 128], "grain": ["deadlock_ground_gravel_col_correct", 6.0, 6.0], "under": [2], "layers": {"0": ["out_road_detail", 12.0, 12.0], "1": ["out_road_detail_", 12.0, 12.0]}},
+  "floodvoi_020_land": {"colour": [512, 512], "weights": [256, 256], "grain": ["rock_rough_detail", 35.0, 35.0], "under": [0], "layers": {"1": ["lb_base_detail", 25.0, 25.0], "2": ["floodvoi_ground_dirtroad_detail", 30.0, 30.0]}, "relief": {"0": [["deadlock_ground_dirtroad_bump", 7.0, 7.0, 0.8]], "1": [["lb_cliff_bump", 3.0, 3.0, 0.8]], "2": [["deadlock_ground_dirtroad_bump", 6.0, 6.0, 0.8]]}},
+  "floodvoi_040_land": {"colour": [512, 512], "weights": [256, 256], "grain": ["rock_rough_detail", 35.0, 35.0], "under": [0], "layers": {"1": ["lb_base_detail", 25.0, 25.0], "2": ["floodvoi_ground_dirtroad_detail", 30.0, 30.0]}, "relief": {"0": [["deadlock_ground_dirtroad_bump", 7.0, 7.0, 0.8]], "1": [["lb_cliff_bump", 3.0, 3.0, 0.8]], "2": [["deadlock_ground_dirtroad_bump", 6.0, 6.0, 0.8]]}},
+  "workertown_land": {"colour": [512, 512], "weights": [256, 256], "grain": ["deadlock_ground_grassdirt_detail", 40.0, 40.0], "under": [0], "layers": {"1": ["lb_base_detail_", 75.0, 75.0], "2": ["deadlock_ground_dirtroad_detail", 45.0, 45.0]}, "relief": {"1": [["out_rock_detail_bump", 5.0, 5.0, 0.8]], "2": [["deadlock_ground_dirtroad_bump", 16.0, 16.0, 0.8]]}},
+  "workertown_land_ext_a": {"colour": [512, 512], "weights": [256, 256], "grain": ["deadlock_ground_grassdirt_detail", 40.0, 80.0], "under": [0], "layers": {"1": ["voi_ground_burnt_sand_detail", 50.0, 100.0], "2": ["deadlock_ground_dirtroad_detail", 30.0, 60.0]}, "relief": {"0": [["deadlock_ground_dirtroad_bump", 7.0, 14.0, 0.8]], "1": [["rock_cliff_smooth_bump", 28.0, 28.0, 0.8]], "2": [["deadlock_ground_dirtroad_bump", 6.0, 12.0, 0.8]]}},
+  "voi_flood_tunnel_unwrap": {"colour": [512, 512], "weights": [256, 256], "grain": ["flood_corner_clump_3_detail", 90.0, 90.0], "under": [0, 2], "layers": {"1": ["flood_film_detail", 400.0, 400.0]}, "relief": {"0": [["flood_dryb_bump", 8.0, 8.0, 0.8]], "1": [["flood_dryb_bump", 13.0, 13.0, 0.8]], "2": [["flood_corner_clump_bag_or_bump", 20.0, 20.0, 0.8]]}}
+ }}

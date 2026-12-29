@@ -1,0 +1,14 @@
+{"tiles": {
+  "glacier":   {"side": 512, "repeat": [12, 12], "maps": [["chill_glacierwall01_dif", 1]], "relief": [["cliff_rock_bump", 1, 1.0]], "flatten": 0.3},
+  "snow":      {"side": 256, "repeat": [75, 75], "maps": [["chill_snowfluffy_dif", 1]], "relief": [["luma", 1, 1.0]], "flatten": 0.6},
+  "hex":       {"side": 256, "repeat": [100, 350], "maps": [["panel_floor_hex_dif", 1]], "relief": [["panel_floor_hex_bump", 1, 1.0]], "flatten": 0.3},
+  "darkmetal": {"side": 256, "repeat": [50, 175], "maps": [["chill_metal_darkest", 1]], "relief": [["riverworld_metal_bump", 2, 1.0]], "flatten": 0.4},
+  "floorsnow": {"side": 256, "repeat": [25, 88], "maps": [["snow_fluffy", 1]], "relief": [["snow_alt_bump", 1, 1.4]], "flatten": 0.5}
+ },
+ "materials": {
+  "chill_glacier_blend":  {"colour": [256, 256], "weights": [256, 256], "grain": "snow", "under": [2], "layers": {"0": "glacier"}, "relief": {"2": [["snow_alt_bump", 12, 12, 1.4]]}},
+  "chill_glacier_blend2": {"colour": [256, 256], "weights": [256, 256], "grain": "snow", "under": [2], "layers": {"0": "glacier"}, "relief": {"2": [["snow_alt_bump", 12, 12, 1.4]]}},
+  "chill_glacier_blend3": {"colour": [256, 256], "weights": [256, 256], "grain": "snow", "under": [2], "layers": {"0": "glacier"}, "relief": {"2": [["snow_alt_bump", 12, 12, 1.4]]}},
+  "chill_ground_floor":   {"colour": [256, 1024], "weights": [256, 512], "grain": "hex", "under": [0], "layers": {"1": "floorsnow"}},
+  "chill_ground_darkfloor": {"colour": [256, 1024], "weights": [256, 512], "grain": "darkmetal", "under": [0], "layers": {"1": "floorsnow"}}
+ }}

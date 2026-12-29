@@ -7749,6 +7749,10 @@ static __forceinline void behavior2_ai_scratch_free(void *memory)
     }
 }
 // @address 0x50c960 ??1c_path_state@@QAA@XZ
+#if defined(__clang__)
+// (other units call it: kept even when every call in this one is inlined, as a build with a profile does)
+__attribute__((used))
+#endif
 inline c_path_state::~c_path_state()
 {
     behavior2_ai_scratch_free(m_data);

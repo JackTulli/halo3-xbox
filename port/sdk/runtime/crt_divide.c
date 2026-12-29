@@ -16,6 +16,58 @@
 #define PORT_CRT_HELPER(name) __asm__(#name)
 #endif
 
+#if defined(__i386__) || defined(__x86_64__)
+// (build 99) The processor's own 64-by-32-bit division, one or two of them, in place of 64 rounds of shift and
+// subtract: about a hundred clocks for about a thousand, ten thousand times a second (the profile's busiest
+// function). Its quotient must fit 32 bits: `high` is below `divisor` at every use.
+static inline unsigned int port_divide_step(unsigned int high, unsigned int low, unsigned int divisor,
+    unsigned int *rest)
+{
+    unsigned int quotient;
+    __asm__("divl %4" : "=a"(quotient), "=d"(*rest) : "a"(low), "d"(high), "rm"(divisor) : "cc");
+    return quotient;
+}
+
+static unsigned long long port_udivmod(unsigned long long dividend, unsigned long long divisor,
+    unsigned long long *remainder)
+{
+    const unsigned int divisor_high = (unsigned int)(divisor >> 32), divisor_low = (unsigned int)divisor;
+    unsigned long long quotient, rest;
+    unsigned int carried;
+    if (divisor == 0) {
+        port_write_error("port: 64-bit division by zero\n");
+        port_exit(4);
+    }
+    if (divisor_high == 0) {
+        const unsigned int high = (unsigned int)(dividend >> 32);
+        unsigned int quotient_high = 0, quotient_low;
+        carried = high;
+        if (high >= divisor_low)
+            quotient_high = port_divide_step(0, high, divisor_low, &carried);
+        quotient_low = port_divide_step(carried, (unsigned int)dividend, divisor_low, &carried);
+        quotient = ((unsigned long long)quotient_high << 32) | quotient_low;
+        rest = carried;
+    } else {
+        // the divisor's top 32 bits, its first bit set, into half the dividend: the quotient or one more; taken one
+        // too small, then put right
+        const int shift = __builtin_clz(divisor_high);
+        const unsigned long long half = dividend >> 1;
+        const unsigned int top = (unsigned int)((divisor << shift) >> 32);
+        quotient = port_divide_step((unsigned int)(half >> 32), (unsigned int)half, top, &carried);
+        quotient = (quotient << shift) >> 31;
+        if (quotient != 0)
+            quotient--;
+        rest = dividend - quotient * divisor;
+        if (rest >= divisor) {
+            rest -= divisor;
+            quotient++;
+        }
+    }
+    if (remainder != 0)
+        *remainder = rest;
+    return quotient;
+}
+#else
 // Shift-and-subtract: it must not use 64-bit division itself.
 static unsigned long long port_udivmod(unsigned long long dividend, unsigned long long divisor,
     unsigned long long *remainder)
@@ -36,6 +88,7 @@ static unsigned long long port_udivmod(unsigned long long dividend, unsigned lon
         *remainder = rest;
     return quotient;
 }
+#endif
 
 static unsigned long long port_magnitude(long long value)
 {

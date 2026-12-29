@@ -1,0 +1,19 @@
+{"tiles": {
+  "120_snow_speckle_detail": {"side": 512, "repeat": [128.0, 128.0], "maps": [["120_snow_speckle_detail", 1]], "relief": [["luma", 1, 1.0]], "flatten": 0.5, "room": 2},
+  "120_snow_ice": {"side": 512, "repeat": [12.0, 12.0], "maps": [["120_snow_ice", 1]], "relief": [["snow_alt_bump", 4, 1.0], ["snow_blue_icewall_bump", 8, 0.7]], "flatten": 0.5},
+  "rock_snowy_detail": {"side": 256, "repeat": [300.0, 300.0], "maps": [["rock_snowy_detail", 1]], "relief": [["luma", 1, 1.0]], "flatten": 0.5},
+  "rock_macro": {"side": 512, "repeat": [12.0, 12.0], "maps": [["rock_macro", 1]], "relief": [["cliff_high_bump", 1, 1.0]], "flatten": 0.5, "room": 2},
+  "rock_snowy_detail_": {"side": 256, "repeat": [300.0, 300.0], "maps": [["rock_snowy_detail", 1]], "relief": [["out_caverock_bump_2", 1, 0.7]], "flatten": 0.5, "room": 2},
+  "snow_speckle_detail": {"side": 512, "repeat": [400.0, 400.0], "maps": [["snow_speckle_detail", 1]], "relief": [["luma", 1, 1.0]], "flatten": 0.5, "room": 2},
+  "rock_macro_": {"side": 512, "repeat": [12.0, 12.0], "maps": [["rock_macro", 1]], "relief": [["cliff_high_bump", 1, 1.0], ["out_caverock_bump_2", 2, 0.7]], "flatten": 0.5},
+  "rock_snowy_detail__": {"side": 256, "repeat": [150.0, 150.0], "maps": [["rock_snowy_detail", 1]], "relief": [["out_caverock_bump_2", 3, 0.7]], "flatten": 0.5},
+  "out_gravel_sm_cave": {"side": 512, "repeat": [16.0, 16.0], "maps": [["out_gravel_sm_cave", 1]], "relief": [["out_gravel_cave_bump", 1, 1.0], ["rock_cliff_smooth_bump", 4, 0.7]], "flatten": 0.5}
+ },
+ "materials": {
+  "crash_drop_bowl_snow": {"colour": [512, 512], "weights": [256, 256], "grain": ["120_snow_speckle_detail", 128.0, 128.0], "under": [0, 2], "layers": {"1": ["120_snow_ice", 12.0, 12.0]}, "relief": {"0": [["snow_alt_bump", 8.0, 8.0, 0.8], ["snow_alt_bump", 24.0, 24.0, 0.8]], "2": [["snow_alt_bump", 8.0, 8.0, 0.8], ["120_snow_detail_bump", 40.0, 40.0, 0.8]]}},
+  "crashsite_terrain": {"colour": [512, 512], "weights": [256, 256], "grain": ["rock_macro", 12.0, 12.0], "under": [1], "layers": {"0": ["rock_snowy_detail", 300.0, 300.0], "2": ["120_snow_speckle_detail", 480.0, 480.0]}},
+  "halo_cliff_trench_run": {"colour": [512, 512], "weights": [256, 256], "grain": ["rock_snowy_detail_", 300.0, 300.0], "under": [0], "layers": {"1": ["snow_speckle_detail", 400.0, 400.0], "2": ["rock_macro_", 12.0, 12.0]}, "relief": {"1": [["snow_alt_bump", 8.0, 8.0, 0.8], ["snow_alt_bump", 24.0, 24.0, 0.8]]}},
+  "halo_snow_ground_trench": {"colour": [256, 256], "weights": [128, 128], "grain": ["snow_speckle_detail", 400.0, 400.0], "under": [1], "layers": {"0": ["rock_snowy_detail__", 150.0, 150.0], "2": ["out_gravel_sm_cave", 16.0, 16.0]}, "relief": {"0": [["rock_basic_bump", 25.0, 25.0, 0.8]], "1": [["snow_alt_bump", 8.0, 8.0, 0.8], ["snow_alt_bump", 24.0, 24.0, 0.8]]}},
+  "halo_trench_cliff": {"colour": [512, 512], "weights": [256, 256], "grain": ["rock_macro", 12.0, 12.0], "under": [1], "layers": {"0": ["rock_snowy_detail", 300.0, 300.0], "2": ["snow_speckle_detail", 512.0, 512.0]}, "relief": {"2": [["snow_alt_bump", 8.0, 8.0, 0.8], ["snow_alt_bump", 24.0, 24.0, 0.8]]}},
+  "snow_bowl_terrain": {"colour": [512, 512], "weights": [256, 256], "grain": ["rock_macro", 12.0, 12.0], "under": [1], "layers": {"0": ["rock_snowy_detail", 300.0, 300.0], "2": ["120_snow_speckle_detail", 480.0, 480.0]}, "relief": {"2": [["snow_alt_bump", 24.0, 24.0, 0.8]]}}
+ }}

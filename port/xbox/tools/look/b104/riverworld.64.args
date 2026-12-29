@@ -1,0 +1,26 @@
+# riverworld, 64 MB: the vehicles' pictures (build 104): what the map places as sharp as its memory allows
+# (each was 64 to 256 on a side). FIRST among the options: the first --side that names a picture counts.
+--side=objects\vehicles\warthog\bitmaps\warthog=512
+--side=objects\vehicles\warthog\bitmaps\tires=256
+--side=objects\vehicles\warthog\turrets\chaingun\bitmaps\chaingun=256
+--side=objects\vehicles\warthog\turrets\gauss\bitmaps\gauss=256
+--side=objects\vehicles\warthog\turrets\troop\bitmaps\troop=256
+--side=objects\vehicles\warthog\bitmaps\warthog_damage=256
+--side=objects\vehicles\warthog\bitmaps\displays=128
+--side=objects\vehicles\warthog\bitmaps\glass_damage=128
+--side=objects\vehicles\warthog\turrets\gauss\bitmaps\gauss_extra=128
+--side=objects\vehicles\warthog\bitmaps\hub=128
+--side=objects\vehicles\warthog\bitmaps\antenna=128
+--side=objects\vehicles\mongoose\bitmaps\mongoose=512
+--side=objects\vehicles\mongoose\bitmaps\wheels=256
+--side=objects\vehicles\mongoose\bitmaps\wheels_alpha=128
+--side=objects\vehicles\banshee\bitmaps\banshee=256
+--side=objects\vehicles\banshee\bitmaps\banshee_illum=128
+--side=objects\vehicles\banshee\bitmaps\blown_open_banshee=64
+--side=objects\vehicles\banshee\bitmaps\torn_up_banshee=64
+--side=objects\vehicles\wraith\bitmaps\wraith=256
+--side=objects\vehicles\wraith\turrets\mortar\bitmaps\mortar=128
+--side=objects\vehicles\wraith\turrets\anti_infantry\bitmaps\anti_infantry=128
+--side=objects\vehicles\wraith\bitmaps\wraith_symbol=64
+--side=objects\vehicles\wraith\bitmaps\wraith_blown_open=64
+--side=objects\vehicles\wraith\bitmaps\wraith_torn_up=64

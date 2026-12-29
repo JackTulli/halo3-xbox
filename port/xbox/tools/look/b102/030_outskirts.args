@@ -1,0 +1,11 @@
+# 030_outskirts: build 102's colours in the display's terms, glow masks and the particles' larger pictures
+--display-also=levels\*
+--display-also=objects\*
+--linear-colours=display
+--side=levels\solo\020_base\bitmaps\hb_light_worklight_a_illum=64
+--side=levels\solo\020_base\bitmaps\hb_lightfix_05_self_illum=64
+--side=levels\solo\030_outskirts\bitmaps\out_lightbox_inc=64
+--side=levels\solo\040_voi\bitmaps\metals\metal_doodad_a_illum=64
+--side=fx\particles\atmospheric\_bitmaps\rolling_smoke_plate=128
+--side=fx\particles\flare\_bitmaps\muzzle_flash_long_fiery=128
+--side=fx\particles\flare\_bitmaps\muzzle_flash_long_gaseous=128

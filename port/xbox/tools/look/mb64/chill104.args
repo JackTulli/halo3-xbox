@@ -1,0 +1,16 @@
+# chill104.args (build 104): what nothing on this map places and only Forge offers, which the 64 MB game does not have: vehicles,
+# the sentinel beam, stationary turrets, equipment. No placement goes (the audit of the scenario's fourteen placement kinds), so
+# only data nothing could show goes; a game type whose vehicle set names a cut vehicle places nothing there.
+--cut-forge-only=objects\vehicles\hornet\*
+--cut-forge-only=objects\vehicles\banshee\*
+--cut-forge-only=objects\vehicles\mongoose\*
+--cut-forge-only=objects\vehicles\ghost\*
+--cut-forge-only=objects\vehicles\shade\*
+--cut=objects\weapons\support_low\sentinel_gun\*
+--cut=objects\weapons\turret\machinegun_turret\machinegun_turret
+--cut=objects\weapons\turret\plasma_cannon\plasma_cannon
+--cut-forge-only=objects\equipment\regenerator*
+--cut-forge-only=objects\equipment\gravlift*
+--cut-forge-only=objects\equipment\instantcover*
+--cut-forge-only=objects\equipment\superflare*
+--cut-forge-only=objects\equipment\tripmine*

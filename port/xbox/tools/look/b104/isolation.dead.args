@@ -1,0 +1,4 @@
+# isolation, 128 MB (build 104): the map places Mongooses and a Ghost; these were there only for Forge's list, which loses them too
+--cut-forge-only=objects\vehicles\warthog\*
+--cut-forge-only=objects\vehicles\banshee\*
+--cut-forge-only=objects\vehicles\brute_chopper\*

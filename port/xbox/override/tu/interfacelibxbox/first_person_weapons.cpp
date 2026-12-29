@@ -1835,6 +1835,8 @@ static __forceinline const t_type &first_person_weapons_pin(const t_type &value,
 }
 
 
+extern "C" int nx_ticks_left;   // (port/xbox: nx_pace.c, the ticks still to run before the next frame is drawn)
+extern "C" int nx_ab_phase;
 // @address 0x475ce0 ?first_person_weapon_build_node_matrices@@YAXJJ@Z
 void first_person_weapon_build_node_matrices(long user_index, long slot_index)
 {
@@ -2621,7 +2623,8 @@ void first_person_weapon_update(long user_index)
                     if (weapon->animations.current.state == _string_id_posing)
                         first_person_weapon_set_state(user_index, slot_index, _string_id_idle, true);
                 }
-                if (((weapon->flags >> (1)) & 1))
+                // (port/xbox, build 104) only for the tick the next frame shows: the matrices are for the picture alone
+                if (((weapon->flags >> (1)) & 1) && (nx_ticks_left <= 0 || !nx_ab_phase))
                     first_person_weapon_build_node_matrices(user_index, slot_index);
             }
             weapon->sound_timer--;

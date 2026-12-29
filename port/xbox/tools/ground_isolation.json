@@ -1,0 +1,13 @@
+{"tiles": {
+  "cellular":  {"side": 512, "repeat": [80, 40], "maps": [["flood_cellular_dif", 1], ["flood_stain_dif", 2]], "relief": [["flood_cellular_bump", 1, 1.0]], "flatten": 0.5},
+  "grassy":    {"side": 512, "repeat": [70, 45], "maps": [["ground_grassy_dif", 1]], "relief": [["ground_grassy_bump", 1, 1.0]], "flatten": 0.6},
+  "floodgrass": {"side": 512, "repeat": [55, 35], "maps": [["ground_grassy_flood", 1]], "relief": [["ground_grassy_flood_bump", 1, 1.0]], "flatten": 0.6},
+  "clump":     {"side": 512, "repeat": [30, 15], "maps": [["flood_corner_clump_3_detail", 5]], "relief": [["flood_cellular_bump", 1, 1.0]], "flatten": 0.4},
+  "dryskin":   {"side": 512, "repeat": [20, 10], "maps": [["flood_a_dry_skin", 1]], "relief": [["flood_corner_clump_bag_or_bump", 1, 1.0], ["flood_corner_clump_3_detail_bump", 4, 0.6]], "flatten": 0.4}
+ },
+ "materials": {
+  "ground_nature": {"colour": [512, 512], "weights": [256, 256], "grain": "grassy", "under": [],
+                 "layers": {"0": "cellular", "1": "grassy", "2": "floodgrass", "3": "floodgrass"}},
+  "ground_flood": {"colour": [512, 256], "weights": [256, 128], "grain": "cellular", "under": [],
+                 "layers": {"0": "clump", "1": ["cellular", 60, 25], "2": "dryskin"}, "relief": {"0": [["ground_flood_bump", 1, 1, 1.0]]}}
+ }}

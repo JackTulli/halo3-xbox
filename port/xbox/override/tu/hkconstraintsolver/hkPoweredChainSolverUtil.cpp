@@ -128,6 +128,80 @@ static __forceinline float phys_powered_chain_util_max2(float x, float y)
 {
     return (float)__fsel(x - y, x, y);
 }
+
+// (port/xbox, build 102) A limp body's joints are one chain of links, and its equations are factored anew from the link
+// on whose motor turned on or off, one motor at a time, for each of the solver's eight passes: with three bodies about,
+// nearly half of the game's tick. The kernels below are the same arithmetic on whole columns: a 6x6 matrix is twelve
+// vectors, the six upper halves of its columns and then the six lower ones.
+typedef float chain_v4 __attribute__((vector_size(16), may_alias));
+typedef unsigned int chain_u4 __attribute__((vector_size(16), may_alias));
+static __forceinline chain_v4 *chain_columns(phys_mat6 &m) { return reinterpret_cast<chain_v4 *>(&m); }
+static __forceinline const chain_v4 *chain_columns(const phys_mat6 &m) { return reinterpret_cast<const chain_v4 *>(&m); }
+#define CHAIN_SPLAT(v, lane) __builtin_shufflevector(v, v, lane, lane, lane, lane)
+
+// Gauss-Jordan in place: of the matrix and its growing inverse (hkMatrix6.cpp's set_inverted, which works both through
+// in full) only the rows that are not yet, or no longer, those of the identity
+template <int BLOCK, int LANE> static __forceinline void chain_invert_pivot(chain_v4 *v)
+{
+    const int pivot = BLOCK * 3 + LANE;
+    static const chain_u4 keep = { LANE == 0 ? 0u : ~0u, LANE == 1 ? 0u : ~0u, LANE == 2 ? 0u : ~0u, 0u };
+    static const chain_v4 one = { LANE == 0 ? 1.0f : 0.0f, LANE == 1 ? 1.0f : 0.0f, LANE == 2 ? 1.0f : 0.0f, 0.0f };
+    chain_v4 *row = v + BLOCK * 6;
+    const float scale1 = 1.0f / row[pivot][LANE];
+    const chain_v4 scale = { scale1, scale1, scale1, scale1 };
+    row[pivot] = (chain_v4)(((chain_u4)row[pivot] & keep) | (chain_u4)one);
+    const chain_v4 upper = v[pivot] * scale, lower = v[6 + pivot] * scale;
+    v[pivot] = upper;
+    v[6 + pivot] = lower;
+    for (int column = 0; column < 6; column++) {
+        if (column == pivot)
+            continue;
+        const chain_v4 there = row[column];
+        const chain_v4 multiplier = CHAIN_SPLAT(there, LANE);
+        row[column] = (chain_v4)((chain_u4)there & keep);
+        v[column] -= multiplier * upper;
+        v[6 + column] -= multiplier * lower;
+    }
+}
+static void chain_invert(phys_mat6 &m)
+{
+    chain_v4 *v = chain_columns(m);
+    chain_invert_pivot<0, 0>(v);
+    chain_invert_pivot<0, 1>(v);
+    chain_invert_pivot<0, 2>(v);
+    chain_invert_pivot<1, 0>(v);
+    chain_invert_pivot<1, 1>(v);
+    chain_invert_pivot<1, 2>(v);
+}
+
+static void chain_multiply(phys_mat6 &out, const phys_mat6 &a, const phys_mat6 &b)
+{
+    const chain_v4 *u = chain_columns(a), *v = chain_columns(b);
+    chain_v4 *o = chain_columns(out);
+    for (int column = 0; column < 6; column++) {
+        const chain_v4 p = v[column], q = v[6 + column];
+        const chain_v4 p0 = CHAIN_SPLAT(p, 0), p1 = CHAIN_SPLAT(p, 1), p2 = CHAIN_SPLAT(p, 2);
+        const chain_v4 q0 = CHAIN_SPLAT(q, 0), q1 = CHAIN_SPLAT(q, 1), q2 = CHAIN_SPLAT(q, 2);
+        o[column] = (u[0] * p0 + u[1] * p1 + u[2] * p2) + (u[3] * q0 + u[4] * q1 + u[5] * q2);
+        o[6 + column] = (u[6] * p0 + u[7] * p1 + u[8] * p2) + (u[9] * q0 + u[10] * q1 + u[11] * q2);
+    }
+}
+
+// How many times in a solver's pass the motors past their strength are let go, and those no longer held taken back:
+// all that are past it at once and the chain factored once, where Halo took the worst one alone, factored the chain, and
+// looked again until none was left. What is still past its strength after that waits for the next of the eight passes.
+// HALO3_XBOX_CHAIN_PASSES: 1; 0: Halo's own way
+extern "C" char *port_xbox_getenv(const char *name);
+extern "C" int nx_ab_phase;
+extern "C" int port_xbox_chain_passes(void)
+{
+    static signed char passes = -1;
+    if (passes < 0) {
+        const char *text = port_xbox_getenv("HALO3_XBOX_CHAIN_PASSES");
+        passes = text && text[0] >= '0' && text[0] <= '9' ? text[0] - '0' : 1;
+    }
+    return nx_ab_phase ? passes : 0;
+}
 // @address 0x664bf8 phys_powered_chain_lu_row
 extern "C" void phys_powered_chain_lu_row(phys_bool not_last_row,
     phys_chain_mat6_triple &triple, phys_3d_ang_motor_solver_info *motor_states, phys_mat6 &prev_offdiag_mat, phys_mat6 *&prev_upper_triple)
@@ -136,21 +210,30 @@ extern "C" void phys_powered_chain_lu_row(phys_bool not_last_row,
     phys_mat6 next_offdiag_mat(triple.m_mat_next_offdiag);
     phys_powered_chain_disable_this_motor(motor_states, not_last_row, &diag_mat, &next_offdiag_mat);
     phys_powered_chain_disable_next_motor(&motor_states->m_chain_broken, &prev_offdiag_mat);
-    phys_mat6_set_transpose(triple.m_lower, prev_offdiag_mat);
-    phys_mat6 tmp;
-    phys_mat6_set_mul(tmp, triple.m_lower, *prev_upper_triple);
-    triple.m_diagonal_inv = diag_mat;
-    phys_mat6_sub(triple.m_diagonal_inv, tmp);
+    // (the first link has none before it, and the last none after: nothing to take off, nothing to pass on)
+    if (prev_upper_triple == &prev_offdiag_mat) {
+        triple.m_lower.set_zero();
+        triple.m_diagonal_inv = diag_mat;
+    } else {
+        phys_mat6_set_transpose(triple.m_lower, prev_offdiag_mat);
+        phys_mat6 tmp;
+        chain_multiply(tmp, triple.m_lower, *prev_upper_triple);
+        const chain_v4 *d = chain_columns(diag_mat), *t = chain_columns(tmp);
+        chain_v4 *o = chain_columns(triple.m_diagonal_inv);
+        for (int i = 0; i < 12; i++)
+            o[i] = d[i] - t[i];
+    }
     for (int i = 0; i < 3; i++) {
         float &d0 = triple.m_diagonal_inv.m_blocks[0][0](i, i);
         float &d1 = triple.m_diagonal_inv.m_blocks[1][1](i, i);
         d0 = phys_powered_chain_util_max2(d0, 1.1920929e-07f);
         d1 = phys_powered_chain_util_max2(d1, 1.1920929e-07f);
     }
-    phys_mat6 diag_copy;
-    diag_copy = triple.m_diagonal_inv;
-    phys_mat6_set_invert(triple.m_diagonal_inv, diag_copy);
-    phys_mat6_set_mul(triple.m_upper, triple.m_diagonal_inv, next_offdiag_mat);
+    chain_invert(triple.m_diagonal_inv);
+    if (not_last_row)
+        chain_multiply(triple.m_upper, triple.m_diagonal_inv, next_offdiag_mat);
+    else
+        triple.m_upper.set_zero();
     prev_offdiag_mat = triple.m_mat_next_offdiag;
     prev_upper_triple = &triple.m_upper;
 }
@@ -187,6 +270,7 @@ extern "C" void phys_powered_chain_disable_motors(const phys_chain_solver_info &
     float max_excess = 0.0f;
     int child_idx = -1;
     int coord_idx = -1;
+    const bool all_at_once = port_xbox_chain_passes() != 0;
     phys_vec8 tmp;
     tmp.set_zero8();
     for (int i = info.m_constraint_count - 1; i >= 0; i--) {
@@ -198,6 +282,13 @@ extern "C" void phys_powered_chain_disable_motors(const phys_chain_solver_info &
                 float velocity = tmp.m_ang_half(k);
                 float a = -velocity + info.m_motors_state[i].m_motor_infos[k].m_min_substep_impulse * 1.05f;
                 float excess = phys_powered_chain_util_max2(velocity - info.m_motors_state[i].m_motor_infos[k].m_max_substep_impulse * 1.05f, a);
+                if (excess > 0.0f && all_at_once) {
+                    info.m_motors_state[i].set_chain_state(k, velocity > info.m_motors_state[i].m_motor_infos[k].m_max_substep_impulse ? 1 : 3);
+                    phys_powered_chain_set_impulse_vel(i, k, info.m_motors_state, info.m_vel_buffer);
+                    modified_child_constraint_idx = i;      // (the links are gone through from the last: ends as the first)
+                    modified_coord_idx = k;
+                    continue;
+                }
                 if (excess > max_excess) {
                     max_excess = excess;
                     child_idx = i;
@@ -283,6 +374,14 @@ extern "C" void phys_powered_chain_build_lu_matrix(int solver_constraint_count, 
             phys_powered_chain_next_off_diag(i, j, ang_jac, va, accums_base, chain_triples[i].m_mat_next_offdiag);
         else
             chain_triples[i].m_mat_next_offdiag.set_zero();
+        // (the fourth number of each column is no part of the matrix but goes through all its arithmetic: not whatever
+        // the memory held, which where it is a number too small to be normal costs the processor a hundred times as much)
+        static const chain_u4 three = { ~0u, ~0u, ~0u, 0u };
+        chain_v4 *d = chain_columns(chain_triples[i].m_mat_diag), *n = chain_columns(chain_triples[i].m_mat_next_offdiag);
+        for (int k = 0; k < 12; k++) {
+            d[k] = (chain_v4)((chain_u4)d[k] & three);
+            n[k] = (chain_v4)((chain_u4)n[k] & three);
+        }
     }
     for (i = 0; i < solver_constraint_count; i++) {
         phys_powered_chain_lu_row(
@@ -370,6 +469,15 @@ static __forceinline phys_simd_scalar chain_ang_dv0_user_tau_madd(const phys_2an
 extern "C" void phys_powered_chain_enable_motors(const phys_chain_solver_info &info, int &modified_child_constraint_idx,
     int &modified_coord_idx, float &impulse, phys_3d_ang_motor_solver_info *motor_states)
 {
+    // (nothing to take back where no motor was let go: as if looked through)
+    {
+        unsigned char let_go = 0;
+        for (int i = 0; i < info.m_constraint_count; i++)
+            let_go |= info.m_motors_state[i].m_chain_broken;
+        if (!(let_go & 0x15))
+            return;
+    }
+    const bool all_at_once = port_xbox_chain_passes() != 0;
     phys_vec8 *velocities = info.m_g_temp_buffer + 1;
     float max_excess = 0.0f;
     int child_idx = -1;
@@ -397,6 +505,8 @@ extern "C" void phys_powered_chain_enable_motors(const phys_chain_solver_info &i
         } else {
             tmp.set_zero8();
         }
+        if (!(info.m_motors_state[i].m_chain_broken & 0x15))
+            continue;
         phys_mat6 lower_transposed;
         if (prev_index >= 0)
             phys_mat6_set_transpose(lower_transposed, triple->m_mat_next_offdiag);
@@ -423,6 +533,15 @@ extern "C" void phys_powered_chain_enable_motors(const phys_chain_solver_info &i
                 float v = vel.m_ang_half(k);
                 if ((state == 3 && v <= dv) || (state == 1 && v >= dv)) {
                     float excess = fabsf(v - dv);
+                    if (all_at_once) {
+                        if (excess > 0.0f) {
+                            info.m_motors_state[ci].set_chain_state(k, 0);
+                            phys_powered_chain_restore_vel(ci, k, info, info.m_vel_buffer);
+                            modified_child_constraint_idx = ci;
+                            modified_coord_idx = k;
+                        }
+                        continue;
+                    }
                     if (excess > max_excess) {
                         max_excess = excess;
                         child_idx = ci;

@@ -247,6 +247,9 @@ void c_main_menu_screen_widget::update_main_menu()
                     menu->set_disabled_element(_main_menu_string_name, _main_menu_string_leave_game);
                 }
 #endif
+#ifdef PORT_XBOX // (and no Theater: nothing there plays a film back)
+                menu->set_disabled_element(_main_menu_string_name, _main_menu_string_theater);
+#endif
                 if (get_alpha_custom_games_disabled())
                     menu->set_disabled_element(_main_menu_string_name, _main_menu_string_multiplayer);
                 if (get_alpha_is_locked_down()) {

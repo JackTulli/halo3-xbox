@@ -471,6 +471,7 @@ namespace phys_solver
 }
 
 
+extern "C" int port_xbox_chain_passes(void);     // hkPoweredChainSolverUtil.cpp
 // @address 0x66e040
 extern "C" void phys_solver_powered_chain(const phys_solver_info& solver_info, const solver_step_temp& step_temp,
     phys_vel_accum* accum_array, phys_powered_chain_schema* jacobian_schema, phys_solver_elem_temp* elem_temp)
@@ -521,7 +522,31 @@ extern "C" void phys_solver_powered_chain(const phys_solver_info& solver_info, c
         }
     }
 
-    while (true)
+    // (port/xbox, build 102) all the motors to turn at once, then the chain factored once (hkPoweredChainSolverUtil.cpp)
+    const int port_passes = port_xbox_chain_passes();
+    if (port_passes)
+    {
+        phys_powered_chain_solve_vec_g(info, info.m_g_temp_buffer);
+        for (int turning_off = 0; turning_off < 2; turning_off++)
+        {
+            for (int pass = 0; pass < port_passes; pass++)
+            {
+                int first_link = -1;
+                int coordinate = -1;
+                float unused_impulse = 0.0f;
+                if (turning_off)
+                    phys_powered_chain_disable_motors(info, first_link, coordinate, unused_impulse, info.m_motors_state);
+                else
+                    phys_powered_chain_enable_motors(info, first_link, coordinate, unused_impulse, info.m_motors_state);
+                if (first_link < 0)
+                    break;
+                phys_powered_chain_update_lu(first_link, info.m_constraint_count, info.m_motors_state, info.m_chain_triples);
+                phys_powered_chain_solve_vec_g(info, info.m_g_temp_buffer);
+            }
+        }
+    }
+
+    while (!port_passes)
     {
         phys_powered_chain_solve_vec_g(info, info.m_g_temp_buffer);
         int modified_child_constraint_idx = -1;
@@ -540,7 +565,7 @@ extern "C" void phys_solver_powered_chain(const phys_solver_info& solver_info, c
         }
     }
 
-    while (true)
+    while (!port_passes)
     {
         phys_powered_chain_solve_vec_g(info, info.m_g_temp_buffer);
         int modified_child_constraint_idx = -1;

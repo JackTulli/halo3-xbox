@@ -1,0 +1,5 @@
+# noforge104.args (build 104), every 64 MB multiplayer map: Forge's own things (that program has no Forge): the monitor's HUD, the
+# one-way teleporter's sender, which no map places
+--drop=ui\chud\bitmaps\monitor_*
+--drop=ui\chud\bitmaps\scopes\monitor*
+--cut=objects\multi\teleporter_sender\teleporter_sender

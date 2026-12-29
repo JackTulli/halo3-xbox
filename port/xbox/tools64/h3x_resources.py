@@ -40,6 +40,7 @@ import time
 from collections import Counter, defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
 import h3x_alias  # noqa: E402
 import h3x_cut  # noqa: E402
 import h3x_geometry  # noqa: E402
@@ -47,14 +48,14 @@ import h3x_hash  # noqa: E402
 import h3x_lightmap  # noqa: E402
 import h3x_policy  # noqa: E402
 import h3x_terrain  # noqa: E402
+import h3x_relief  # noqa: E402
 import h3x_display  # noqa: E402
 import h3x_tint  # noqa: E402
 import h3x_textures  # noqa: E402
+import h3x_albedo  # noqa: E402  (build 98: ../tools, as h3x_display and h3x_tint)
 import h3x_tagpack  # noqa: E402
 import h3x_trim
-import h3x_objcut  # 64 MB: objects cut out (fit64)  # noqa: E402
-sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
-import h3x_albedo  # noqa: E402  (the 128 MB maps' baked albedos, port/xbox/tools: --albedo-bake)
+import h3x_objcut  # objects cut out (fit64; build 104: ../tools, as h3x_albedo)  # noqa: E402
 import h3x_particles  # noqa: E402  (the particles' palettes, port/xbox/tools)
 from h3x_map import HEADER_SIZE, MAXIMUM_FILE_SIZE, PAGE, MapError, MapFile  # noqa: E402
 
@@ -415,6 +416,7 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
     # (build 87, h3x_display.py) linear colour textures to the display's terms, before the bakes read them
     h3x_display.mark(m, textures, options, log)
     h3x_display.mark_fades(textures, options, log)
+    h3x_relief.prepare(m, textures, parts, retail, options, log)     # (build 98)
     h3x_terrain.prepare(m, textures, parts, retail, options, log)
     h3x_albedo.prepare(m, textures, parts, retail, options, log)
     cuts = h3x_cut.plan(m, textures, options, fixups)
@@ -1069,9 +1071,10 @@ def main():
                         help="linear colour textures (diffuse and detail maps with the curve 'linear'): as the retail "
                              "map has them (default), or taken to the display's terms and marked xRGB (h3x_display.py)")
     h3x_terrain.add_arguments(parser)
-    h3x_albedo.add_arguments(parser)
-    parser.set_defaults(albedo_bake="off")     # (the 64 MB maps are made without; recipes._LEAN128 turns it on)
+    h3x_relief.add_arguments(parser)
     h3x_tint.add_arguments(parser)
+    h3x_albedo.add_arguments(parser)    # (build 98)
+    parser.set_defaults(albedo_bake="off")     # (the 64 MB maps are made without; recipes._LEAN128 turns it on)
     h3x_objcut.add_arguments(parser)
     parser.add_argument("--ui-halve", type=int, default=0, metavar="N",
                         help="interface bitmaps are halved N more times after --ui-side, while their longer side is over 32 "
@@ -1138,6 +1141,9 @@ def main():
                         help="a larger limit for the colour maps (policy classes base and other) of the bitmap tags whose "
                              "name matches: a family of models by its path (--raise 'objects\\vehicles\\*=128'), whose "
                              "bump and other maps keep what their classes give them (may be repeated; the first match counts)")
+    parser.add_argument("--raise-alone", action="append", default=[], metavar="GLOB=N",
+                        help="the size of the bitmap tags whose name matches, on their own: a bitmap_data record they share "
+                             "with other textures follows those (may be repeated; the first match counts)")
     parser.add_argument("--one-level", action="append", default=[], metavar="GROUP",
                         help="(look64) a texture in the console's layout all of whose users are tags of these "
                              "groups (prt3, decs, lens, ...; commas or repeated) keeps level 0 alone where its "
@@ -1186,6 +1192,7 @@ def main():
         options.side = [(text.rsplit("=", 1)[0], "none" if text.rsplit("=", 1)[1] == "none" else int(text.rsplit("=", 1)[1]))
                         for text in options.side]
         options.raise_side = [(text.rsplit("=", 1)[0], int(text.rsplit("=", 1)[1])) for text in options.raise_side]
+        options.raise_alone = [(text.rsplit("=", 1)[0], int(text.rsplit("=", 1)[1])) for text in options.raise_alone]
         # (look64) --weapon-side GLOB=N
         options.weapon_side = [(text.rsplit("=", 1)[0], int(text.rsplit("=", 1)[1])) for text in options.weapon_side]
         # (look64) --one-level GROUP[,GROUP...]

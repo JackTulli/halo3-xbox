@@ -2231,6 +2231,7 @@ struct render_lights_state;
 // @address 0x73a15c g_render_method_submit_cached_definition_index
 // @address 0x73a184 g_water_interaction_last_time
 
+extern "C" void port_xbox_decals_seen_by(c_player_view *view);      // (port/xbox/override/tu/blamlibxbox/decals.cpp)
 // @address 0x745cd8 g_decal_distance_inverse
 // @address 0x825d8c g_water_camera_in_water
 // @address 0x832a84 g_main_render_gpu_fence
@@ -2427,7 +2428,10 @@ static struct
     unsigned char open[256];   // its last line test's answer
     long frames, drawn, tests;
     long cursor;           // the first entry to test next frame (the tests go round when there are more than 12)
+    long budget;           // (build 102) how many of the known ones a frame (HALO3_XBOX_FLARE_TESTS; 12 as build 101)
 } port_xbox_flares = { -1 };
+extern "C" int nx_ab_phase;
+bool cinematic_in_progress();
 
 static unsigned long port_xbox_flare_channel(float value)
 {
@@ -2441,7 +2445,12 @@ static void port_xbox_lens_flares_render(const render_camera *camera, long view_
     {
         const char *text = port_xbox_getenv("HALO3_XBOX_LENS_FLARES");
         port_xbox_flares.enabled = !(text && *text == '0');
-        xr_log("lens flares: %s (HALO3_XBOX_LENS_FLARES)", port_xbox_flares.enabled ? "drawn" : "not drawn");
+        text = port_xbox_getenv("HALO3_XBOX_FLARE_TESTS");
+        port_xbox_flares.budget = text && *text >= '0' && *text <= '9' ? atoi(text) : 12;
+        if (port_xbox_flares.budget < 1 || port_xbox_flares.budget > 12)
+            port_xbox_flares.budget = 12;
+        xr_log("lens flares: %s (HALO3_XBOX_LENS_FLARES), %ld lines tested a frame", port_xbox_flares.enabled ? "drawn" : "not drawn",
+            port_xbox_flares.budget);
     }
     if (!port_xbox_flares.enabled)
         return;
@@ -2453,6 +2462,7 @@ static void port_xbox_lens_flares_render(const render_camera *camera, long view_
         camera->window_pixel_bounds.y1 + camera->window_offset.y,
         c_rasterizer::render_globals.width, c_rasterizer::render_globals.height);
     long tests = 0, first = port_xbox_flares.cursor, next = -1;
+    const long budget = nx_ab_phase ? port_xbox_flares.budget : 12;
     for (long step = 0; step < 256; step++)
     {
         long index = (first + step) & 255;
@@ -2475,13 +2485,26 @@ static void port_xbox_lens_flares_render(const render_camera *camera, long view_
         float target = 1.0f;
         if (!(definition->occlusion_flags & 2))
         {
-            if (tests < 12 || port_xbox_flares.open[index] == 2)
+            real_vector3d offset;
+            offset.i = flare->position.x - camera->position.x;
+            offset.j = flare->position.y - camera->position.y;
+            offset.k = flare->position.z - camera->position.z;
+            float distance = sqrtf(offset.i * offset.i + offset.j * offset.j + offset.k * offset.k);
+            // (build 102) one that is not in the picture (more than 60 degrees from its middle) is not tested, and is new
+            // again when it comes into it
+            if (budget < 12 && distance > 2.0f &&
+                offset.i * camera->forward.i + offset.j * camera->forward.j + offset.k * camera->forward.k < 0.5f * distance)
             {
-                real_vector3d offset;
-                offset.i = flare->position.x - camera->position.x;
-                offset.j = flare->position.y - camera->position.y;
-                offset.k = flare->position.z - camera->position.z;
-                float distance = sqrtf(offset.i * offset.i + offset.j * offset.j + offset.k * offset.k);
+                port_xbox_flares.seen[index] = 0.0f;
+                port_xbox_flares.open[index] = 2;
+                continue;
+            }
+            // (build 110) a cutscene's far flares stand outside the level, behind the walls the player never passes: the
+            // falling Chief, the ships over Voi. They are seen as the scene was staged.
+            if (distance > 60.0f && cinematic_in_progress())
+                port_xbox_flares.open[index] = 1;
+            else if (tests < budget || (port_xbox_flares.open[index] == 2 && (budget == 12 || tests < 12)))
+            {
                 bool open = true;
                 if (distance > 0.2f)
                 {
@@ -2495,7 +2518,7 @@ static void port_xbox_lens_flares_render(const render_camera *camera, long view_
                 }
                 port_xbox_flares.open[index] = open ? 1 : 0;
                 tests++;
-                if (tests == 12)
+                if (tests == budget)
                     next = (index + 1) & 255;
             }
             target = port_xbox_flares.open[index] == 1 ? 1.0f : 0.0f;
@@ -2802,6 +2825,7 @@ void c_player_view::render()
     if (g_player_render_tuning.decal_distance != 0.0f)
     {
         g_decal_distance_inverse = 1.0f / g_player_render_tuning.decal_distance;
+        port_xbox_decals_seen_by(c_player_view::get_current());     // (build 102: decals.cpp, HALO3_XBOX_SMALL_DECALS)
         c_data_iterator<s_decals_cluster_request> iterator;
         iterator.m_iterator.absolute_index = -1;
         iterator.m_iterator.index = -1;

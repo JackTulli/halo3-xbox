@@ -53,6 +53,7 @@ __declspec(thread) game_time_globals_definition *game_time_globals;
 // The original Xbox: the console's limit of ticks a pass (the game's own is two) and its pace (port/xbox/src/nx_pace.c)
 extern "C" long xbox_pace_frame_ticks(void);
 extern "C" long xbox_pace_cutscene_ticks(void);
+extern "C" long xbox_probe_ticks(long time, long ticks);        // (a test aid: nx_pace.c)
 extern "C" void xbox_pace_frame(long game_time, int running, long ticks, int limited, long dropped_hundredths,
     long blank_microseconds);
 extern "C" void xbox_pace_tick(void);
@@ -610,6 +611,14 @@ bool game_time_update(float world_seconds_elapsed, float *game_seconds_elapsed_o
         }
         else
             game_ticks_leftover = game_ticks - (float)game_ticks_elapsed;
+        // (build 109; a test aid, HALO3_PROBE_HOLD) a cutscene stood still at a given tick
+        const long port_xbox_probe_ticks = xbox_probe_ticks(globals->time, game_ticks_elapsed);
+        if (port_xbox_probe_ticks != game_ticks_elapsed)
+        {
+            game_ticks_elapsed = port_xbox_probe_ticks;
+            game_ticks_leftover = 0.0f;
+            game_seconds_elapsed = (float)game_ticks_elapsed * globals->tick_length;
+        }
         result = true;
     }
     game_time_globals->leftover_ticks = game_ticks_leftover;

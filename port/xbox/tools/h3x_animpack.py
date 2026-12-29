@@ -2,8 +2,8 @@
 """Packs a converted map's animations into codec 9, losslessly (the same keys come back on the console), or with
 --lossy into codec 10 where that is smaller.
 
-    h3x_animpack.py <converted.map> <out.map> [--lossy DEGREES] [--salt-file FILE | --disc DIR] [--no-pack]
-                    [--no-share] [--report FILE]
+    h3x_animpack.py <converted.map> <out.map> [--lossy DEGREES] [--cutscene-factor F] [--span FRAMES] [--jobs N]
+                    [--salt-file FILE | --disc DIR] [--no-pack] [--no-share] [--report FILE]
 
 Halo 3's most used animation codec (3, "8-byte quantized rotation only") stores every animated bone's rotation in
 every frame as four 16-bit numbers. Most bones move little in one animation, so their numbers span a small range.
@@ -34,6 +34,7 @@ Codec 9 data (big-endian in the map, as all of it; the console's loader swaps it
 
 import argparse
 import hashlib
+import itertools
 import math
 import os
 import struct
@@ -177,9 +178,17 @@ def is_first_person(name):
     return "\\fp\\" in n or "\\fp_" in n or n.endswith("\\fp") or "first_person" in n
 
 
-def lossy_tolerances(name, degrees):
-    """(rotation degrees, translation world units, scale) for a graph: 0.1 degree goes with 0.5 mm and 0.002."""
+def is_cutscene(name):
+    n = name.lower()
+    return "cinematics" in n or "cutscene" in n
+
+
+def lossy_tolerances(name, degrees, cutscene=1.0):
+    """(rotation degrees, translation world units, scale) for a graph: 0.1 degree goes with 0.5 mm and 0.002. A cutscene's
+    graph has `cutscene` times that (--cutscene-factor: the camera is close, and stays on what it shows)."""
     f = 0.25 if is_first_person(name) else 1.0
+    if is_cutscene(name):
+        f *= cutscene
     return degrees * f, degrees * 5.0 / WORLD_UNIT_MM * f, degrees * 0.02 * f
 
 
@@ -233,15 +242,58 @@ def _lowest(values):
     return low
 
 
+SPAN = None      # (--span) the most frames between two kept keys: cutscenes run to thousands of frames
+_NATIVE = None
+
+
+def _native():
+    """The library $H3X_DEFLATE_LIB names where it has the greedy below (h3x_deflate.c), else None: the same keys, sooner."""
+    global _NATIVE
+    if _NATIVE is None:
+        _NATIVE = False
+        lib = h3x_hash._deflate_lib()
+        if lib is not None and hasattr(lib, "h3x_greedy_rotation"):
+            import ctypes as c
+            lib.h3x_greedy_rotation.restype = lib.h3x_greedy_linear.restype = c.c_int
+            lib.h3x_greedy_rotation.argtypes = [c.c_int, c.c_void_p, c.c_void_p, c.c_double, c.c_int, c.c_void_p]
+            lib.h3x_greedy_linear.argtypes = [c.c_int, c.c_int, c.c_void_p, c.c_void_p, c.c_double, c.c_int, c.c_void_p]
+            _NATIVE = lib
+    return _NATIVE or None
+
+
+def _flat(kind, rows):
+    return array(kind, itertools.chain.from_iterable(rows))
+
+
+def _greedy_rotation(keys, original, cos_full, decode_ok):
+    lib = _native()
+    if lib is None:
+        return _greedy(len(keys), decode_ok)
+    k, o, kept = _flat("f", keys), _flat("d", original), array("i", [0]) * (len(keys) + 1)
+    count = lib.h3x_greedy_rotation(len(keys), k.buffer_info()[0], o.buffer_info()[0], cos_full, SPAN or len(keys),
+                                    kept.buffer_info()[0])
+    return list(kept[:count])
+
+
+def _greedy_linear(keys, original, tolerance, components, decode_ok):
+    lib = _native()
+    if lib is None:
+        return _greedy(len(keys), decode_ok)
+    k, o, kept = _flat("f", keys), _flat("d", original), array("i", [0]) * (len(keys) + 1)
+    count = lib.h3x_greedy_linear(len(keys), components, k.buffer_info()[0], o.buffer_info()[0], tolerance,
+                                  SPAN or len(keys), kept.buffer_info()[0])
+    return list(kept[:count])
+
+
 def _greedy(frames, decode_ok):
     """The kept frames: from each kept one, as far ahead as decoding the frames between from the two ends is within
-    the tolerance (decode_ok(a, b))."""
+    the tolerance (decode_ok(a, b)), and at most SPAN frames."""
     kept = [0]
     a = 0
     while a < frames - 1:
         best = a + 1
         b = a + 2
-        while b < frames:
+        while b < frames and (SPAN is None or b - a <= SPAN):
             if not decode_ok(a, b):
                 break
             best = b
@@ -317,7 +369,12 @@ def _rotation_channel(raw, tol_deg):
                 return False
         return True
 
-    kept = _greedy(keys, decode_ok) if keys > 2 else list(range(keys))
+    if keys <= 2:
+        kept = list(range(keys))
+    elif SPAN is not None and all(row == raw[0] for row in raw):
+        kept = [0, keys - 1]        # (a bone that does not move)
+    else:
+        kept = _greedy_rotation(dq, orig_n, cos_full, decode_ok)
     k = [recon[f] for f in kept]
     minimums = [min(row[c] for row in k) for c in range(4)]
     stored = [[(row[c] - minimums[c]) >> shift for c in range(4)] for row in k]
@@ -365,7 +422,7 @@ def _linear_channel(values, tol, components):
 
     if not all(distance(recon[frame], frame) <= tol for frame in range(keys)):
         return None
-    kept = _greedy(keys, decode_ok) if keys > 2 else list(range(keys))
+    kept = _greedy_linear(recon, values, tol, components, decode_ok) if keys > 2 else list(range(keys))
     stored = [q[f] for f in kept]
     base = [min(row[c] for row in stored) for c in range(components)]
     # the grid starts at the smallest kept value
@@ -561,7 +618,7 @@ def new_data(name, members, data, options, stats):
                 stats["codec 3 animations"] += 1
                 packed = pack_section(section)
                 if options.lossy:
-                    lossy = lossy_section(section, lossy_tolerances(name, options.lossy), stats)
+                    lossy = lossy_section(section, lossy_tolerances(name, options.lossy, options.cutscene_factor), stats)
                     if lossy is not None and (packed is None or len(lossy) < len(packed)):
                         packed = lossy
                         stats["codec 10 (lossy)"] += 1
@@ -578,10 +635,22 @@ def new_data(name, members, data, options, stats):
     return out
 
 
-def _new_data(job):
-    """new_data() in a process of its own -> (its result, its counts)."""
+def _set_span(span):
+    global SPAN
+    SPAN = span
+
+
+def _pack_part(work):
+    """(--jobs) One part's new_data in a pool's process -> (its answer, its counts)."""
+    name, members, data, options = work
+    _set_span(options.span)
     stats = Counter()
-    return new_data(*job, stats), stats
+    return new_data(name, members, data, options, stats), stats
+
+
+def _add_counts(stats, more):
+    for key, value in more.items():
+        stats[key] = max(stats[key], value) if key.startswith("worst ") else stats[key] + value
 
 
 def place(members, blobs, share, stats, slots=None):
@@ -631,9 +700,13 @@ def main():
     parser.add_argument("--level", type=int, default=9)
     parser.add_argument("--lossy", type=float, default=0.0,
                         help="codec 10: degrees a bone may be off (0.1 = 0.1 degree, 0.5 mm; first person a quarter)")
-    parser.add_argument("--jobs", type=int, default=1, help="processes for the packing (the same bytes with any number)")
+    parser.add_argument("--cutscene-factor", type=float, default=1.0,
+                        help="with --lossy: a cutscene graph's tolerance, times this (0.25 = a quarter)")
+    parser.add_argument("--span", type=int, help="with --lossy: the most frames between two kept keys")
+    parser.add_argument("--jobs", type=int, default=1, help="processes (the same map whatever the number)")
     parser.add_argument("--report")
     options = parser.parse_args()
+    _set_span(options.span)
     options.keep_pages = True
     lines = []
 
@@ -667,22 +740,26 @@ def main():
         if part.tier != 0 or part.resource not in resources or part.length == 0:
             continue
         groups[resources[part.resource][1]].append(part)
-    jobs = [(part.name, resources[part.resource][0],
-             bytes(pages[part.new_page].data[part.new_offset:part.new_offset + part.length]), options)
-            for group in groups.values() for part in group]
-    if options.jobs > 1 and len(jobs) > 8:
-        import multiprocessing
-        with multiprocessing.Pool(options.jobs) as pool:
-            packed = pool.map(_new_data, jobs, chunksize=1)
-    else:
-        packed = [_new_data(job) for job in jobs]
-    for _, counts in packed:
-        for what, count in counts.items():
-            stats[what] = max(stats[what], count) if what.startswith("worst") else stats[what] + count
-    packed = iter(packed)
     merged = {}
+
+    def work():
+        for group in groups.values():
+            for part in group:
+                yield (part.name, resources[part.resource][0],
+                       pages[part.new_page].data[part.new_offset:part.new_offset + part.length], options)
+
+    pool = None
+    if options.jobs > 1:
+        import multiprocessing
+        pool = multiprocessing.Pool(options.jobs)
+        done = pool.imap(_pack_part, work(), 4)
+    else:
+        done = map(_pack_part, work())
     for table, group in groups.items():
-        blobs = {part.resource: next(packed)[0] for part in group}
+        blobs = {}
+        for part in group:
+            blobs[part.resource], counts = next(done)
+            _add_counts(stats, counts)
         stats["animation parts"] += len(group)
         stats["animation bytes before"] += sum(part.length for part in group)
         changed = any(old != new for b in blobs.values() for old, new, _ in b.values())
@@ -727,6 +804,9 @@ def main():
         for position, value in words.items():
             if merged.setdefault(position, value) != value:
                 raise MapError(f"{group[0].name}: two groups want one word of the tags different")
+    if pool is not None:
+        pool.close()
+        pool.join()
     tag_patches = sorted((position, value) for position, value in merged.items()
                          if bytes(m.tags[position:position + 4]) != value)
 

@@ -135,6 +135,9 @@ extern "C" { long port_xbox_drawing_bsp = -1; }
 #include "visibility/visibility_globals.h"
 #include "visibility/visibility_projections_and_volumes.h"
 #include "visibility/visibility_region_types.h"
+
+// (port/xbox, build 102: nx_pace.c) 1, down to 0.7 while the frames are slow
+extern "C" float nx_draw_ease;
 #endif
 
 struct s_render_cluster
@@ -2309,7 +2312,7 @@ void c_structure_renderer::render_decorators()
     const float distance_scale = g_player_render_tuning.decorator_distance_scale;
     if (distance_scale == 0.0f)
         return;
-    const float draw_distance_scale = port_config_draw_distance();
+    const float draw_distance_scale = port_config_draw_distance() * nx_draw_ease;    // (build 102)
 
     const real_point3d camera_position = c_player_view::get_current()->render_camera_state.position;
     const s_cluster_reference camera_cluster = scenario_cluster_reference_from_point(&camera_position);

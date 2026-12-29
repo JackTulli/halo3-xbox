@@ -1,0 +1,24 @@
+{"tiles": {
+  "out_road_detail": {"side": 512, "repeat": [12.0, 12.0], "maps": [["out_road_detail", 1]], "relief": [["out_road_detail_bump", 1, 1.0]], "flatten": 0.5},
+  "out_road_detail_": {"side": 512, "repeat": [12.0, 12.0], "maps": [["out_road_detail", 1]], "relief": [["out_road_cracks_detail_bump", 1, 1.0]], "flatten": 0.5},
+  "deadlock_ground_gravel_col_correct": {"side": 512, "repeat": [6.0, 6.0], "maps": [["deadlock_ground_gravel_col_correct", 1]], "relief": [["cracked_road_detail_bump", 1, 1.0]], "flatten": 0.5, "room": 2},
+  "lb_base_detail": {"side": 512, "repeat": [60.0, 60.0], "maps": [["lb_base_detail", 1]], "relief": [["lb_base_bump", 1, 1.0], ["masterchief_microbump", 2, 0.7]], "flatten": 0.5, "room": 2},
+  "lb_base_detail_": {"side": 512, "repeat": [50.0, 50.0], "maps": [["lb_base_detail", 1]], "relief": [["lb_crack_bump", 2, 1.0], ["lb_wet_detailbump", 2, 0.7]], "flatten": 0.5},
+  "lb_base_detail__": {"side": 512, "repeat": [80.0, 80.0], "maps": [["lb_base_detail", 1]], "relief": [["lb_wet_detailbump", 1, 0.7]], "flatten": 0.5},
+  "valley_grass_detail": {"side": 512, "repeat": [100.0, 200.0], "maps": [["valley_grass_detail", 1]], "relief": [["valley_grass_detail_bump", 1, 1.0]], "flatten": 0.5, "room": 2},
+  "out_rock_detail": {"side": 512, "repeat": [600.0, 1200.0], "maps": [["out_rock_detail", 1]], "relief": [["luma", 1, 1.0]], "flatten": 0.5},
+  "valley_dirt_detail": {"side": 512, "repeat": [150.0, 300.0], "maps": [["valley_dirt_detail", 1]], "relief": [["deadlock_ground_dirtroad_detail_bump", 1, 1.0]], "flatten": 0.5},
+  "hilltop_bush_detail": {"side": 512, "repeat": [30.0, 60.0], "maps": [["hilltop_bush_detail", 1]], "relief": [["luma", 1, 1.0]], "flatten": 0.5},
+  "deadlock_ground_grassdirt_detail": {"side": 512, "repeat": [40.0, 40.0], "maps": [["deadlock_ground_grassdirt_detail", 1]], "relief": [["deadlock_ground_dirtroad_bump", 1, 1.0]], "flatten": 0.5, "room": 2},
+  "lb_base_detail___": {"side": 512, "repeat": [75.0, 75.0], "maps": [["lb_base_detail", 1]], "relief": [["out_caverock_bump", 1, 1.0]], "flatten": 0.5},
+  "deadlock_ground_dirtroad_detail": {"side": 512, "repeat": [45.0, 45.0], "maps": [["deadlock_ground_dirtroad_detail", 1]], "relief": [["deadlock_ground_dirtroad_detail_bump", 1, 0.7]], "flatten": 0.5},
+  "voi_ground_burnt_sand_detail": {"side": 512, "repeat": [50.0, 100.0], "maps": [["voi_ground_burnt_sand_detail", 1]], "relief": [["luma", 1, 1.0]], "flatten": 0.5}
+ },
+ "materials": {
+  "out_roada": {"colour": [256, 256], "weights": [128, 128], "grain": ["deadlock_ground_gravel_col_correct", 6.0, 6.0], "under": [2], "layers": {"0": ["out_road_detail", 12.0, 12.0], "1": ["out_road_detail_", 12.0, 12.0]}},
+  "lakebed": {"colour": [512, 512], "weights": [256, 256], "grain": ["lb_base_detail", 60.0, 60.0], "under": [0], "layers": {"1": ["lb_base_detail_", 50.0, 50.0], "2": ["lb_base_detail__", 80.0, 80.0]}, "relief": {"2": [["lb_wet_bump", 25.0, 25.0, 0.8]]}},
+  "lakebed_b": {"colour": [512, 512], "weights": [256, 256], "grain": ["lb_base_detail", 60.0, 60.0], "under": [0], "layers": {"1": ["lb_base_detail_", 50.0, 50.0], "2": ["lb_base_detail__", 80.0, 80.0]}, "relief": {"2": [["lb_wet_bump", 25.0, 25.0, 0.8]]}},
+  "sams_club_a_01": {"colour": [256, 256], "weights": [128, 128], "grain": ["valley_grass_detail", 100.0, 200.0], "under": [0], "layers": {"1": ["out_rock_detail", 600.0, 1200.0], "2": ["valley_dirt_detail", 150.0, 300.0], "3": ["hilltop_bush_detail", 30.0, 60.0]}},
+  "workertown_land": {"colour": [512, 512], "weights": [256, 256], "grain": ["deadlock_ground_grassdirt_detail", 40.0, 40.0], "under": [0], "layers": {"1": ["lb_base_detail___", 75.0, 75.0], "2": ["deadlock_ground_dirtroad_detail", 45.0, 45.0]}, "relief": {"1": [["out_rock_detail_bump", 5.0, 5.0, 0.8]], "2": [["deadlock_ground_dirtroad_bump", 16.0, 16.0, 0.8]]}},
+  "workertown_land_ext_a": {"colour": [512, 512], "weights": [256, 256], "grain": ["deadlock_ground_grassdirt_detail", 40.0, 80.0], "under": [0], "layers": {"1": ["voi_ground_burnt_sand_detail", 50.0, 100.0], "2": ["deadlock_ground_dirtroad_detail", 30.0, 60.0]}, "relief": {"0": [["deadlock_ground_dirtroad_bump", 7.0, 14.0, 0.8]], "1": [["rock_cliff_smooth_bump", 28.0, 28.0, 0.8]], "2": [["deadlock_ground_dirtroad_bump", 6.0, 12.0, 0.8]]}}
+ }}

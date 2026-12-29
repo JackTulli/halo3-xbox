@@ -2,6 +2,7 @@
 #include "ai/firing_position_ref_inline.h"
 #include "game/game_time_inline.h"
 #include "game/game_time_inlines.h"
+#include "game/game_globals_inline.h"
 #include "memory/tls_globals.h"
 #include "ai/ai_player_tls.h"
 #include "game/players_globals_types.h"
@@ -3376,7 +3377,25 @@ static struct
     long tick;
     unsigned long this_tick;
     unsigned long updates, put_off, ticks, most;
+    // (build 102) HALO3_XBOX_AI_INPUT=1 (default; the campaign only): an actor that does not think this tick does not
+    // look itself over either (actor_input_update: where its head and body are, the water, what it rides, which way it
+    // looks). An actor that thinks always has just done so. 0: every actor every tick, as build 101
+    bool input_with_thought;
+    // HALO3_XBOX_AI_DRIVERS=2 (default; the campaign only): an actor that drives or flies thinks on every second tick while
+    // it is more than 12 world units from the players and has none aboard, and one tick less often past 40; a nearer one
+    // not on the first of two ticks that run before a frame. 1: on every tick, as build 101
+    long drivers;
+    // HALO3_XBOX_AI_SCRIPTED=1 (default; the campaign only): an actor that follows a script more than 20 world units from
+    // the players thinks on every second tick, but not while a cinematic plays; 0: on every tick, as build 101
+    bool scripted, scripts_wait;
+    unsigned long scripted_updates, driver_updates;
+    bool waiting[256];    // by actor slot: not looked over this tick
+    unsigned long spared;
 } s_port_xbox_ai;
+extern "C" int nx_ab_phase;     // (port/xbox/src/nx.h: 1, or the phase of an A/B run)
+extern "C" int nx_ticks_left;   // (build 102: nx_pace.c, the ticks still to run before the next frame is drawn)
+bool cinematic_in_progress();   // (cutscene/cinematics.h)
+extern "C" int nx_pace_strain;  // (build 102: nx_pace.c, HALO3_XBOX_GOVERNOR: 0 to 3, how slow the frames are)
 
 // a whole number of world units (the console's C library has no atof for the game's units: a stand-in would stop it)
 static float port_xbox_ai_distance_setting(const char *name, float fallback)
@@ -3411,6 +3430,13 @@ static void port_xbox_ai_begin()
             s_port_xbox_ai.longest = 60;
         if (s_port_xbox_ai.longest < s_port_xbox_ai.every)
             s_port_xbox_ai.longest = s_port_xbox_ai.every;
+        text = port_xbox_getenv("HALO3_XBOX_AI_INPUT");
+        s_port_xbox_ai.input_with_thought = !(text && text[0] == '0');
+        s_port_xbox_ai.drivers = (long)port_xbox_ai_distance_setting("HALO3_XBOX_AI_DRIVERS", 2.0f);
+        if (s_port_xbox_ai.drivers > 4)
+            s_port_xbox_ai.drivers = 4;
+        text = port_xbox_getenv("HALO3_XBOX_AI_SCRIPTED");
+        s_port_xbox_ai.scripted = !(text && text[0] == '0');
         s_port_xbox_ai.read = true;
         char line[300];
         snprintf(line, sizeof(line), "halo3-xbox: AI: throttled %s (%ld perception turns a tick), level of detail %s (every "
@@ -3425,6 +3451,7 @@ static void port_xbox_ai_begin()
     s_port_xbox_ai.tick = game_time_get();
     s_port_xbox_ai.this_tick = 0;
     s_port_xbox_ai.player_count = 0;
+    s_port_xbox_ai.scripts_wait = s_port_xbox_ai.scripted && nx_ab_phase && game_is_campaign() && !cinematic_in_progress();
     if (!s_port_xbox_ai.lod)
         return;
     c_data_iterator<player_datum> iterator;
@@ -3439,13 +3466,17 @@ static void port_xbox_ai_begin()
     }
 }
 
-// whether this actor thinks this tick
-static bool port_xbox_ai_updates_now(long actor_index, const actor_datum *actor)
+// whether this actor's turn to think is this tick
+static bool port_xbox_ai_turn(long actor_index, const actor_datum *actor)
 {
     bool now = true;
     if (s_port_xbox_ai.lod && actor->command_index == -1 && !actor->driver)
     {
-        long every = s_port_xbox_ai.every;
+        // (build 102: while the frames are slow, in the campaign, the steps of distance are shorter, a quarter and a half,
+        // and at the slowest two steps the nearest wait a tick or two more)
+        const long strain = nx_ab_phase && nx_pace_strain && game_is_campaign() ? nx_pace_strain : 0;
+        const float step = s_port_xbox_ai.step * (strain > 2 ? 0.4f : 1.0f - 0.25f * (float)strain);
+        long every = s_port_xbox_ai.every + (strain > 1 ? strain - 1 : 0);
         if (s_port_xbox_ai.player_count > 0)
         {
             float nearest = 1.0e30f;
@@ -3456,17 +3487,61 @@ static bool port_xbox_ai_updates_now(long actor_index, const actor_datum *actor)
                     nearest = distance;
             }
             // one tick more for each step of distance (squared distances: no square root)
-            float reach = s_port_xbox_ai.step;
+            float reach = step;
             while (every < s_port_xbox_ai.longest && nearest > reach * reach)
             {
                 every++;
-                reach += s_port_xbox_ai.step;
+                reach += step;
             }
         }
         // (spread over the ticks by the actor's slot: a crowd does not all think on the same tick)
         if (every > 1)
             now = ((s_port_xbox_ai.tick + DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index)) % every) == 0;
     }
+    else if (s_port_xbox_ai.lod && nx_ab_phase && !actor->friendly_player_in_vehicle && s_port_xbox_ai.player_count > 0 &&
+        (actor->command_index != -1 ? s_port_xbox_ai.scripts_wait : s_port_xbox_ai.drivers > 1 && game_is_campaign()))
+    {
+        float nearest = 1.0e30f;
+        for (short index = 0; index < s_port_xbox_ai.player_count; index++)
+        {
+            const float distance = distance_squared3d(&actor->position.body, &s_port_xbox_ai.players[index]);
+            if (distance < nearest)
+                nearest = distance;
+        }
+        long every = 1;
+        if (actor->command_index != -1)
+            every = nearest > 20.0f * 20.0f ? 2 : 1;
+        else if (nearest > 12.0f * 12.0f)
+            every = s_port_xbox_ai.drivers + (nearest > 40.0f * 40.0f ? 1 : 0);
+        else if (nx_ticks_left == 1)
+            now = false;
+        if (every > 1)
+            now = ((s_port_xbox_ai.tick + DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index)) % every) == 0;
+    }
+    return now;
+}
+
+// (build 102) whether this actor need not look itself over this tick: it will not think on it
+static bool port_xbox_ai_input_waits(long actor_index, const actor_datum *actor)
+{
+    unsigned long slot = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
+    if (slot >= sizeof(s_port_xbox_ai.waiting))
+        return false;
+    s_port_xbox_ai.waiting[slot] = s_port_xbox_ai.input_with_thought && nx_ab_phase && !actor->swarm && game_is_campaign() &&
+        !port_xbox_ai_turn(actor_index, actor);
+    if (s_port_xbox_ai.waiting[slot])
+        s_port_xbox_ai.spared++;
+    return s_port_xbox_ai.waiting[slot];
+}
+
+// whether this actor thinks this tick
+static bool port_xbox_ai_updates_now(long actor_index, const actor_datum *actor)
+{
+    const bool now = port_xbox_ai_turn(actor_index, actor);
+    if (now && actor->command_index != -1)
+        s_port_xbox_ai.scripted_updates++;
+    else if (now && actor->driver)
+        s_port_xbox_ai.driver_updates++;
     if (now)
         s_port_xbox_ai.updates++;
     else
@@ -3476,6 +3551,13 @@ static bool port_xbox_ai_updates_now(long actor_index, const actor_datum *actor)
     unsigned long slot = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
     if (slot < sizeof(s_port_xbox_ai.kept))
         s_port_xbox_ai.kept[slot] = !now && actor->perception_timeslice;
+    // (its look at itself was put off and it thinks after all: a script took it over since)
+    if (now && slot < sizeof(s_port_xbox_ai.waiting) && s_port_xbox_ai.waiting[slot])
+    {
+        g_updating_actor_index = actor_index;
+        actor_input_update(actor_index);
+        g_updating_actor_index = -1;
+    }
     return now;
 }
 
@@ -3501,11 +3583,14 @@ static void port_xbox_ai_end()
         return;
     if (s_port_xbox_ai.most)
     {
-        char line[200];
+        char line[320];
         snprintf(line, sizeof(line), "halo3-xbox: AI: in 300 ticks %lu actor updates, %lu put off (the level of detail), "
-            "at most %lu thinking actors a tick\n", s_port_xbox_ai.updates, s_port_xbox_ai.put_off, s_port_xbox_ai.most);
+            "at most %lu thinking actors a tick, %lu looks at themselves spared; of the updates %lu under a script, %lu drivers\n",
+            s_port_xbox_ai.updates, s_port_xbox_ai.put_off, s_port_xbox_ai.most, s_port_xbox_ai.spared,
+            s_port_xbox_ai.scripted_updates, s_port_xbox_ai.driver_updates);
         nx_print(line);
     }
+    s_port_xbox_ai.spared = s_port_xbox_ai.scripted_updates = s_port_xbox_ai.driver_updates = 0;
     s_port_xbox_ai.ticks = s_port_xbox_ai.updates = s_port_xbox_ai.put_off = s_port_xbox_ai.most = 0;
 }
 // ---- end PORT ----
@@ -3581,7 +3666,7 @@ void actors_update()
             } else if ((short)actor->behavior_mode > 0) {
                 long actor_index = iterator.index;
                 g_updating_actor_index = actor_index;
-                if (actor_general_update(actor_index))
+                if (actor_general_update(actor_index) && !port_xbox_ai_input_waits(actor_index, actor))   // PORT: HALO3_XBOX_AI_INPUT
                     actor_input_update(actor_index);
                 g_updating_actor_index = -1;
             }

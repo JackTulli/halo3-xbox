@@ -1478,11 +1478,25 @@ static __forceinline long *lights_cinematic_light_slot_new(s_cinematic_light_own
     return light_index;
 }
 
+extern "C" char *port_xbox_getenv(const char *name);   // (build 102: the cutscene light log below)
+extern "C" void xr_log(const char *format, ...);
 // @address 0x2b91e0 lights_set_cinematic_object_lighting
 void lights_set_cinematic_object_lighting(long object_index, long marker_name, long lighting_index, real_matrix4x3 *matrix)
 {
     s_cinematic_light_globals *cinematic = (s_cinematic_light_globals *)g_light_cinematic_globals_storage;
     const s_cinematic_lighting_definition *definition = (const s_cinematic_lighting_definition *)tag_get(0, lighting_index);
+    {
+        static long logging = -1;
+        if (logging < 0)
+        {
+            const char *text = port_xbox_getenv("HALO3_XBOX_UNLIT_LOG");
+            logging = text && text[0] == '1';
+        }
+        if (logging)
+            xr_log("cutscene lighting %lx for object %lx: own light x%ld, %ld lights over it, %ld lamps", (unsigned long)lighting_index,
+                (unsigned long)object_index, (long)(definition->scale * 1000.0f), (long)definition->sh_light_count,
+                (long)definition->attachment_count);
+    }
     if (definition->sh_light_count > 0 || definition->scale != 1.0f) {
         long entry_index = lights_find_cinematic_object_entry(cinematic, object_index, true);
         if (entry_index != -1)

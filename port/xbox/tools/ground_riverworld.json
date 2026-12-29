@@ -1,0 +1,25 @@
+{"tiles": {
+  "dirt":      {"side": 512, "repeat": [70, 140], "maps": [["riverworld_ground_dirt", 1]], "relief": [["riverworld_ground_dirt_bump", 1, 1.0]], "flatten": 0.6},
+  "grass":     {"side": 512, "repeat": [70, 140], "maps": [["riverworld_ground_grass", 1]], "relief": [["riverworld_ground_grass_bump", 1, 1.2]], "flatten": 0.6},
+  "grassrock": {"side": 512, "repeat": [70, 140], "maps": [["riverworld_ground_grassrock", 1]], "relief": [["riverworld_ground_grassrock_bump", 1, 1.0]], "flatten": 0.6},
+  "rock":      {"side": 1024, "room": 2, "repeat": [15, 30], "maps": [["cliff_rock_base", 1], ["cliff_rock_detail", 10]], "relief": [["cliff_rock_bump", 1, 1.0], ["riverworld_rock_granite_bump", 4, 0.7]], "flatten": 0.2},
+  "snow":      {"side": 256, "repeat": [70, 140], "maps": [["snow_crunchy_dif", 1]], "relief": [["snow_alt_bump", 1, 1.6]], "flatten": 0.5},
+  "riverrock": {"side": 512, "repeat": [70, 140], "maps": [["riverworld_ground_riverrock_dif", 1]], "relief": [["riverworld_ground_riverrock_bump", 1, 1.0]], "flatten": 0.5},
+  "riversand": {"side": 256, "repeat": [50, 100], "maps": [["riverworld_ground_riversand_dif", 3], ["riverworld_rock_granite_detail", 1]], "relief": [["sand_ripple2_bump", 2, 1.0]], "flatten": 0.5},
+  "brownrock": {"side": 512, "repeat": [33, 33], "sharp": 0.7, "maps": [["cliff_rock_base_brown", 1], ["cliff_rock_detail", 4]], "relief": [["cliff_rock_bump_detail", 1, 1.0]], "flatten": 0.3},
+  "fluffy":    {"side": 256, "repeat": [15, 30], "maps": [["snow_fluffy", 1]], "relief": [["snow_alt_bump", 1, 1.3]], "flatten": 0.5}
+ },
+ "materials": {
+  "riverworld_ground": {"colour": [512, 1024], "weights": [256, 512], "grain": "rock", "under": [3],
+                 "layers": {"0": "dirt", "1": "grass", "2": "grassrock"}},
+  "riverworld_ground_snow": {"colour": [256, 512], "weights": [256, 512], "grain": "snow", "under": [3],
+                 "layers": {"1": "grass", "2": "grassrock"}},
+  "riverworld_ground_water": {"colour": [256, 512], "weights": [256, 512], "grain": "rock", "under": [3],
+                 "layers": {"0": "riverrock", "1": "riversand"}},
+  "riverworld_ground_cliff": {"colour": [256, 512], "weights": [256, 512], "grain": ["rock", 8, 16], "under": [0],
+                 "layers": {"2": "fluffy", "3": "fluffy"}},
+  "riverworld_cliff_blend": {"colour": [512, 512], "weights": [256, 256], "grain": "brownrock", "under": [1],
+                 "layers": {"0": ["rock", 4, 4], "2": ["fluffy", 55, 55]}},
+  "riverworld_distant": {"colour": [256, 512], "weights": [128, 256], "grain": ["rock", 20, 40], "under": [],
+                 "layers": {"0": ["rock", 20, 40], "1": ["grassrock", 40, 80], "2": ["fluffy", 40, 80]}}
+ }}

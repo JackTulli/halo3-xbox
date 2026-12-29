@@ -40,14 +40,17 @@ alone: under an hour and 3 GB). No game data comes with it.
   Xbox 360: every third tick near you and less often farther away (`HALO3_XBOX_AI_EVERY`, `_STEP`, `_MOST`,
   `_PERCEPTION` and `_LOD` in `halo3-xbox.txt` change it; `HALO3_XBOX_AI_LOD=0` gives every actor every tick).
 - **Stock 64 MB consoles**: the main menu and multiplayer maps (Valhalla, Epitaph, Last Resort, Snowbound...) with
-  smaller textures. A few features are cut to fit. Seven campaign levels fit too: Arrival,
-  Sierra 117, The Ark, The Covenant, Cortana, Halo and the Epilogue. The game keeps a file of about 104 MB on `E:`
+  smaller textures. A few features are cut to fit. Every campaign level fits too. The game keeps a file of about 104 MB on `E:`
   (`halo3x.swp`, in the folder with its saves) for what does not fit in memory.
-  [port/xbox/SMALL_CONSOLE.md](port/xbox/SMALL_CONSOLE.md) has the details. This build lives on the
-  [`xbox-64mb`](https://github.com/JackTulli/halo3-xbox/tree/xbox-64mb) branch.
+  [port/xbox/SMALL_CONSOLE.md](port/xbox/SMALL_CONSOLE.md) has the details.
 - **Rendering**: the renderer in [port/xbox/render](port/xbox/render) is an NV2A renderer fed from the game's own
   data. It uses baked lightmaps, simplified shaders, Halo CE-sized textures, particles, water and skies. It renders
   at 640x480 with 480p and 16:9, and has a field-of-view setting.
+- **Controls**: all six button layouts and four stick layouts of Halo 3, with the bumpers on the WHITE (left) and BLACK
+  (right) buttons, and Halo 2's four layouts with places for equipment and for a second weapon. They are under Settings >
+  Game Controls, in the main menu and in the pause menu, and so is the field of view (60 to 110 degrees).
+- **Speed**: far people, vehicles and their pilots move and think less often, and more so while frames are slow
+  ([port/xbox/notes/MEMORY_AND_SPEED.md](port/xbox/notes/MEMORY_AND_SPEED.md)). There is no Theater.
 - **Sound**: XMA is transcoded offline into sound banks (`.h3s`) that the console streams.
 - **Reflections**: weapons, vehicles and Spartans mirror the level's own cube maps, made small offline (`.h3c`), and
   have highlights (`HALO3_XBOX_OBJECT_SPECULAR` in `halo3-xbox.txt`: per cent, `0` turns both off).
