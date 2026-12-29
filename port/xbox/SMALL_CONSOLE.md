@@ -1595,3 +1595,8 @@ emulator has the console's. The stop's report now gives what all the required pa
   (`port_recent_player`), and the SlopBox Live screen lists the last 32 for an invite, also those who are nobody's friend; kept in
   `T:\sbl_recent.txt`, for one server. A guest is told by the XUID (the headers' `client.guest` is the right to use the file share).
   An invite the server refuses, a 404 too, no longer turns the invites off: that may be the player, not the route.
+- **Find a player.** The game's own routes have no search, so `port_live_find_players` (live.c) reads the links of the website's
+  (`GET /players?q=`, which is refused with `Accept: application/json`), and the XUID from the player's page there when one is invited
+  or added. It fails if the site changes its links; slopbox_server.py serves the same ones. 88 KB of the kernel's memory for a moment.
+  X adds a friend (`POST /xlive/v1/friends`): slopboxlive.com has the route, but what it wants in the body is **not known** (it gets
+  `xuid` and `gamertag`), nor whether the other player must agree; the screen and the log show its answer. Not tried there yet.

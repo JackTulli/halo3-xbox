@@ -26,7 +26,8 @@ party's host. The server knows the console by player 1's account.
 The recent players are the Xbox 360 Guide's: whoever was in a lobby with this
 console's players, the last one first, to be invited without being a friend.
 The game names them (port/probe/extra/invite_lobby.cpp, port_recent_player);
-they are kept on the hard disk (T:\sbl_recent.txt).
+they are kept on the hard disk (T:\sbl_recent.txt). Any other player is found
+by name, through the search of the server's website.
 
 It is XAM's Guide as far as the game is concerned: guide_button (BACK and
 START together: xbox_runtime.c makes them the Guide button the console's
@@ -108,6 +109,7 @@ enum
 	ACT_OK,                /* a message's button */
 	ACT_FRIENDS,           /* arg: the friends page or the recent players', the list read again */
 	ACT_INVITE,            /* arg: the friend */
+	ACT_FIND,              /* the keyboard, for a player's name */
 	ACT_JOIN               /* arg: the invite, counted from the oldest */
 };
 
@@ -156,6 +158,7 @@ static struct
 	/* the keyboard */
 	char entry[NX_LIVEUI_TEXT_MAX + 1];
 	int limit, caps, key, goal_column;
+	int finding;                        /* the entry is a player to find, not a new gamertag */
 	/* the game's question (XShowKeyboardUI): where its answer goes; no overlapped: the entry is a gamertag */
 	struct xoverlapped *asked;
 	unsigned short *asked_result;
@@ -176,7 +179,7 @@ static struct
 	struct account imports[IMPORTS_LISTED];
 	int import_count;
 	int remove_index;
-	port_live_friend friends[FRIENDS_LISTED];  /* the friends page's or the recent players' (online: -1 not known;
+	port_live_friend friends[FRIENDS_LISTED];  /* the page's: friends, recent players or those found (online: -1 not known;
 	                                              reserved: invited from here) */
 	int friend_count, friends_reading;
 	port_invite invites[PORT_INVITE_INBOX];    /* newest first, as of build_items */
@@ -536,6 +539,7 @@ static void build_items(void)
 				item_add("Friends", port_invite_current_lobby(NULL, NULL) ? "invite to your party" : "",
 					NX_LIVEUI_ITEM_ACTION, 1, ACT_FRIENDS, NX_LIVEUI_PAGE_FRIENDS);
 				item_add("Recent players", "", NX_LIVEUI_ITEM_ACTION, 1, ACT_FRIENDS, NX_LIVEUI_PAGE_RECENT);
+				item_add("Find a player", "", NX_LIVEUI_ITEM_ACTION, 1, ACT_FIND, 0);
 			}
 			item_add("Switch account", "", NX_LIVEUI_ITEM_ACTION, saved > 1, ACT_ACCOUNTS, 0);
 			item_add("Create a new account", "", NX_LIVEUI_ITEM_ACTION, 1, ACT_CREATE, 0);
@@ -597,16 +601,20 @@ static void build_items(void)
 		break;
 	case NX_LIVEUI_PAGE_FRIENDS:
 	case NX_LIVEUI_PAGE_RECENT:
+	case NX_LIVEUI_PAGE_FOUND:
 		for (i = 0; i < ui.friend_count; i++)
 		{
 			const port_live_friend *f = &ui.friends[i];
 			const int here = in_lobby(f->xuid);
 
 			item_add(f->gamertag, here ? "in your party" : f->reserved ? "invited" : f->online > 0 ? "online" :
-				f->online ? "" : "offline", NX_LIVEUI_ITEM_ACCOUNT, !here && f->online &&
-				port_invite_current_lobby(NULL, NULL), ACT_INVITE, i);
+				f->online ? "" : "offline", NX_LIVEUI_ITEM_ACCOUNT, ui.page != NX_LIVEUI_PAGE_FRIENDS ||
+				(!here && f->online && port_invite_current_lobby(NULL, NULL)), ACT_INVITE, i);
 		}
-		item_add("Look again", "", NX_LIVEUI_ITEM_ACTION, !ui.friends_reading, ACT_FRIENDS, ui.page);
+		if (ui.page == NX_LIVEUI_PAGE_FOUND)
+			item_add("Find another player", "", NX_LIVEUI_ITEM_ACTION, 1, ACT_FIND, 0);
+		else
+			item_add("Look again", "", NX_LIVEUI_ITEM_ACTION, !ui.friends_reading, ACT_FRIENDS, ui.page);
 		break;
 	default:
 		break;
@@ -932,18 +940,25 @@ void port_recent_player(unsigned long long xuid, const unsigned short *name)
 
 /* ---------- friends and invites (HTTP: on the Live worker) */
 
-/* a note of the friends page's or the recent players', while it is still there */
+/* a page of players: friends, those met lately, those found */
+static int players_page(void)
+{
+	return ui.page == NX_LIVEUI_PAGE_FRIENDS || ui.page == NX_LIVEUI_PAGE_RECENT || ui.page == NX_LIVEUI_PAGE_FOUND;
+}
+
+/* a note of such a page's, while it is still there */
 static void friends_note(int kind, const char *text)
 {
-	if (ui.showing && (ui.page == NX_LIVEUI_PAGE_FRIENDS || ui.page == NX_LIVEUI_PAGE_RECENT))
+	if (ui.showing && players_page())
 		notice(kind, text);
 }
 
+static port_live_friend answer[FRIENDS_LISTED];     /* the server's (the worker runs one job at a time) */
+
 static void friends_job(const void *data)
 {
-	static port_live_friend list[FRIENDS_LISTED];   /* (the worker runs one job at a time) */
 	unsigned int count = 0;
-	const int result = port_live_friends(list, FRIENDS_LISTED, &count);
+	const int result = port_live_friends(answer, FRIENDS_LISTED, &count);
 	char text[64];
 	int i, j;
 
@@ -957,18 +972,15 @@ static void friends_job(const void *data)
 		{
 			for (j = 0; result == 0 && j < (int)count; j++)
 			{
-				if (list[j].xuid == ui.friends[i].xuid)
-					ui.friends[i].online = list[j].online;
+				if (answer[j].xuid == ui.friends[i].xuid)
+					ui.friends[i].online = answer[j].online;
 			}
 		}
 	}
-	else
-	{
-		ui.friend_count = result == 0 ? (int)count : 0;
-		memcpy(ui.friends, list, sizeof(list[0]) * ui.friend_count);
-	}
 	if (ui.page == NX_LIVEUI_PAGE_FRIENDS)
 	{
+		ui.friend_count = result == 0 ? (int)count : 0;
+		memcpy(ui.friends, answer, sizeof(answer[0]) * ui.friend_count);
 		ui.selection = 0;               /* the first friend, not "Look again" */
 		ui.selected_action = ACT_NONE;
 		friends_note(result ? NX_LIVEUI_NOTE_ERROR : NX_LIVEUI_NOTE_INFO,
@@ -985,16 +997,83 @@ static void friends_job(const void *data)
 	log_line(text);
 }
 
+/* the players of a name (data) */
+static void find_job(const void *data)
+{
+	const char *name = data;
+	unsigned int count = 0;
+	const int result = port_live_find_players(name, answer, FRIENDS_LISTED, &count);
+	char text[160];
+
+	if (result)
+		copy(text, sizeof(text), result == PORT_LIVE_UNSUPPORTED ? "This server has no search for players." :
+			"The players could not be searched: SlopBox Live did not answer.");
+	else if (!count)
+		snprintf(text, sizeof(text), "Nobody on SlopBox Live is called %s.", name);
+	else
+		copy(text, sizeof(text), count < FRIENDS_LISTED ? "" : "There are more. Type more of the name to find them.");
+	lock();
+	if (ui.page == NX_LIVEUI_PAGE_FOUND)
+	{
+		ui.friend_count = (int)count;
+		memcpy(ui.friends, answer, sizeof(answer[0]) * count);
+		ui.selection = 0;
+		ui.selected_action = ACT_NONE;
+		friends_note(result ? NX_LIVEUI_NOTE_ERROR : NX_LIVEUI_NOTE_INFO, text);
+	}
+	unlock();
+	snprintf(text, sizeof(text), "players called %s: %u (result %d), the first %s", name, count, result,
+		count ? answer[0].gamertag : "none");
+	log_line(text);
+}
+
+/* a player found has no XUID yet: their page on the website has it */
+static int known(port_live_friend *who)
+{
+	return who->xuid ? 0 : port_live_player_xuid(who->gamertag, &who->xuid);
+}
+
+static void add_job(const void *data)
+{
+	port_live_friend who = *(const port_live_friend *)data;
+	unsigned int count = 0, i;
+	char text[160], detail[96] = "";
+	int result = known(&who);
+
+	if (result == 0)
+		result = port_live_friend_add(who.xuid, who.gamertag, detail, sizeof(detail));
+	if (result == 0)
+	{
+		/* added at once, or asked first: the list tells */
+		port_live_friends(answer, FRIENDS_LISTED, &count);
+		for (i = 0; i < count && answer[i].xuid != who.xuid; i++)
+			;
+		snprintf(text, sizeof(text), i < count ? "%s is on your friends list now." :
+			"SlopBox Live took your friend request to %s.", who.gamertag);
+	}
+	else if (result == PORT_LIVE_REFUSED)
+		snprintf(text, sizeof(text), "SlopBox Live did not add %s: %s", who.gamertag, detail[0] ? detail :
+			"no reason given.");
+	else
+		snprintf(text, sizeof(text), "%s was not added: SlopBox Live did not answer.", who.gamertag);
+	lock();
+	friends_note(result ? NX_LIVEUI_NOTE_ERROR : NX_LIVEUI_NOTE_GOOD, text);
+	unlock();
+	log_line(text);
+}
+
 static void invite_job(const void *data)
 {
-	const port_live_friend *to = data;
+	port_live_friend who = *(const port_live_friend *)data, *to = &who;
 	port_invite_lobby lobby;
 	const char *why = "";
 	const int lobby_there = port_invite_current_lobby(&lobby, &why);
-	const int result = lobby_there ? port_live_invite_send(to->xuid, lobby.session, lobby.session_class) : -1;
+	int result = lobby_there ? known(to) : -1;
 	char text[160];
 	int i;
 
+	if (result == 0)
+		result = port_live_invite_send(to->xuid, lobby.session, lobby.session_class);
 	if (result == 0)
 		snprintf(text, sizeof(text), "Invited %s to your party.", to->gamertag);
 	else if (result == PORT_LIVE_REFUSED)
@@ -1005,7 +1084,7 @@ static void invite_job(const void *data)
 			"This server delivers no invites." : "The invite was not sent: SlopBox Live did not answer.");
 	lock();
 	for (i = 0; i < ui.friend_count && result == 0; i++)
-		ui.friends[i].reserved |= ui.friends[i].xuid == to->xuid;
+		ui.friends[i].reserved |= same_name(ui.friends[i].gamertag, to->gamertag);
 	friends_note(result ? NX_LIVEUI_NOTE_ERROR : NX_LIVEUI_NOTE_GOOD, text);
 	unlock();
 	log_line(text);
@@ -1337,8 +1416,22 @@ static void entry_delete(void)
 	ui.caps = n <= 1 || ui.entry[n - 2] == ' ' || ui.asked_tag;
 }
 
-/* what pressing A on the keyboard's DONE does: trims the name and asks to confirm */
-static void keyboard_done(void)
+/* the work an action needs outside the lock */
+enum { WORK_NONE, WORK_SIGN_IN, WORK_CREATE, WORK_IMPORT, WORK_SCAN_IMPORTS, WORK_SIGN_OUT, WORK_REMOVE,
+	WORK_RESCAN, WORK_FRIENDS, WORK_FIND, WORK_ADD, WORK_INVITE, WORK_JOIN };
+
+struct work
+{
+	int kind;
+	unsigned long user;
+	char gamertag[32], path[PATH_SIZE], from[PATH_SIZE];
+	int slot;
+	port_live_friend friend_;
+	struct join join;
+};
+
+/* what pressing A on the keyboard's DONE does: trims the name and asks to confirm, or looks for the player */
+static void keyboard_done(struct work *work)
 {
 	int n = (int)strlen(ui.entry);
 
@@ -1359,6 +1452,18 @@ static void keyboard_done(void)
 		notice(NX_LIVEUI_NOTE_ERROR, "Type a gamertag first.");
 		return;
 	}
+	if (ui.finding)
+	{
+		char text[64];
+
+		snprintf(text, sizeof(text), "Looking for %s...", ui.entry);
+		ui.friend_count = 0;
+		go(NX_LIVEUI_PAGE_FOUND);
+		notice(NX_LIVEUI_NOTE_INFO, text);
+		work->kind = WORK_FIND;
+		copy(work->gamertag, sizeof(work->gamertag), ui.entry);
+		return;
+	}
 	notice(NX_LIVEUI_NOTE_INFO, "");
 	ui.notice_kind = NX_LIVEUI_NOTE_NONE;
 	go(NX_LIVEUI_PAGE_CONFIRM);
@@ -1368,7 +1473,7 @@ static void keyboard_start(void)
 {
 	ui.entry[0] = 0;
 	ui.limit = NX_LIVEUI_GAMERTAG_MAX;
-	ui.asked_tag = ui.marked = 0;
+	ui.asked_tag = ui.marked = ui.finding = 0;
 	ui.caps = 1;
 	ui.key = 0;
 	ui.goal_column = 0;
@@ -1465,20 +1570,6 @@ static void back(void)
 	}
 }
 
-/* the work an action needs outside the lock */
-enum { WORK_NONE, WORK_SIGN_IN, WORK_CREATE, WORK_IMPORT, WORK_SCAN_IMPORTS, WORK_SIGN_OUT, WORK_REMOVE,
-	WORK_RESCAN, WORK_FRIENDS, WORK_INVITE, WORK_JOIN };
-
-struct work
-{
-	int kind;
-	unsigned long user;
-	char gamertag[32], path[PATH_SIZE], from[PATH_SIZE];
-	int slot;
-	port_live_friend friend_;
-	struct join join;
-};
-
 /* the friends page, its list being read; or the recent players', who is online being asked */
 static void friends_start(struct work *work, int page)
 {
@@ -1518,6 +1609,26 @@ static void answer_invite(struct work *work, int arg, int accept)
 	work->join.accept = accept;
 	if (accept)
 		close_locked();
+}
+
+/* a player of the page's list invited, or added to the friends */
+static void about_player(struct work *work, int kind, int arg)
+{
+	char text[96];
+
+	if (arg < 0 || arg >= ui.friend_count)
+		return;
+	if (kind == WORK_INVITE && in_lobby(ui.friends[arg].xuid))
+	{
+		snprintf(text, sizeof(text), "%s is in your party.", ui.friends[arg].gamertag);
+		notice(NX_LIVEUI_NOTE_INFO, text);
+		return;
+	}
+	work->kind = kind;
+	work->friend_ = ui.friends[arg];
+	snprintf(text, sizeof(text), kind == WORK_ADD ? "Adding %s to your friends..." : "Inviting %s...",
+		work->friend_.gamertag);
+	notice(NX_LIVEUI_NOTE_INFO, text);
 }
 
 static void choose(struct work *work)
@@ -1598,12 +1709,12 @@ static void choose(struct work *work)
 	case ACT_FRIENDS:
 		friends_start(work, arg);
 		break;
+	case ACT_FIND:
+		keyboard_start();
+		ui.finding = 1;
+		break;
 	case ACT_INVITE:
-		if (arg >= 0 && arg < ui.friend_count)
-		{
-			work->kind = WORK_INVITE;
-			work->friend_ = ui.friends[arg];
-		}
+		about_player(work, WORK_INVITE, arg);
 		break;
 	case ACT_JOIN:
 		answer_invite(work, arg, 1);
@@ -1613,7 +1724,7 @@ static void choose(struct work *work)
 	}
 }
 
-static void keyboard_press(void)
+static void keyboard_press(struct work *work)
 {
 	char code = nx_liveui_keys[ui.key].code;
 
@@ -1629,7 +1740,7 @@ static void keyboard_press(void)
 		back();
 		break;
 	case NX_LIVEUI_KEY_DONE:
-		keyboard_done();
+		keyboard_done(work);
 		break;
 	default:
 		entry_add(code);
@@ -1649,6 +1760,12 @@ static void do_work(const struct work *work)
 		break;
 	case WORK_FRIENDS:
 		port_live_post(friends_job, NULL, 0);
+		break;
+	case WORK_FIND:
+		port_live_post(find_job, work->gamertag, sizeof(work->gamertag));
+		break;
+	case WORK_ADD:
+		port_live_post(add_job, &work->friend_, sizeof(work->friend_));
 		break;
 	case WORK_INVITE:
 		port_live_post(invite_job, &work->friend_, sizeof(work->friend_));
@@ -1875,7 +1992,7 @@ void guide_controller(unsigned long user, unsigned short buttons, unsigned char 
 		if (fire)
 			keyboard_move(dir);
 		if (pressed & PORT_XINPUT_A)
-			keyboard_press();
+			keyboard_press(&work);
 		else if (pressed & PORT_XINPUT_B)
 			back();
 		else if (pressed & PORT_XINPUT_X)
@@ -1883,7 +2000,7 @@ void guide_controller(unsigned long user, unsigned short buttons, unsigned char 
 		else if (pressed & 0x8000u)            /* Y */
 			entry_add(' ');
 		else if (pressed & PORT_XINPUT_START)
-			keyboard_done();
+			keyboard_done(&work);
 		if (trigger_pressed)
 			ui.caps = !ui.caps;
 	}
@@ -1898,6 +2015,8 @@ void guide_controller(unsigned long user, unsigned short buttons, unsigned char 
 			back();
 		else if ((pressed & PORT_XINPUT_X) && ui.selected_action == ACT_JOIN)
 			answer_invite(&work, ui.selected_arg, 0);
+		else if ((pressed & PORT_XINPUT_X) && ui.selected_action == ACT_INVITE && ui.page != NX_LIVEUI_PAGE_FRIENDS)
+			about_player(&work, WORK_ADD, ui.selected_arg);
 		else if ((pressed & PORT_XINPUT_X) && ui.page == NX_LIVEUI_PAGE_ACCOUNTS && ui.item_count &&
 			ui.actions[ui.selection] == ACT_SIGN_IN)
 		{
@@ -2041,8 +2160,10 @@ int nx_liveui_view(struct nx_liveui_view *view)
 			copy(view->subtitle, sizeof(view->subtitle), "The SlopBox Live accounts kept on this console");
 			break;
 		case NX_LIVEUI_PAGE_KEYBOARD:
-			copy(view->title, sizeof(view->title), ui.asked ? ui.asked_title : "Create an account");
-			copy(view->subtitle, sizeof(view->subtitle), ui.asked ? ui.asked_text :
+			copy(view->title, sizeof(view->title), ui.asked ? ui.asked_title : ui.finding ? "Find a player" :
+				"Create an account");
+			copy(view->subtitle, sizeof(view->subtitle), ui.asked ? ui.asked_text : ui.finding ?
+				"Type a gamertag, or a part of one" :
 				"Choose a gamertag: 1 to 15 letters, digits or spaces");
 			break;
 		case NX_LIVEUI_PAGE_CONFIRM:
@@ -2072,10 +2193,12 @@ int nx_liveui_view(struct nx_liveui_view *view)
 			break;
 		case NX_LIVEUI_PAGE_FRIENDS:
 		case NX_LIVEUI_PAGE_RECENT:
+		case NX_LIVEUI_PAGE_FOUND:
 		{
 			const char *why;
 
-			copy(view->title, sizeof(view->title), ui.page == NX_LIVEUI_PAGE_FRIENDS ? "Friends" : "Recent players");
+			copy(view->title, sizeof(view->title), ui.page == NX_LIVEUI_PAGE_FRIENDS ? "Friends" :
+				ui.page == NX_LIVEUI_PAGE_RECENT ? "Recent players" : "Find a player");
 			copy(view->subtitle, sizeof(view->subtitle), port_invite_current_lobby(NULL, &why) ?
 				"Choose who to invite to your party" : why);
 			break;
@@ -2124,7 +2247,9 @@ int nx_liveui_view(struct nx_liveui_view *view)
 			hint_set(view, NX_LIVEUI_BUTTON_B, "Close");
 			break;
 		default:
-			hint_set(view, NX_LIVEUI_BUTTON_A, "Select");
+			hint_set(view, NX_LIVEUI_BUTTON_A, ui.selected_action == ACT_INVITE ? "Invite" : "Select");
+			if (ui.selected_action == ACT_INVITE && ui.page != NX_LIVEUI_PAGE_FRIENDS)
+				hint_set(view, NX_LIVEUI_BUTTON_X, "Add friend");
 			hint_set(view, NX_LIVEUI_BUTTON_B, "Back");
 			break;
 		}

@@ -237,6 +237,13 @@ int port_live_friends(port_live_friend *out, unsigned int capacity, unsigned int
 // PORT_LIVE_REFUSED when the server answered and did not take it (404 too: that may be the player, not the route,
 // which the poll finds out about).
 PORT_MS_ABI int port_live_invite_send(unsigned long long to_xuid, const unsigned char session[60], int session_class);
+// The players of a name or a part of it, as the server's website finds them (no guests); of a list too long for `out`
+// one of exactly that name comes first. Their XUIDs are 0 (port_live_player_xuid) and `online` -1, not known.
+int port_live_find_players(const char *name, port_live_friend *out, unsigned int capacity, unsigned int *count_out);
+// The XUID of the player with this gamertag; PORT_LIVE_REFUSED when there is none.
+int port_live_player_xuid(const char *gamertag, unsigned long long *xuid);
+// Adds a player to the account's friends. PORT_LIVE_REFUSED: *detail is the server's reason ("" when it gave none).
+int port_live_friend_add(unsigned long long xuid, const char *gamertag, char *detail, unsigned int capacity);
 // An invite received was accepted or declined: the server stops delivering it.
 int port_live_invite_ack(const char *id, int accepted);
 // Whether the server has the routes (until it has answered 404).

@@ -25,11 +25,17 @@ class Console:
         self.relay = server.relay.socket.getsockname()
 
     def call(self, method, path, body=None, token=None):
-        token = token or self.token
+        token = self.token if token is None else token
         self.http.request(method, path, None if body is None else json.dumps(body),
                           {"Authorization": "Bearer " + token} if token else {})
         r = self.http.getresponse()
-        return r.status, json.loads(r.read())
+        self.type, data = r.headers["Content-Type"], r.read()
+        return r.status, json.loads(data) if self.type == "application/json" else data.decode()
+
+    def page(self, path):
+        status, text = self.call("GET", path)
+        assert status == 200 and self.type.startswith("text/html"), text
+        return text
 
     def sign_up(self, name):
         status, a = self.call("POST", "/xlive/v1/accounts", {"gamertag": name})
@@ -113,6 +119,12 @@ def main():
 
         # friends and invites
         assert a.call("GET", "/xlive/v1/friends")[1]["friends"] == [{"xuid": b.xuid, "gamertag": "Arbiter", "online": True}]
+        assert a.call("POST", "/xlive/v1/friends", {"xuid": b.xuid})[0] == 200
+        assert a.call("POST", "/xlive/v1/friends", {"xuid": "0" * 16})[0] == 404
+        # the player search, by the website's links
+        assert a.page("/players?q=rbit") == '<a href="/players/Arbiter">Arbiter</a>' and a.page("/players?q=") == ""
+        assert f'"/report/{b.xuid}"' in a.page("/players/arbiter")
+        assert a.call("GET", "/players/nobody")[0] == 404 and a.call("GET", "/players?q=rbit", token="")[0] == 401
         invite = {"to": [b.xuid], "sessionClass": 2, "session": {"sessionId": sid, "xnaddr": addr, "xnkey": key}}
         assert a.call("POST", "/xlive/v1/invites/send", invite)[0] == a.call("POST", "/xlive/v1/invites/send", invite)[0] == 200
         got = b.call("GET", "/xlive/v1/invites/poll")[1]["invites"]

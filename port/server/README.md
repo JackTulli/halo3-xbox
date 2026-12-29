@@ -36,7 +36,8 @@ Or make a party: in a lobby on **Xbox LIVE** or System Link, hold BACK, press ST
 who is online (everyone on this server is everyone's friend). They get a note, press BACK and START too, and choose
 "Join ...'s party". The party stays together after a game and from one lobby to the next, and a leader who joins
 another party is asked whether to bring theirs. An invite lasts ten minutes. **Recent players**, on the same screen, has
-those you were in a lobby with (the last 32, kept on the console), to invite them again.
+those you were in a lobby with (the last 32, kept on the console), to invite them again. **Find a player** looks for a
+gamertag, or a part of one: A invites the player, X adds them to your friends (on this server they are already).
 
 Consoles are introduced to each other and play directly where their routers allow it; otherwise the server carries the
 game's traffic. Then the host's distance from the server adds to the lag. Everyone needs the same version of the game

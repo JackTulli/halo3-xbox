@@ -28,7 +28,9 @@ import sys
 import threading
 import time
 from collections import Counter
+from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qsl, quote, unquote
 
 TITLE = "4D5307E6"
 ONLINE_SECONDS = 60          # a player or console that has not been heard from for this long is gone (they call every 15)
@@ -342,6 +344,23 @@ class Live:
         others.sort(key=lambda f: (not f["online"], f["gamertag"].lower()))
         return 200, {"friends": others[:100]}
 
+    def friend_add(self, me, body):      # (everybody is on everybody's list already)
+        if hex16(body.get("xuid")) not in self.accounts:
+            raise Error(404, "there is no such player")
+        return 200, {}
+
+    # slopboxlive.com's website, as much of it as the console reads: the links of its player search and its players' pages
+    def players_page(self, me, body):
+        q = self.plain(str(body.get("q", "")))
+        names = sorted(a["gamertag"] for a in self.accounts.values() if q and q in self.plain(a["gamertag"]))
+        return 200, "\n".join(f'<a href="/players/{quote(n)}">{escape(n)}</a>' for n in names[:60])
+
+    def player_page(self, me, body, name):
+        xuid = self.by_name.get(self.plain(unquote(name)))
+        if xuid is None:
+            raise Error(404, "there is no such player")
+        return 200, f'<a href="/report/{xuid}">Report player</a>'
+
     def invite_send(self, me, body):
         session = body.get("session")
         if not isinstance(session, dict):
@@ -374,6 +393,9 @@ ROUTES = [(method, re.compile(path + r"\Z"), name) for method, path, name in [
     ("GET", rf"/xlive/v1/titles/{TITLE}/servers", "servers_get"),
     ("POST", rf"/xlive/v1/titles/{TITLE}/stats/read", "stats_read"),
     ("GET", r"/xlive/v1/friends", "friends_get"),
+    ("POST", r"/xlive/v1/friends", "friend_add"),
+    ("GET", r"/players", "players_page"),
+    ("GET", r"/players/([^/]+)", "player_page"),
     ("POST", r"/xlive/v1/invites/send", "invite_send"),
     ("GET", r"/xlive/v1/invites/poll", "invites_poll"),
     ("POST", r"/xlive/v1/invites/ack", "invite_ack"),
@@ -399,9 +421,10 @@ class Handler(BaseHTTPRequestHandler):
         except Error as e:
             status, reply = e.status, {"error": str(e)}
             self.close_connection |= status in (411, 413)
-        data = json.dumps(reply, separators=(",", ":")).encode()
+        page = isinstance(reply, str)
+        data = (reply if page else json.dumps(reply, separators=(",", ":"))).encode()
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", "text/html; charset=utf-8" if page else "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -409,7 +432,7 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = do_DELETE = answer
 
     def route(self):
-        live, path = self.server.live, self.path.partition("?")[0]
+        live, (path, _, query) = self.server.live, self.path.partition("?")
         # the body first, whatever the answer: the connection is used again
         length = self.headers.get("Content-Length", "0")
         if "Transfer-Encoding" in self.headers or not (length.isascii() and length.isdigit()):
@@ -423,6 +446,8 @@ class Handler(BaseHTTPRequestHandler):
             body = None
         if not isinstance(body, dict):
             raise Error(400, "the body is not a JSON object")
+        if self.command == "GET":
+            body = dict(parse_qsl(query))
         scheme, _, token = self.headers.get("Authorization", "").partition(" ")
         with live.lock:
             if self.command == "GET" and path == "/":
