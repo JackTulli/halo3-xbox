@@ -642,7 +642,12 @@ static void port_xbox_object_light_note(int what, float t, float share, long bsp
 // keep only the constant term): the sun's, as much as the spot is sunlit, plus a little from above. In Halo's order the
 // light is E(n) = 0.282095 s0 + 0.325735 (-x s3 - y s1 + z s2) + ..., so s3 = -a v.x, s1 = -a v.y, s2 = a v.z with
 // a = 0.866025 s0 make the shading's ratio (xr_game.c, shade_constants) 1 + v.n. HALO3_XBOX_OBJECT_DIRECTION=0: none.
-static void port_xbox_object_light_direction(long bsp, float scale0, float red[9], float green[9], float blue[9])
+// Returns what the object's light is to be multiplied by, to be in the level's unit. The Xbox 360 lit both by the same E(n)
+// (spherical_harmonics.fx, ravi_order_3). The level's is baked as E(n) / (2 * 0.282095), a surface lit evenly from its half
+// of the sky being "one" (h3x_lightdir.py, along); the shading's ratio is E(n) / (0.282095 s0): twice that. So a light of
+// its own is halved (until 2026-12-29 it was not: people, vehicles and weapons stood out pale), and one made up from the
+// ground's colour, which is E already, gives a surface that faces up what the ground has.
+static float port_xbox_object_light_direction(long bsp, float scale0, float red[9], float green[9], float blue[9], bool first_person)
 {
     static int mode = -1;
     if (mode < 0)
@@ -652,13 +657,12 @@ static void port_xbox_object_light_direction(long bsp, float scale0, float red[9
         text = port_xbox_getenv("HALO3_XBOX_OBJECT_LIGHT_LOG");
         port_xbox_object_light_logging = text && text[0] == '1';
     }
-    if (!mode)
-        return;
     const float c0 = red[0] * 0.212656f + green[0] * 0.715158f + blue[0] * 0.0721856f;
     if (!(c0 > 1.0e-6f) || !(c0 < 1.0e9f))
     {
-        port_xbox_object_light_note(0, 0.0f, 0.0f, bsp);
-        return;
+        if (!first_person)
+            port_xbox_object_light_note(0, 0.0f, 0.0f, bsp);
+        return 1.0f;
     }
     float linear = 0.0f;
     for (long i = 1; i < 4; i++)
@@ -666,9 +670,12 @@ static void port_xbox_object_light_direction(long bsp, float scale0, float red[9
     // (a light of its own nearby already gives it one)
     if (linear > 0.25f * c0)
     {
-        port_xbox_object_light_note(1, c0 / scale0, 0.0f, bsp);
-        return;
+        if (!first_person)
+            port_xbox_object_light_note(1, c0 / scale0, 0.0f, bsp);
+        return 0.5f;
     }
+    if (!mode || first_person)
+        return 1.0f;
     // how sunlit the spot is: the constant term as the lightmap holds it (h3x_lightmap.py: t = c0 / scale[0])
     float share = (c0 / scale0 - 0.25f) / 0.45f;
     share = share < 0.0f ? 0.0f : share > 1.0f ? 1.0f : share;
@@ -685,6 +692,7 @@ static void port_xbox_object_light_direction(long bsp, float scale0, float red[9
         s[1] -= a * v[1];
         s[2] += a * v[2];
     }
+    return 1.0f / (1.0f + v[2]);
 }
 
 // (fast78) powf(value, 1 / 2.2), the converter's light curve, remembered by value: the objects' parts and the level's
@@ -766,8 +774,7 @@ static bool port_xbox_object_light_compute(float light[3], float sh[3][9], float
         green[i] = sample->green[i];
         blue[i] = sample->blue[i];
     }
-    if (!first_person)
-        port_xbox_object_light_direction(bsp, scale0, red, green, blue);
+    const float unit = port_xbox_object_light_direction(bsp, scale0, red, green, blue, first_person);
     float sum = 0.0f;
     for (long i = 0; i < 4; i++)
         sum += (float)fabs(green[i]) * 0.715158f + (float)fabs(red[i]) * 0.212656f +
@@ -791,7 +798,7 @@ static bool port_xbox_object_light_compute(float light[3], float sh[3][9], float
     const float most = 1.0f / port_xbox_shot_exposure();
     for (long channel = 0; channel < 3; channel++)
     {
-        float value = terms[channel] * scale / scale0;
+        float value = terms[channel] * scale * unit / scale0;
         value = value > 0.0f ? (value < most ? value : most) : 0.0f;
         light[channel] = port_xbox_gamma(value);
     }

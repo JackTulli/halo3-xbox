@@ -1613,3 +1613,7 @@ emulator has the console's. The stop's report now gives what all the required pa
 - **The game's second camera** (`xr_game_camera_begin`, `render_player_view.cpp`): the Spartan in the frame of the Appearance page. It
   has the scripts' exposure and no tone curve, and none of the main menu's screen effect, whose filter takes off what the materials were
   drawn brighter by (`exposure_applied`): with that left on the Spartan was twice as bright as it should be.
+- **An object's light had twice the level's unit.** The converter bakes a surface's light E as E / (2 x 0.282 x scale 0), and the
+  shading multiplied an object's constant term by E / (0.282 s0): people, vehicles and weapons stood out pale on every level. Both are
+  the level's now (`port_xbox_object_light_direction` says what a light is multiplied by); compared on the console on Sierra 117 and
+  Crow's Nest. An object at one spot is up to 27 % darker on the screen than before.
