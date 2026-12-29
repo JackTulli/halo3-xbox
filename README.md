@@ -50,7 +50,7 @@ alone: under an hour and 3 GB). No game data comes with it.
   (right) buttons, and Halo 2's four layouts with places for equipment and for a second weapon. They are under Settings >
   Game Controls, in the main menu and in the pause menu, and so is the field of view (60 to 110 degrees).
 - **Speed**: far people, vehicles and their pilots move and think less often, and more so while frames are slow
-  ([port/xbox/notes/MEMORY_AND_SPEED.md](port/xbox/notes/MEMORY_AND_SPEED.md)). There is no Theater.
+  ([port/xbox/notes/MEMORY_AND_SPEED.md](port/xbox/notes/MEMORY_AND_SPEED.md)).
 - **Sound**: XMA is transcoded offline into sound banks (`.h3s`) that the console streams.
 - **Reflections**: weapons, vehicles and Spartans mirror the level's own cube maps, made small offline (`.h3c`), and
   have highlights (`HALO3_XBOX_OBJECT_SPECULAR` in `halo3-xbox.txt`: per cent, `0` turns both off).

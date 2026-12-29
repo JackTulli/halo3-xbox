@@ -32,9 +32,7 @@ so that is where most of this is. It works in campaign levels only, and a line i
 Measured in the emulator, at the same place in the same fight, against build 101: a step takes 6 to 32% less, a whole frame
 5 to 24% less. Nothing has been measured on a console.
 
-## Theater, and the first person (build 104) - `saved_film.cpp`, `first_person_weapons.cpp`
+## The first person (build 104) - `first_person_weapons.cpp`
 
-- Theater is out. Every match started from a lobby recorded a film: each step of the game was encoded and written to the
-  hard disk, for a menu this port could not play back. The recorder, its buffers and the menu entries are gone.
 - The first person's node matrices are built only for the step of the game the next picture shows (`nx_ticks_left`): when
   several steps run between two pictures the ones between were thrown away.
