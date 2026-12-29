@@ -2619,6 +2619,9 @@ static void port_xbox_lens_flares_render(const render_camera *camera, long view_
 extern "C" int xr_game_meter(const float window[4], float sensitivity, float *stops);
 extern "C" void nx_log_quiet(const char *text);
 extern "C" float port_xbox_exposure_stops;
+extern "C" const simple_light *port_xbox_lights;        // (render_mesh.cpp)
+extern "C" long port_xbox_light_count;
+extern "C" int xr_game_light(const float position[3], const float color[3], float half, const float ahead[3], float slope);
 float render_player_view_compute_exposure(c_camera_fx_values *camera_fx_values);
 struct render_screen_flash { long type; float intensity; real_argb_color color; };   // (player_effects.cpp)
 // (exposure: the view's own and its glows', in stops, for xr_game_shot_exposure; false: not known)
@@ -2719,6 +2722,63 @@ static bool port_xbox_adapt_exposure(c_player_view *view, float exposure[2])
 }
 #endif
 
+#ifdef PORT_XBOX_RENDER
+// The view's dynamic lights to the renderer, for the level: those that show most, by their brightness and size over how far off
+// they are, until it has no more room.
+static void port_xbox_level_lights(const real_point3d *eye)
+{
+    const float shown_half = 0.2176f;       // (what the display shows as a half: 0.5 to the 2.2)
+    bool taken[64] = { false };
+    const long count = MIN(port_xbox_light_count, 64L);
+    for (long given = 0; given < count; given++)
+    {
+        long best = -1;
+        float best_score = 0.0f, best_half = 0.0f, best_peak = 0.0f;
+        for (long i = 0; i < count; i++)
+        {
+            const simple_light *light = &port_xbox_lights[i];
+            if (taken[i] || !(light->intensity > 0.0f) || !(light->radius_scale > 0.0f))
+                continue;
+            // (simple_lights.fx's falling off, 1 / (size + d d) * scale + offset, at the middle, and where a half of it shows)
+            const float middle = light->radius_scale / light->intensity + light->radius_offset;
+            const float peak = MIN(middle, 1.0f);
+            const float left = shown_half * peak - light->radius_offset;
+            float square = left > 0.0f ? light->radius_scale / left - light->intensity : light->radius_squared;
+            square = MIN(square, light->radius_squared);
+            if (!(peak > 0.0f) || !(square > 0.0f))
+                continue;
+            const float x = light->position.x - eye->x, y = light->position.y - eye->y, z = light->position.z - eye->z;
+            const float half = sqrtf(square), away = sqrtf(x * x + y * y + z * z);
+            const float most = MAX(light->color.red, MAX(light->color.green, light->color.blue)) * peak;
+            const float score = most > 0.0f ? powf(most, 1.0f / 2.2f) * half / MAX(away, 1.0f) : 0.0f;
+            if (score > best_score)
+            {
+                best = i;
+                best_score = score;
+                best_half = half;
+                best_peak = peak;
+            }
+        }
+        if (best < 0)
+            return;
+        const simple_light *light = &port_xbox_lights[best];
+        const float color[3] = { light->color.red * best_peak, light->color.green * best_peak, light->color.blue * best_peak };
+        const float ahead[3] = { -light->direction.i, -light->direction.j, -light->direction.k };
+        float slope = 0.0f;
+        // (the cone's: the cosine where its power comes to that half; one wider than that, or with much light round it, is none)
+        if (light->angle_scale > 0.0f && light->exponent > 0.0f && light->diffuse < shown_half)
+        {
+            const float cosine = (powf(shown_half - light->diffuse, 1.0f / light->exponent) - light->angle_offset) / light->angle_scale;
+            if (cosine > 0.2f && cosine < 1.0f)
+                slope = sqrtf(1.0f - cosine * cosine) / cosine;
+        }
+        taken[best] = true;
+        if (!xr_game_light(&light->position.x, color, best_half, ahead, slope))
+            return;
+    }
+}
+#endif
+
 void c_player_view::render()
 {
     g_antialiasing_mode = antialiasing_mode;
@@ -2763,8 +2823,27 @@ void c_player_view::render()
     lights->clear_simple_light_draw_list();
     lights->user_index = light_owner;
 #ifndef PORT_XBOX_RENDER
-    // DROPPED: the list of dynamic lights (no lighting yet)
     lights->build_simple_light_draw_list(user_index, lights->exposure);
+#else
+    // KEPT: the list of dynamic lights, for render_mesh.cpp's hook. The game gives them the glows' exposure over the view's
+    // (render_player_view_compute_exposure_multiplier). Out of the view again, whose own users of it are the Xbox 360's shaders.
+    port_xbox_light_count = 0;
+    xr_game_light(NULL, NULL, 0.0f, NULL, 0.0f);
+    static long dynamic_lights = -1;
+    if (dynamic_lights < 0)
+    {
+        const char *text = getenv("HALO3_XBOX_DYNAMIC_LIGHTS");
+        dynamic_lights = text && *text == '0' ? 0 : 1;
+    }
+    if (dynamic_lights && !game_is_ui_shell())
+    {
+        const float range = view_known ? (float)pow(2.0, (double)(view_stops[1] - view_stops[0])) : 1.0f;
+        lights->build_simple_light_draw_list(user_index, range);
+        port_xbox_lights = lights->lights;
+        port_xbox_light_count = lights->simple_light_count;
+        lights->simple_light_count = 0;
+        port_xbox_level_lights(&camera->position);
+    }
 #endif
     s_weighted_atmosphere_parameters atmosphere;
     atmosphere.valid = false;

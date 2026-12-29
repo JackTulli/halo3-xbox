@@ -53,6 +53,7 @@ Top level (globbed into the console build: it must compile at all times):
 | `xr_core.c` | Start, the frame (render target, flip), viewport, scissor, clear, vertex program loading, the state cache (render state, texture stages, constants, vertex arrays), fences, the statistics line, `xr_physical_run` (is this memory one run the GPU can read). |
 | `xr_2d.c` | Screen geometry: the game's screen vertices (position, texture coordinate, colour) as NV2A draws. |
 | `xr_mesh.c` | Meshes: indexed triangles whose vertices the GPU reads in the game's own buffers, one texture, the material's colour; world, rigid and skinned vertices. |
+| `xr_lights.h` | (in `xr_mesh.c`) The game's dynamic lights over the level: a part's triangles near one again, `programs/xr_mesh_light.vp`. |
 | `xr_texture.c` | NV2A textures (swizzled, linear, DXT) and the texture cache: first fit, least-recently-drawn eviction, fences; textures over the caller's own memory (`xr_texture_wrap`). |
 | `xr_bitmap.c` | The game's Xbox 360 texture headers to NV2A textures, at their first draw. |
 | `xr_game.h`, `xr_game.c` | What the hooked game units call, in the game's own numbers. |

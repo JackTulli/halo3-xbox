@@ -747,6 +747,68 @@ static float port_xbox_shot_exposure()
     return port_xbox_exposure_stops == 0.0f ? 1.0f : (float)pow(2.0, (double)port_xbox_exposure_stops);
 }
 
+// The scale of the lightmap of the BSP that the last object's light was worked out for.
+static float port_xbox_object_scale0 = 1.0f;
+
+// The view's dynamic lights (muzzle flashes, explosions, plasma), the game's own list for its shaders: render_objects.cpp's
+// hook. One radiance with the light E of the level's lightmap: the shaders add the two up (diffuse_light + simple_light).
+extern "C" { const simple_light *port_xbox_lights = 0; long port_xbox_light_count = 0; }
+
+// What they add to an object's light at a place, as the Xbox 360's shader has it (simple_lights.fx: the falling off, the cone,
+// the cosine), in the spherical harmonics that the object is shaded by: a cosine lobe is a quarter and half the cosine.
+// ponytail: worked out at the object's first node for all of it; by the part's middle if a light beside a ship shows it
+static void port_xbox_object_add_lights(float light[3], float sh[3][9], const float place[3])
+{
+    float added[3][4];
+    bool any = false;
+    memset(added, 0, sizeof(added));
+    for (long i = 0; i < port_xbox_light_count; i++)
+    {
+        const simple_light *lamp = &port_xbox_lights[i];
+        const float toward[3] = { lamp->position.x - place[0], lamp->position.y - place[1], lamp->position.z - place[2] };
+        const float squared = toward[0] * toward[0] + toward[1] * toward[1] + toward[2] * toward[2];
+        if (!(squared < lamp->radius_squared))
+            continue;
+        const float away = sqrtf(squared), inverse = away > 0.001f ? 1.0f / away : 0.0f;
+        float strength = lamp->radius_scale / (lamp->intensity + squared) + lamp->radius_offset;
+        strength = strength > 1.0f ? 1.0f : strength;
+        if (lamp->angle_scale != 0.0f)
+        {
+            const float facing = (toward[0] * lamp->direction.i + toward[1] * lamp->direction.j + toward[2] * lamp->direction.k) * inverse;
+            const float inside = facing * lamp->angle_scale + lamp->angle_offset;
+            const float cone = powf(inside > 0.0001f ? inside : 0.0001f, lamp->exponent) + lamp->diffuse;
+            strength *= cone < 1.0f ? cone : 1.0f;
+        }
+        const float color[3] = { lamp->color.red * strength, lamp->color.green * strength, lamp->color.blue * strength };
+        if (!(color[0] + color[1] + color[2] > 0.01f))
+            continue;
+        any = true;
+        for (long channel = 0; channel < 3; channel++)
+        {
+            added[channel][0] += 0.25f * color[channel];
+            for (long axis = 0; axis < 3; axis++)
+                added[channel][1 + axis] += 0.5f * color[channel] * toward[axis] * inverse;
+        }
+    }
+    if (!any)
+        return;
+    const float most = 1.0f / port_xbox_shot_exposure();
+    for (long channel = 0; channel < 3; channel++)
+    {
+        // (light is E / (2 * 0.282095 scale0), as the display has it: the terms to that E, then the lights')
+        const float constant = 2.0f * port_xbox_object_scale0 * powf(light[channel], 2.2f);
+        const float whole = sh[channel][0] > 1.0e-6f ? constant / sh[channel][0] : 0.0f;
+        for (long i = 1; i < 9; i++)
+            sh[channel][i] *= whole;
+        sh[channel][0] = constant + added[channel][0] / 0.282095f;
+        sh[channel][3] -= added[channel][1] / 0.325735f;
+        sh[channel][1] -= added[channel][2] / 0.325735f;
+        sh[channel][2] += added[channel][3] / 0.325735f;
+        const float value = sh[channel][0] / (2.0f * port_xbox_object_scale0);
+        light[channel] = port_xbox_gamma(value < most ? value : most);
+    }
+}
+
 static bool port_xbox_object_light_compute(float light[3], float sh[3][9], float *boost, bool first_person)
 {
     const render_lighting *lighting = (const render_lighting *)port_xbox_object_lighting;
@@ -765,6 +827,7 @@ static bool port_xbox_object_light_compute(float light[3], float sh[3][9], float
     const float scale0 = data->coefficients_map_scale[0].scale;
     if (!(scale0 > 0.0f))
         return false;
+    port_xbox_object_scale0 = scale0;
     const s_geometry_sample *sample = &lighting->sample;
     // (night render) the sample's terms, with a direction made up for a third-person object (above)
     float red[9], green[9], blue[9];
@@ -852,6 +915,7 @@ static bool port_xbox_object_light(float light[3], float sh[3][9], float *boost,
         {
             if (!entry->result)
                 return false;
+            port_xbox_object_scale0 = data->coefficients_map_scale[0].scale;
             memcpy(light, entry->light, sizeof(entry->light));
             memcpy(sh, entry->sh, sizeof(entry->sh));
             *boost = entry->boost;
@@ -2330,6 +2394,11 @@ static void port_xbox_render_mesh_part(const s_mesh *mesh, const s_part *part, i
         draw.object_light_set = port_xbox_object_light(draw.object_light, draw.object_sh, &draw.object_light_boost,
             g_render_first_person_active != 0) ? 1 : 0;
         draw.object_shade = draw.object_light_set;
+        if (port_xbox_light_count > 0 && draw.object_light_set && draw.nodes)
+        {
+            const float place[3] = { draw.nodes[3], draw.nodes[7], draw.nodes[11] };
+            port_xbox_object_add_lights(draw.object_light, draw.object_sh, place);
+        }
         // (the game fades from the cube map it last had to the one here: the nearer of the two)
         const c_dynamic_cubemap_sample *cubemap = &((const render_lighting *)port_xbox_object_lighting)->cubemap;
         const c_dynamic_cubemap_sample::s_sample *sample = cubemap->m_blend_factor < 0.5f ? &cubemap->m_last : &cubemap->m_current;

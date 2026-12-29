@@ -148,6 +148,11 @@ void xr_texture_write(struct xr_texture *texture, unsigned long level, const voi
 	(void)texture; (void)level; (void)texels; (void)pitch;
 }
 
+void xr_texture_write_row(struct xr_texture *texture, unsigned long level, unsigned long y, const void *texels)
+{
+	(void)texture; (void)level; (void)y; (void)texels;
+}
+
 void xr_2d_state_default(struct xr_2d_state *state) { memset(state, 0, sizeof(*state)); }
 void xr_2d_draw(const struct xr_2d_state *state, int primitive, const struct xr_screen_vertex *vertices, unsigned long count)
 {
@@ -1052,6 +1057,170 @@ static void check_glow(void)
 		glow_failures++;
 }
 
+/* ---------- a dynamic light over a part of the level (xr_lights.h): which triangles it takes, that a strip's are turned as
+the hardware turns them, and where xr_mesh_light.vp has them: the mesh's own place, and across the light */
+
+static int light_failures;
+
+static const unsigned long words_light[] =
+{
+#include "../programs/xr_mesh_light.inl"
+};
+
+static void check_lights(void)
+{
+	static const float projection[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0.5f, 0.25f, 0.1f, 0, 0, 2 };
+	/* a floor of two triangles seen from above, one far from the light, and a ceiling's, which faces away from it */
+	static const unsigned short list[12] = { 0, 1, 2, 2, 1, 3, 4, 5, 6, 0, 2, 1 }, strip[4] = { 0, 1, 2, 3 };
+	static const float places[7][3] = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 1, 1, 0 }, { 50, 0, 0 }, { 51, 0, 0 }, { 50, 1, 0 } };
+	static float vertices[7][5];
+	unsigned long parts, triangles, away, vertex, word, strip_lit = 0;
+	struct xr_mesh mesh;
+	double furthest = 0.0;
+	int turn, i, k;
+
+	for (i = 0; i < 7; i++)
+		memcpy(vertices[i], places[i], sizeof(places[i]));
+	memset(&mesh, 0, sizeof(mesh));
+	mesh.kind = XR_MESH_WORLD;
+	mesh.vertices = vertices;
+	mesh.vertex_count = 7;
+	mesh.vertex_stride = 20;
+	mesh.texcoord_offset = 12;
+	mesh.view_projection = projection;
+	mesh.texture_scale[0] = mesh.texture_scale[1] = 1.0f;
+	mesh.alpha_test = -1;
+	mesh.color[0] = mesh.color[1] = mesh.color[2] = mesh.color[3] = 1.0f;
+	mesh.texture = &dummy_texture;
+	mesh.cull = XR_CULL_CLOCKWISE;
+	mesh.light_takes = 1;
+	mesh.light_tint[0] = mesh.light_tint[1] = mesh.light_tint[2] = 1.0f;
+	memset(xr_lights, 0, sizeof(xr_lights));
+	xr_light_count = 1;
+	xr_lights[0].position[0] = 0.5f;
+	xr_lights[0].position[2] = 1.0f;
+	xr_lights[0].reach = 2.0f;
+	/* a cone straight down, a half as wide as long */
+	xr_lights[0].cone = 1;
+	xr_lights[0].ahead[2] = -1.0f;
+	xr_lights[0].side[0][0] = xr_lights[0].side[1][1] = 1.0f;
+	xr_lights[0].narrow = 0.5f;
+	for (turn = 0; turn < 2; turn++)
+	{
+		unsigned long *put = nx_gpu_put;
+		float out[16][4], own[16][4];
+
+		mesh.primitive = turn ? XR_TRIANGLE_STRIP : XR_TRIANGLES;
+		mesh.indices = turn ? strip : list;
+		mesh.index_count = turn ? 4 : 12;
+		arena_used = 0;
+		xr_mesh_light_statistics(&parts, &triangles, &away);
+		if (!xr_mesh_draw(&mesh))
+			light_failures++;
+		xr_mesh_light_statistics(&parts, &triangles, &away);
+		if (parts != 1 || triangles != 2 || away != (turn ? 0UL : 1UL))
+			light_failures++;
+		/* the last six indices sent: both turned as the first (0, 1, 2) is */
+		for (word = 0; put + word + 3 < nx_gpu_put; word++)
+			if (put[word] == (0UL | 1UL << 16) && put[word + 1] == (2UL | 2UL << 16) && put[word + 2] == (1UL | 3UL << 16))
+				break;
+		if (put + word + 3 >= nx_gpu_put)
+			light_failures++;
+		for (vertex = 0; vertex < 4; vertex++)
+		{
+			const float *p = places[vertex];
+			const double wanted[7] = { 0.5 + (p[0] - 0.5) / 8, 0.5 + p[1] / 8, 0.5 - 1.0 / 8, 0.5, (p[0] - 0.5) * 0.5 + 0.5, p[1] * 0.5 + 0.5, 1.0 };
+			float g[7];
+
+			run_program(words_light, vertex, out);
+			run_program(words_mesh, vertex, own);
+			for (k = 0; k < 4; k++)
+				if (out[0][k] != own[0][k])
+					light_failures++;
+			g[0] = out[10][0]; g[1] = out[10][1]; g[2] = out[11][0]; g[3] = out[11][1];
+			g[4] = out[12][0]; g[5] = out[12][1]; g[6] = out[12][3];
+			for (k = 0; k < 7; k++)
+				furthest = worst(furthest, fabs(g[k] - wanted[k]));
+		}
+	}
+	/* a long strip, turned, moved and three times its size: the boxes leave out only what the light
+	does not reach (as many triangles, and as many turned away, as when each is a mesh of its own) */
+	{
+		static float places[1000][5];
+		static unsigned short run[1400], single[1400][3];
+		static const float node[12] = { 0, -3, 0, 7, 3, 0, 0, -4, 0, 0, 3, 2 };
+		unsigned long lit, turned, count = 0, singles = 0;
+
+		for (i = 0; i < 1000; i++)
+		{
+			places[i][0] = (float)(i / 2) * 0.1f;
+			places[i][1] = (float)(i % 2) * 0.3f;
+			places[i][2] = (float)(i * 7 % 5) * 0.01f;
+		}
+		for (i = 0; i < 1000; i++)
+		{
+			run[count++] = (unsigned short)i;
+			if (i % 370 >= 2)
+			{
+				const int second = i % 370 & 1;
+
+				single[singles][0] = (unsigned short)(i - 2 + second);
+				single[singles][1] = (unsigned short)(i - 1 - second);
+				single[singles++][2] = (unsigned short)i;
+			}
+			if (i % 370 == 369)
+				run[count++] = 0xFFFF;
+		}
+		mesh.kind = XR_MESH_RIGID;
+		mesh.vertex_count = 1000;
+		mesh.nodes = node;
+		mesh.node_count = 1;
+		for (i = 0; i < 1000; i++)
+		{
+			unsigned short *to = (unsigned short *)places[i];
+
+			for (k = 0; k < 3; k++)
+				to[k] = (unsigned short)(places[i][k] / 50.0f * 65535.0f + 0.5f);
+		}
+		for (k = 0; k < 3; k++)
+			mesh.position_scale[k] = 50.0f;
+		xr_lights[0].cone = 0;
+		xr_lights[0].reach = 1.5f;
+		for (turn = 0; turn < 40; turn++)
+		{
+			/* (a place of the strip's, out of its plane by one) */
+			xr_lights[0].position[0] = 7.0f - 3.0f * 0.15f;
+			xr_lights[0].position[1] = -4.0f + 3.0f * 1.25f * (float)turn;
+			xr_lights[0].position[2] = 3.0f;
+			mesh.primitive = XR_TRIANGLE_STRIP;
+			mesh.indices = run;
+			mesh.index_count = count;
+			lit = turned = 0;
+			for (i = -1; i < (int)singles; i++)
+			{
+				arena_used = 0;
+				nx_gpu_put = words;
+				frame++;                 /* (a table that is full is begun again once a frame) */
+				if (!xr_mesh_draw(&mesh))
+					light_failures++;
+				xr_mesh_light_statistics(&parts, &triangles, &away);
+				lit += i < 0 ? triangles : 0 - triangles;
+				turned += i < 0 ? away : 0 - away;
+				strip_lit += i < 0 ? triangles : 0;
+				mesh.primitive = XR_TRIANGLES;
+				mesh.indices = single[i + 1 < (int)singles ? i + 1 : 0];
+				mesh.index_count = 3;
+			}
+			if (lit || turned)
+				light_failures++;
+		}
+	}
+	xr_light_count = 0;
+	printf("lights: at most %.6f off, %lu triangles of a strip lit\n", furthest, strip_lit);
+	if (furthest > 1.0e-5 || !strip_lit)
+		light_failures++;
+}
+
 int main(void)
 {
 	static const unsigned long frames[] = { 0, 37, 200, 333, 479 };
@@ -1071,7 +1240,8 @@ int main(void)
 	check_specular();
 	check_vertex_colors();
 	check_glow();
-	printf("%d cubes, %d fogs, %d speculars, %d colours and %d glows failed, %d interpreter errors\n", failures, fog_failures,
-		specular_failures, color_failures, glow_failures, run_errors);
-	return failures || fog_failures || specular_failures || color_failures || glow_failures || run_errors ? 1 : 0;
+	check_lights();
+	printf("%d cubes, %d fogs, %d speculars, %d colours, %d glows and %d lights failed, %d interpreter errors\n", failures, fog_failures,
+		specular_failures, color_failures, glow_failures, light_failures, run_errors);
+	return failures || fog_failures || specular_failures || color_failures || glow_failures || light_failures || run_errors ? 1 : 0;
 }

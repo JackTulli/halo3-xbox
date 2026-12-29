@@ -340,6 +340,14 @@ void xr_game_frame_end(void)
 			xr_log("game: %lu terrain parts with their layers' weights, %lu second passes over them (%lu indices again)",
 				terrain_draws, terrain_passes, terrain_indices);
 		}
+		{
+			unsigned long light_parts, light_triangles, light_away;
+
+			xr_mesh_light_statistics(&light_parts, &light_triangles, &light_away);
+			if (light_parts || light_away)
+				xr_log("game: dynamic lights over %lu parts of the level, %lu triangles (%lu faced away)", light_parts, light_triangles,
+					light_away);
+		}
 		xr_log("game: mesh parts not drawn: %lu vertex type, %lu primitive, %lu constants, %lu texture, %lu memory or nodes",
 			game.mesh_skipped[MESH_SKIPPED_VERTEX_TYPE], game.mesh_skipped[MESH_SKIPPED_PRIMITIVE],
 			game.mesh_skipped[MESH_SKIPPED_CONSTANTS], game.mesh_skipped[MESH_SKIPPED_TEXTURE],
@@ -1003,6 +1011,51 @@ void xr_game_shot_exposure(float stops, const float view[2])
 			"the unlit %ld, the sky %ld", (long)(own * 1000.0f), (long)(stops * 1000.0f), (long)(shot_light * 1000.0f),
 			(long)(shot_glow * 1000.0f), (long)(view_light * 1000.0f), (long)(sky_light * 1000.0f));
 	}
+}
+
+int xr_game_light(const float position[3], const float color[3], float half, const float ahead[3], float slope)
+{
+	struct xr_light *light = &xr_lights[xr_light_count];
+	int axis, k;
+
+	if (!position)
+		return xr_light_count = 0;
+	if (xr_light_count >= XR_LIGHTS || !(half > 0.0f))
+		return 0;
+	/* (exp(-x x) is a half at 0.8326) */
+	light->reach = half / 0.8326f;
+	light->cone = slope > 0.0f;
+	for (axis = 0; axis < 3; axis++)
+	{
+		light->position[axis] = position[axis];
+		light->color[axis] = color[axis] > 0.0f ? 0.5f * view_light * (float)pow(color[axis], 1.0 / 2.2) : 0.0f;
+		light->color[axis] = light->color[axis] < 1.0f ? light->color[axis] : 1.0f;
+	}
+	if (light->cone)
+	{
+		/* two directions across the axis: the world's axis furthest from it times it, and the two's product */
+		const float *a = ahead;
+		float length;
+
+		k = (a[0] < 0.0f ? -a[0] : a[0]) < (a[1] < 0.0f ? -a[1] : a[1]) ? 0 : 1;
+		k = (a[2] < 0.0f ? -a[2] : a[2]) < (a[k] < 0.0f ? -a[k] : a[k]) ? 2 : k;
+		for (axis = 0; axis < 3; axis++)
+			light->side[0][axis] = axis == k ? 0.0f : axis == (k + 1) % 3 ? -a[(k + 2) % 3] : a[(k + 1) % 3];
+		length = (float)sqrt(light->side[0][0] * light->side[0][0] + light->side[0][1] * light->side[0][1] +
+			light->side[0][2] * light->side[0][2]);
+		if (!(length > 0.0f))
+			return 0;
+		for (axis = 0; axis < 3; axis++)
+		{
+			light->ahead[axis] = a[axis];
+			light->side[0][axis] /= length;
+		}
+		for (axis = 0; axis < 3; axis++)
+			light->side[1][axis] = a[(axis + 1) % 3] * light->side[0][(axis + 2) % 3] - a[(axis + 2) % 3] * light->side[0][(axis + 1) % 3];
+		light->narrow = 0.25f * 0.8326f / slope;
+	}
+	xr_light_count++;
+	return 1;
 }
 
 float xr_game_view_light(void)
@@ -2538,6 +2591,17 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 		if (off.alpha_test <= 255 && xr_mesh_draw(&off))
 			game.frame_draws++;
 		return;
+	}
+	/* the level's solid surfaces take the view's dynamic lights */
+	if (xr_light_count > 0 && mesh.blend == XR_BLEND_OPAQUE && mesh.depth != XR_DEPTH_OFF && !source->illum_kind &&
+		xr_game_sky_layer_now() < 0.0f && mesh.kind != XR_MESH_SKINNED &&
+		(mesh.combine == XR_COMBINE_LIGHTMAP || mesh.combine == XR_COMBINE_TERRAIN || source->light_kind == 2 || source->light_kind == 3))
+	{
+		int channel;
+
+		mesh.light_takes = 1;
+		for (channel = 0; channel < 3; channel++)
+			mesh.light_tint[channel] = tint[channel] / (float)(mesh.tint_texture && mesh.tint_gain > 1 ? mesh.tint_gain : 1);
 	}
 	if (xr_mesh_draw(&mesh))
 		game.frame_draws++;

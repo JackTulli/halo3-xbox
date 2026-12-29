@@ -1617,3 +1617,10 @@ emulator has the console's. The stop's report now gives what all the required pa
   shading multiplied an object's constant term by E / (0.282 s0): people, vehicles and weapons stood out pale on every level. Both are
   the level's now (`port_xbox_object_light_direction` says what a light is multiplied by); compared on the console on Sierra 117 and
   Crow's Nest. An object at one spot is up to 27 % darker on the screen than before.
+- **The game's dynamic lights** (muzzle flashes, explosions, plasma, headlights; `HALO3_XBOX_DYNAMIC_LIGHTS=0`: none). The list is the
+  engine's (`build_simple_light_draw_list`), and it is in the unit of the level's light: the Xbox 360's shaders add the two up. The
+  game scales it by the glows' exposure over the view's. People and things take the lights into the harmonics they are shaded by
+  (`port_xbox_object_add_lights`); on the level the four that show most are laid over the triangles they reach (`xr_lights.h`). To find
+  those without looking at every vertex near a light, each part and every 96 of its indices have a box: a steady light on Guardian cost
+  more than 20 ms a frame without them and costs 2 with. The boxes are 23 KB. Placement, cone and cost were seen on the console with
+  two lights held still; the game's own on six levels only in the emulator, which has no pictures.

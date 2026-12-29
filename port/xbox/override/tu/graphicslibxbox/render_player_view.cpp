@@ -1607,6 +1607,8 @@ extern "C" void xr_game_camera_end(void);
 extern "C" void xr_game_shot_exposure(float stops, const float view[2]);
 extern "C" float port_xbox_view_exposure(void);
 extern "C" float port_xbox_exposure_stops;
+extern "C" long port_xbox_light_count;
+extern "C" int xr_game_light(const float position[3], const float color[3], float half, const float ahead[3], float slope);
 extern "C" float g_texture_camera_exposure, g_texture_camera_exposure_multiplier;
 // @address 0x1528d0 ?create_frame_textures@c_player_view@@QAAXJ@Z
 void c_player_view::create_frame_textures(long view_index)
@@ -1669,6 +1671,8 @@ void c_player_view::create_frame_textures(long view_index)
                     c_rasterizer::render_globals.width, c_rasterizer::render_globals.height);
             if (drawn)
             {
+                port_xbox_light_count = 0;
+                xr_game_light(NULL, NULL, 0.0f, NULL, 0.0f);
                 // (its exposure is the scripts' own, 1 unless one sets it, not the player's: c_texture_camera_view::render. In
                 // stops, as port_xbox_adapt_exposure counts them, and over the one its level's light was baked at. The
                 // 0.66943294 of the player's is one over the slope of the tone curve, which this picture does not go through)

@@ -1,0 +1,37 @@
+!!VP1.1
+# XR_MESH_LIGHT.VP
+#
+# A dynamic light over a part of the level (xr_lights.h): the part's triangles again, with the light's falling off in three
+# readings of a round texture: across the light by x and y, by z, and (a cone) across its axis, projected.
+#
+# The position is xr_mesh.vp's, instruction for instruction, so that the depths are equal.
+#
+# c[65] to c[67]   from the vertex as it is stored to the first two readings: x, y; z
+# c[68] to c[70]   to the third: x, y and what divides them
+# c[71]            0.5, 0, 0, 1
+# c[72]            the light's colour
+# c[76] to c[87]   xr_mesh.vp's
+SLT R1, v[OPOS], c[80].w;
+MAD R0, R1, c[82], v[OPOS];
+DPH R3.x, R0, c[76];
+DPH R3.y, R0, c[77];
+DPH R3.z, R0, c[78];
+DPH R3.w, R0, c[79];
+RCC R1.x, R3.w;
+MAD o[HPOS].xyz, R3, R1.x, c[81];
+MOV o[HPOS].w, R3.w;
+MOV o[TEX1], c[71].yyzw;
+DPH o[TEX1].x, R0, c[65];
+DPH o[TEX1].y, R0, c[66];
+MOV o[TEX2], c[71].xxzw;
+DPH o[TEX2].x, R0, c[67];
+MOV o[TEX3].z, c[71].z;
+DPH o[TEX3].x, R0, c[68];
+DPH o[TEX3].y, R0, c[69];
+DPH o[TEX3].w, R0, c[70];
+MOV o[COL0], c[72];
+SLT R1, v[TEX0], c[80].w;
+MAD R0, R1, c[85], v[TEX0];
+MUL R0, R0, c[86];
+ADD o[TEX0], R0, c[87];
+END

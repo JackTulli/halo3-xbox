@@ -45,6 +45,7 @@ the sign repair's exactness, and the triangles' facing for the cull modes
 are from reading, not from a picture.
 */
 
+#include <math.h>
 #include <string.h>
 
 #include "xr_internal.h"
@@ -776,6 +777,8 @@ int xr_view_eye(const float *m, float eye[3])
 	return 1;
 }
 
+#include "xr_lights.h"
+
 int xr_mesh_draw(const struct xr_mesh *mesh)
 {
 	const struct xr_viewport *viewport = xr_viewport();
@@ -1264,6 +1267,8 @@ drawn_with:
 	}
 	meshes.draws++;
 	meshes.indices += mesh->index_count;
+	if (xr_light_count > 0 && mesh->light_takes)
+		light_passes(mesh);
 	/* (h3_vbcopy.py) */
 	copy_draw_done();
 	return 1;

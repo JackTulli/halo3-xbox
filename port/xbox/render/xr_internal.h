@@ -639,6 +639,10 @@ struct xr_mesh
 	long alpha_test;                    /* the reference, 0 to 255; -1 off */
 	int depth;                          /* xr_depth_mode */
 	int cull;                           /* xr_cull */
+	/* a part of the level: the view's dynamic lights are laid over it (xr_lights.h), its own colour times this; not with
+	light_takes 0 */
+	int light_takes;
+	float light_tint[3];
 	/* (h3_fpshade) a rigid or skinned mesh shaded by the way its surfaces face (xr_game.c, "shading"): the shaded
 	programs' constants. The normals are the vertices' own (tools/h3x_normals.py). Not with a lightmap or a colour a
 	vertex; a draw that cannot have them is drawn unshaded. */
@@ -716,6 +720,19 @@ void xr_mesh_statistics(unsigned long *draws, unsigned long *indices, unsigned l
 /* (h3_terrain.py) the terrain parts drawn with their layers' weights, the second passes over them and their indices,
 since this was last called */
 void xr_mesh_terrain_statistics(unsigned long *draws, unsigned long *passes, unsigned long *indices);
+/* a view's dynamic lights (xr_game.h, xr_game_light) */
+#define XR_LIGHTS 4
+struct xr_light
+{
+	float position[3], reach;           /* the display shows 1 / e of it at the reach, nothing at twice that */
+	float color[3];                     /* twice this is what the display shows of it on white */
+	int cone;                           /* else it shines all round */
+	float ahead[3], side[2][3], narrow; /* the cone's axis, two across it, and 1 / (4 times the reach's slope across it) */
+};
+extern struct xr_light xr_lights[XR_LIGHTS];
+extern int xr_light_count;
+/* the parts a light was laid over, the triangles, and those that faced away, since this was last called */
+void xr_mesh_light_statistics(unsigned long *parts, unsigned long *triangles, unsigned long *away);
 /* the eye of a view and projection; 0: it has none (then eye is 0, 0, 0) */
 int xr_view_eye(const float *view_projection, float eye[3]);
 /* (h3_fpshade) the draws made shaded and the shaded draws made unshaded instead, since this was last called */

@@ -265,6 +265,11 @@ void xr_game_set_map(const char *name);
 a cutscene may have its own), and view: the exposure itself and the glows' (NULL: not known, all go by the first).
 Before the view's meshes */
 void xr_game_shot_exposure(float stops, const float view[2]);
+/* The view's dynamic lights over the level (xr_lights.h), one after the other after xr_game_shot_exposure: where, its colour
+at its middle (radiance in the view's exposure, as the engine's shaders have it), how far off half of that is seen, and
+(slope: a cone's, across it to where half is seen; 0: it shines all round) which way. NULL: none, a new view. Returns 0 when
+there is no room for another. */
+int xr_game_light(const float position[3], const float color[3], float half, const float ahead[3], float slope);
 /* and what it makes of a thing nothing lights, as the display shows it */
 float xr_game_view_light(void);
 /* how bright a view's last finished picture is, as the Xbox 360's exposure measured it (stops, of linear light): its window
