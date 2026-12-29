@@ -535,24 +535,25 @@ extern "C" int __cdecl port_config_splitscreen_full_quality(void);
 #endif
 extern "C" char *port_xbox_getenv(const char *name);
 // (build 86) The level's decorators (ferns, vines and the like: render_structure.cpp's render_decorators, which the
-// console's renderer draws since build 86) at the distance of the players really playing, whatever detail the console
-// takes for the rest: the four-player tuning it takes by default (HALO3_XBOX_DETAIL_PLAYERS) draws none.
-// HALO3_XBOX_DECORATORS=0: none, as before; =1 (the default) the playing players' distance.
+// console's renderer draws since build 86) at the distance the game gives them with three players on the screen, 0.3 of
+// one player's; the four-player tuning the console takes for the rest (HALO3_XBOX_DETAIL_PLAYERS) draws none. Each copy
+// is a draw of its own here: at one player's distance Guardian had 1,490 a frame, six times the rest of its parts.
+// HALO3_XBOX_DECORATORS: that many players' distance (1 to 4, 3 unless set), more when more play; 0: none.
 static void port_xbox_decorator_distance(long players_playing)
 {
     static long decorators = -1;
     if (decorators < 0)
     {
         const char *text = port_xbox_getenv("HALO3_XBOX_DECORATORS");
-        decorators = text && text[0] == '0' ? 0 : 1;
+        decorators = text && text[0] >= '0' && text[0] <= '4' ? text[0] - '0' : 3;
     }
     if (!decorators)
     {
         g_player_render_tuning.decorator_distance_scale = 0.0f;
         return;
     }
-    if (players_playing < 1 || players_playing > 4)
-        players_playing = 1;
+    if (players_playing < decorators || players_playing > 4)
+        players_playing = decorators;
     const s_player_tuning *tuning = &g_game_tuning_players[players_playing - 1];
     if (!g_main_render_force_default_tuning) {
         long tuning_tag = global_scenario->game_tuning.index;

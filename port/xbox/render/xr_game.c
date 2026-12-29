@@ -28,7 +28,6 @@ that the screen draws name */
 enum
 {
 	SHADER_DEFAULT_SCREEN = 2,
-	SHADER_EMBLEM = 63,
 	SHADER_CUSTOM_BITMAP = 88
 };
 
@@ -46,12 +45,11 @@ enum
 static struct
 {
 	unsigned long draws, skipped;      /* since the last statistics line */
-	unsigned long reported;
 	unsigned long mesh_skipped[MESH_SKIPPED_COUNT];
 	unsigned long mesh_untextured;
 	unsigned long mesh_lit;                /* mesh parts drawn under the lightmap */
 	/* (build 85) mesh parts drawn with their material's detail map, with its sheen */
-	unsigned long detail_draws, detail2_draws, sheen_draws;
+	unsigned long detail_draws, detail2_draws, sheen_draws, glow_draws;
 	/* (mpvis: h3_objlight.py) object parts drawn under their own light, without one, and their lights (thousandths;
 	the darkest plus one, 0: none yet) */
 	unsigned long object_lit, object_unlit, object_light_sum[3], object_light_low, object_light_high;
@@ -63,6 +61,7 @@ static struct
 	unsigned long fp_light[3], fp_boost, fp_low, fp_high;
 	unsigned long lit_frame, lit_last;     /* of them, in this frame and in the one before */
 	unsigned long mesh_reported;       /* a bit a reason */
+	unsigned long emblems;             /* of the screen draws */
 	float material_scale[XR_GAME_MATERIALS_COUNT];
 	int material_scale_set;
 	unsigned long frame_draws;         /* in this frame */
@@ -73,7 +72,7 @@ static struct
 	/* the exposure the last screen effect asked of the materials (up to two), and what this frame's are drawn with */
 	float exposure_materials, exposure_applied;
 	/* (build 86) the level's decorators drawn: groups and copies, since the last statistics line */
-	unsigned long decorator_groups, decorator_copies;
+	unsigned long decorator_groups, decorator_copies, decorator_culled;
 } game;
 
 void xr_game_set_view_projection(const float *matrix)
@@ -248,6 +247,7 @@ void xr_game_frame_begin(void)
 const char *xbox_pace_overlay(void);
 /* LIVE UI: the SlopBox Live screen and its notes (xr_liveui.c) */
 void xr_liveui_draw(void);
+int xr_liveui_print(float x, float y, unsigned long color, const char *lines);
 
 void xr_game_frame_end(void)
 {
@@ -259,11 +259,12 @@ void xr_game_frame_end(void)
 		xr_font_print(42.0f, 434.0f, 2.0f, 0xFF000000UL, terrain_layers_now() ? "terrain: layers" : "terrain: one map");
 		xr_font_print(40.0f, 432.0f, 2.0f, 0xFFFFFF40UL, terrain_layers_now() ? "terrain: layers" : "terrain: one map");
 	}
-	/* the pace over the picture (HALO3_XBOX_PACE_SHOW=1), with a shadow, for a tester's photograph */
+	/* the frame counter (D-pad up and Y) or the pace (HALO3_XBOX_PACE_SHOW=1) over the picture, in the game's font: under
+	the HUD's grenades, above its motion tracker. The stand-in font until the game's is loaded */
 	{
 		const char *pace = xbox_pace_overlay();
 
-		if (pace)
+		if (pace && !xr_liveui_print(40.0f, 112.0f, 0xFFFFFF40UL, pace))
 		{
 			xr_font_print(42.0f, 34.0f, 2.0f, 0xFF000000UL, pace);
 			xr_font_print(40.0f, 32.0f, 2.0f, 0xFFFFFF40UL, pace);
@@ -288,16 +289,19 @@ void xr_game_frame_end(void)
 		unsigned long mesh_draws, mesh_indices, mesh_refused;
 
 		xr_mesh_statistics(&mesh_draws, &mesh_indices, &mesh_refused);
-		xr_log("game: %lu screen draws and %lu without their texture in the last 600 frames", game.draws, game.skipped);
+		xr_log("game: %lu screen draws (%lu emblems) and %lu without their texture in the last 600 frames", game.draws,
+			game.emblems, game.skipped);
+		game.emblems = 0;
 		/* (two lines: the log's line is 256 characters) */
 		xr_log("game: %lu mesh parts drawn (%lu indices), %lu of them grey for want of their texture", mesh_draws,
 			mesh_indices, game.mesh_untextured);
-		xr_log("game: %lu mesh parts under the lightmap; %lu with their detail map (%lu with two), %lu with their sheen",
-			game.mesh_lit, game.detail_draws, game.detail2_draws, game.sheen_draws);
-		game.mesh_lit = game.detail_draws = game.detail2_draws = game.sheen_draws = 0;
+		xr_log("game: %lu mesh parts under the lightmap; %lu with their detail map (%lu with two), %lu with their sheen; "
+			"%lu glows", game.mesh_lit, game.detail_draws, game.detail2_draws, game.sheen_draws, game.glow_draws);
+		game.mesh_lit = game.detail_draws = game.detail2_draws = game.sheen_draws = game.glow_draws = 0;
 		if (game.decorator_groups)
-			xr_log("game: decorators: %lu groups, %lu copies drawn", game.decorator_groups, game.decorator_copies);
-		game.decorator_groups = game.decorator_copies = 0;
+			xr_log("game: decorators: %lu groups, %lu copies drawn, %lu out of view", game.decorator_groups,
+				game.decorator_copies, game.decorator_culled);
+		game.decorator_groups = game.decorator_copies = game.decorator_culled = 0;
 		if (game.object_lit || game.object_unlit)
 			xr_log("game: object light: %lu object parts under their own light (mean %lu %lu %lu, darkest %lu, brightest %lu "
 				"thousandths), %lu under the constant%s", game.object_lit,
@@ -385,6 +389,15 @@ void xr_game_set_chud_meter(long level, const float filled[4], const float empty
 	memcpy(chud_meter_colors[1], empty, sizeof(chud_meter_colors[1]));
 }
 
+static const void *emblem_foreground;
+static struct xr_glow_setup emblem_stages;
+
+void xr_game_set_emblem(const void *foreground_header, const float colors[3][3], long flags)
+{
+	emblem_foreground = foreground_header;
+	xr_emblem_setup(colors, flags, &emblem_stages);
+}
+
 void xr_game_draw_screen(long primitive, const void *vertices, long vertex_count, const void *texture_header,
 	long blend_mode, long filter_mode, long address_mode, long shader)
 {
@@ -423,18 +436,19 @@ void xr_game_draw_screen(long primitive, const void *vertices, long vertex_count
 	/* its address modes: 0 wrap, 1 clamp, 2 mirror, 3 border */
 	state.address_u = state.address_v = address_mode == 0 ? XR_ADDRESS_WRAP : address_mode == 2 ? XR_ADDRESS_MIRROR :
 		address_mode == 3 ? XR_ADDRESS_BORDER : XR_ADDRESS_CLAMP;
-	switch (shader)
+	if (shader == XR_GAME_SHADER_EMBLEM)
 	{
-	case SHADER_EMBLEM:
-		/* NOT DONE: an emblem is two textures (background and foreground)
-		blended by three colours the game sets as shader constants
-		(emblem_set_render_constants_for_emblem). Drawn here as its first
-		texture times the vertex colour, so the place it takes shows. */
-		if (game.reported++ < 1)
-			xr_log("game: emblems are drawn as their background texture only");
-		break;
-	default:
-		break;
+		if (emblem_foreground && emblem_foreground != (const void *)-1)
+			state.second = xr_bitmap_texture(emblem_foreground);
+		if (!state.second)
+		{
+			game.skipped++;
+			return;
+		}
+		state.stages = &emblem_stages;
+		game.emblems++;
+		if (state.blend == XR_BLEND_ALPHA)
+			state.blend = XR_BLEND_PREMULTIPLIED_ALPHA;
 	}
 	/* (build 93) XR_GAME_SHADER_CHUD_SIMPLE: the HUD's chud_simple, its three colours the stages' constants. An
 	alpha-only texture whose colour the header makes 0 (black on the Xbox 360, white as the NV2A's A8) has green and
@@ -1576,6 +1590,86 @@ static void terrain_layers(const struct xr_game_mesh *source, struct xr_mesh *me
 	mesh->terrain_layer_count = setup->count;
 }
 
+/* The part's glows (xr_glow.h), one over the other: the mesh's vertices and transforms are set, nothing of its material. */
+static void draw_glows(const struct xr_game_mesh *source, struct xr_mesh *mesh)
+{
+	const float layer = xr_game_sky_layer_now();
+	long index, map;
+
+	mesh->combine = XR_COMBINE_MODULATE;
+	mesh->alpha_test = -1;
+	mesh->cull = layer >= 0.0f ? XR_CULL_NONE : source->cull_mode == 2 ? XR_CULL_CLOCKWISE : source->cull_mode == 6 ?
+		XR_CULL_COUNTERCLOCKWISE : XR_CULL_NONE;
+	for (index = 0; index < source->glow_count; index++)
+	{
+		const struct xr_glow *glow = &source->glow[index];
+		const int solid = glow->blend_mode == XR_BLEND_OPAQUE;
+		const long colors = glow->kind == XR_GLOW_PLASMA || glow->kind == XR_GLOW_CHANNELS ? 9 : 3;
+		float mean[3], dimmed = 1.0f, brightest = 0.0f;
+
+		/* (nothing to add: an explosion of the menu's sky between two of them) */
+		for (map = 0; map < colors; map++)
+			if (glow->colors[map / 3][map % 3] > brightest)
+				brightest = glow->colors[map / 3][map % 3];
+		if (glow->blend_mode == XR_BLEND_ADDITIVE && brightest < 0.002f)
+			continue;
+		for (map = 0; map < glow->map_count; map++)
+		{
+			mesh->glow_maps[map] = xr_bitmap_texture(glow->header[map]);
+			if (!mesh->glow_maps[map])
+				break;
+			mesh->glow_address[map][0] = address_of(glow->address_mode[map] & 15);
+			mesh->glow_address[map][1] = address_of((glow->address_mode[map] >> 4) & 15);
+			mesh->glow_filter[map] = glow->filter_mode[map] == 1 ? XR_FILTER_POINT : glow->filter_mode[map] == 2 ?
+				XR_FILTER_LINEAR : XR_FILTER_TRILINEAR;
+		}
+		if (map < glow->map_count)
+		{
+			/* (one of its maps is not in yet: left out until it is) */
+			struct xr_game_mesh missing = *source;
+
+			missing.texture_header = glow->header[map];
+			game.mesh_skipped[MESH_SKIPPED_TEXTURE]++;
+			note_untextured(&missing);
+			continue;
+		}
+		/* (a map of nothing but alpha is black on the Xbox 360: nothing is added) */
+		for (map = 0; map < (glow->alpha_from ? glow->alpha_from : glow->map_count) && !mesh->glow_maps[map]->black; map++)
+			;
+		if (glow->kind == XR_GLOW_PRODUCT && !solid && map < (glow->alpha_from ? glow->alpha_from : glow->map_count))
+			continue;
+		/* (a fifth map, by its mean) */
+		if (glow->mean_header)
+		{
+			const struct xr_texture *texture = xr_bitmap_texture(glow->mean_header);
+
+			if (texture && xr_texture_mean_color(texture, mean))
+				dimmed = (mean[0] + mean[1] + mean[2]) / 3.0f;
+		}
+		mesh->glow = glow;
+		mesh->texture = mesh->glow_maps[0];
+		mesh->texture_scale[0] = glow->transform[0][0];
+		mesh->texture_scale[1] = glow->transform[0][1];
+		mesh->texture_shift[0] = glow->transform[0][2];
+		mesh->texture_shift[1] = glow->transform[0][3];
+		/* (what adds light goes over the picture as the display shows the sum of two lights) */
+		mesh->blend = glow->blend_mode == XR_BLEND_ADDITIVE ? XR_BLEND_SCREEN : (int)glow->blend_mode;
+		mesh->glow_scale = game.material_scale[solid ? XR_GAME_MATERIALS_OPAQUE : glow->blend_mode == XR_BLEND_ADDITIVE ?
+			XR_GAME_MATERIALS_ADDED : XR_GAME_MATERIALS_BLENDED] * (game.exposure_applied > 0.0f ? game.exposure_applied : 1.0f) *
+			shot_glow * dimmed * (layer >= 0.0f ? layer : 1.0f);
+		mesh->depth = !source->depth_test ? XR_DEPTH_OFF : solid && source->depth_write && layer < 0.0f ? XR_DEPTH_READ_WRITE :
+			XR_DEPTH_READ;
+		if (xr_mesh_draw(mesh))
+		{
+			game.frame_draws++;
+			game.glow_draws++;
+		}
+		else
+			mesh_skipped(MESH_SKIPPED_MEMORY, "a glow whose vertices are not in memory the GPU can read, or of too many nodes",
+				(long)mesh->node_count);
+	}
+}
+
 void xr_game_draw_mesh(const struct xr_game_mesh *source)
 {
 	/* (fast78) not zeroed here: memset to zero below, before its first use */
@@ -1718,6 +1812,14 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 		mesh.nodes_serial = source->nodes_serial;
 	}
 
+	if (!game.material_scale_set)
+		xr_game_set_material_scale(-1, 1.0f);
+	if (source->glow_count || source->glow_late)
+	{
+		draw_glows(source, &mesh);
+		return;
+	}
+
 	/* ---------- the material: its diffuse map, how it blends, whether its
 	alpha cuts it out. The Xbox 360's shader for it did far more (several
 	maps, lighting from the lightmap or from spherical harmonics, specular,
@@ -1766,8 +1868,6 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 		family = -1;
 		break;
 	}
-	if (!game.material_scale_set)
-		xr_game_set_material_scale(-1, 1.0f);
 	scale = family < 0 ? 1.0f : game.material_scale[family];
 	/* (the multiplying blends darken what is behind them and are not exposed; the others take the view's exposure) */
 	if (family >= 0)
@@ -2219,9 +2319,9 @@ void xr_game_draw_decorators(const struct xr_game_decorators *group)
 	static unsigned long serial;
 	static int logged;
 	struct xr_mesh mesh;
-	float node[3][4], base[3], scale, shade;
+	float node[3][4], base[3], sides[4][4], scale, shade, radius;
 	long instance, variants;
-	int drawn = 0, channel, lit;
+	int drawn = 0, channel, lit, side;
 
 	if (!xr_in_frame() || !group || !group->vertices || !group->instances || group->instance_count <= 0 ||
 		group->index_count < 3 || group->vertex_stride < 12 || group->vertex_stride > 255 ||
@@ -2301,12 +2401,34 @@ void xr_game_draw_decorators(const struct xr_game_decorators *group)
 	for (channel = 0; channel < 3; channel++)
 		base[channel] = scale * 0.5f * light_gain() * shade * (lit ? group->light_scale : 0.8f);
 
+	/* the view's four sides, and how far the model reaches from its origin: a group in view has copies that are not */
+	for (side = 0; side < 4; side++)
+	{
+		const float *m = game.view_projection, sign = side & 1 ? -1.0f : 1.0f;
+		float length;
+
+		for (channel = 0; channel < 4; channel++)
+			sides[side][channel] = m[12 + channel] + sign * m[(side >> 1) * 4 + channel];
+		length = xr_sqrtf(sides[side][0] * sides[side][0] + sides[side][1] * sides[side][1] + sides[side][2] * sides[side][2]);
+		for (channel = 0; channel < 4 && length > 0.0f; channel++)
+			sides[side][channel] /= length;
+	}
+	radius = 0.0f;
+	for (channel = 0; channel < 3; channel++)
+	{
+		const float low = group->compression[4 + channel], high = low + group->compression[channel];
+		const float most = -low > high ? -low : high;
+
+		radius += most * most;
+	}
+	radius = xr_sqrtf(radius);
+
 	for (instance = 0; instance < group->instance_count; instance++)
 	{
 		const unsigned char *record = group->instances + instance * 16;
 		unsigned short numbers[4];
 		const unsigned char *q = record + 8;
-		float x, y, z, w, position[3], offset[3], distance, fade, light;
+		float x, y, z, w, position[3], offset[3], distance, fade, light, reach;
 		long variant;
 
 		memcpy(numbers, record, sizeof(numbers));
@@ -2329,6 +2451,15 @@ void xr_game_draw_decorators(const struct xr_game_decorators *group)
 		y = turn_table[q[1]];
 		z = turn_table[q[2]];
 		w = turn_table[q[3]];
+		reach = radius * 2.0f * (x * x + y * y + z * z + w * w);
+		for (side = 0; side < 4 && sides[side][0] * position[0] + sides[side][1] * position[1] + sides[side][2] * position[2] +
+			sides[side][3] >= -reach; side++)
+			;
+		if (side < 4)
+		{
+			game.decorator_culled++;
+			continue;
+		}
 		node[0][0] = 2.0f * (w * w + x * x - y * y - z * z);
 		node[0][1] = 4.0f * (x * y - w * z);
 		node[0][2] = 4.0f * (x * z + w * y);

@@ -107,8 +107,9 @@ The pool's fixed blocks, 39,552 -> 25,728 (KB saved):
   tries it on any console, `=0` keeps the render thread. 36.5 ms a frame at the menu on the rig
   on a quiet afternoon; against 128 MB under the same load, below ("The menu at 64 MB against
   128 MB").
-- **Interface pool: 3,072.** 1 MB instead of 4. It had held 51 KB at the menu and 661 KB in the
-  Custom Games lobby. The 10 MB the shell asks of it at every main-menu map
+- **Interface pool: 3,072 in a game, 1,536 at the menus.** 1 MB instead of 4 in a game, 2.5 at the menus since
+  2026-12-28 (the carnage report needs 1.5: "Glows, emblems and the game's keyboard"). It had held 51 KB at the menu
+  and 661 KB in the Custom Games lobby. The 10 MB the shell asks of it at every main-menu map
   (user_interface_initialize_for_new_map: `g_gui_custom_bitmap_storage_data.buffer`) is not asked
   for on such a console (override/tu/interfacelibxbox/user_interface_memory.cpp): it is the Xbox
   360 D3DX's scratch for decoding a picture file, lent to the shell allocator hook while
@@ -1542,3 +1543,37 @@ emulator has the console's. The stop's report now gives what all the required pa
 - As soon as the game's font code runs (`shell_initialize`, long before the GPU starts) the text is in the game's own `fixedsys-9`,
   from its font package by its own look-up and unpacking (`port_xbox_screen_font`), and the squares go: the steps they count are done.
   A crash report after the GPU has started is in the small font, for its length.
+
+## Glows, emblems and the game's keyboard (2026-12-28)
+
+- **Holograms and what only adds light.** The Matchmaking lobby's Earth was a flat disc. Its material is a hologram (`rmhg`), whose
+  colour is its self-illumination alone, by one of nine rules; each was drawn as one map times one colour. Now `port_xbox_glows`
+  (`render_mesh.cpp`) reads the material by its parameters' names and `xr_glow.c` sets up the NV2A's combiners by the engine's own
+  formulas: the layers' contrast (the Earth's is a power of 3.3), the plasma's three lines, the three channels' colours, the detail and
+  overlay maps, and the edge fade at each vertex (`xr_mesh_glow.vp`). The common shaders that only add light go the same way.
+  `check/glow_check.c` runs the stages against the formulas in linear light.
+- **Adding light.** Pictures are kept as the display shows them, where two lights do not simply add: glows go over the picture by
+  a + b - a x b (`XR_BLEND_SCREEN`), close to what the display shows of their sum.
+- **Left out**: the depth of the layers (parallax wants tangents, which the console's vertices do not have) and the maps that warp
+  others. The thinnest plasma lines come out a little wide; three channels lit at once differ by up to 41 of 255.
+- **Their maps** have classes of their own (`h3x_policy.py`: `glow`, `glow_mask`); a hologram's base map, which it does not show, is
+  4 texels. 0.07 to 0.09 MB more a level.
+- **Emblems** were the background's picture as it is, red, green and blue. The three are shapes: blue the background's, green and red the
+  two of the foreground, each in a colour of the player's (`xr_emblem_setup`, the engine's `player_emblem`), from two textures. The
+  menus' and the HUD's.
+- **The game's keyboard.** `XShowKeyboardUI` answered at once, with nothing: a service tag was "in an invalid format", and a map or a
+  film could not be named. It opens SlopBox Live's keyboard now and answers as the Xbox 360's guide does.
+- **The menus' pictures** were cut to 128 texels a side, some of them an eighth of the original. They are half the original now, the
+  screen's scale: 2.9 MB more in the main menu, which has 13 MB in use where a level has up to 35.
+- **The main menu keeps its surfaces' linear maps as they are.** Taken to the display's terms (`--linear-colours=display`) without the
+  levels' light options, the desert's map and its detail map came out 2.3 and 2.1 times brighter and the ground was all white.
+- **The carnage report froze a 64 MB console**: "THE UI'S MEMORY POOL IS FULL", then a write to address 0. The menus had 1 MB; the report
+  over the lobby and a player's details over that hold 1.5 to 1.75. They have 2.5 now (a game's pool stays 1), and the log says when they
+  hold a quarter of a megabyte more than before. `HALO3_PROBE_NET=alone` hosts, plays and ends a game to test it. The menu's map has
+  11,392 KB left for its graphics and needs 10,680.
+- **Grass on 128 MB.** Decorators were drawn at one player's distance while the rest has the four-player settings: each copy is a draw,
+  1,490 a frame at Guardian's start, six times all the other parts. They have the three-player distance now (0.3), and a copy out of
+  the view's sides is skipped: 78% of them on Sierra 117, 87% on Sandtrap. Without grass the 128 MB build still takes about a tenth more
+  processor time than the 64 MB one (more objects, larger maps). Not measured on a 128 MB console.
+- **The frame counter.** D-pad up and Y together show or hide it (`counter_buttons`, xbox_runtime.c; the call had gone with
+  nx_input.c when RXDK's input took its place), in the game's own font (`xr_liveui_print`), under the HUD's grenades.

@@ -725,7 +725,7 @@ extern "C" long chud_draw_is_coop_vehicle_visible(long user_index)
 // processor with the game's own form of the projection (chud_compute_projection_point, which the game uses to size
 // the HUD) and the quads are drawn by five of those shaders' rules: chud_simple, chud_meter, the meters that fill
 // along their texture (xr_meter.c), chud_crosshair and chud_sensor; the rest as the widget's texture times its first
-// colour. NOT DONE: the saved films' bar (chud_meter_double_gradient), emblems, the damage arrows, anything without a
+// colour. NOT DONE: the saved films' bar (chud_meter_double_gradient), the damage arrows, anything without a
 // texture.
 #define PORT_XBOX_RENDER 1
 #ifdef PORT_XBOX_RENDER
@@ -925,6 +925,10 @@ static void port_xbox_hud_cache_find(int held, const s_widget_geometry *geometry
     entry->valid = true;
     *store = &port_xbox_hud_cache.points[entry->first];
 }
+
+// the emblem's foreground, while an emblem's widget is drawn (its texture is the background)
+static D3DBaseTexture *port_xbox_chud_emblem;
+void port_xbox_set_emblem(D3DBaseTexture *foreground);   // rasterizer_dx9_dynamic_geometry.cpp
 
 // quad_colors: a colour for each of the geometry's quads (the motion sensor's contacts), in place of the widget's one
 static void port_xbox_chud_draw(s_widget_geometry *geometry, const real_matrix4x3 *matrix, bool mirror_x, bool mirror_y,
@@ -1176,7 +1180,7 @@ static void port_xbox_chud_draw(s_widget_geometry *geometry, const real_matrix4x
                 xr_game_set_chud_colors(piece->colors, piece->fade);
             if (count)
                 xr_game_draw_screen(13 /* a quad list */, vertices, count, (const void *)texture.get_d3d_texture(),
-                    3 /* alpha blended */, 2 /* bilinear */, address_mode,
+                    3 /* alpha blended */, 2 /* bilinear */, address_mode, port_xbox_chud_emblem ? XR_GAME_SHADER_EMBLEM :
                     shader == 23 || shader == 5 ? XR_GAME_SHADER_TEXTURE_ALPHA /* the colour alone, shaped by the texture's alpha */ :
                     simple || piece ? XR_GAME_SHADER_CHUD_SIMPLE : shader == 1 ? XR_GAME_SHADER_CHUD_METER :
                     2 /* the default screen shader */);
@@ -2590,12 +2594,20 @@ extern "C" void chud_bitmap_widget_draw(long user_index, s_chud_draw_widget_data
                     chud_draw_set_sampler_filter_mode(1, 2);
                     geometry.texture_handle = NONE;
                     draw_geometry = true;
+#ifdef PORT_XBOX_RENDER
+                    geometry.texture_handle = *(long *)&background;
+                    port_xbox_chud_emblem = (D3DBaseTexture *)foreground.get_d3d_texture();
+                    port_xbox_set_emblem(port_xbox_chud_emblem);
+#endif
                 }
             }
         }
     }
     if (draw_geometry)
         chud_draw_widget_geometry(&geometry, &basis, horizontal, vertical);
+#ifdef PORT_XBOX_RENDER
+    port_xbox_chud_emblem = NULL;
+#endif
     if (cortana)
         c_rasterizer::set_sampler_texture(1, c_rasterizer_texture_ref(NONE));
 }

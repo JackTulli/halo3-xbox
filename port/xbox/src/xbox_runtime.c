@@ -97,6 +97,9 @@ static const char *const console_defaults[][2] =
 	/* what the main menu's QUIT TO XBOX DASHBOARD and the network's EXIT start (nx_exit_to_launcher): an XBE on C:, E:, F: or G:;
 	empty, or not there: the dashboard */
 	{ "HALO3_XBOX_LAUNCHER", "E:\\DEVKIT\\0_NXLauncher\\default.xbe" },
+	/* 1: the front side bus (and with it the processor and the memory) at the clock port/xbox/tools/ramtest found good
+	on this console and left in T:\clock.txt; without that file nothing changes. 0: the console's own clock */
+	{ "HALO3_XBOX_OVERCLOCK", "0" },
 	{ "HALO3_XBOX_FLOAT_Z", "1" },
 	{ "HALO3_XBOX_LOW_GPU_POOL", "0" },
 	{ "HALO3_XBOX_WC_CACHE", "1" },
@@ -187,7 +190,7 @@ static const char *const console_defaults[][2] =
 	{ "HALO3_XBOX_PACE_LOG", "10" },
 	{ "HALO3_XBOX_PACE_SHOW", "0" },
 	{ "HALO3_XBOX_PACE_AB", "0" },
-	/* (h3_fpscounter.py) the frame counter in the top left (nx_pace.c): 0 hidden until D-pad down and Y are pressed
+	/* (h3_fpscounter.py) the frame counter in the top left (nx_pace.c): 0 hidden until D-pad up and Y are pressed
 	together, which show and hide it; 1 shown from the start */
 	{ "HALO3_XBOX_FPS_COUNTER", "0" },
 	/* the level's baked lightmap as a second texture over its surfaces (a converted map's): 0 off */
@@ -200,9 +203,9 @@ static const char *const console_defaults[][2] =
 	/* whose detail settings the game draws with: a split screen's of this many players (1 the full detail, 4 the
 	least: tu/blamlibxbox/main_render.cpp's override) */
 	{ "HALO3_XBOX_DETAIL_PLAYERS", "4" },
-	/* (build 86) the level's decorators (ferns, vines, grass: render_structure.cpp, xr_game.c) at the distance of the
-	players playing, whatever the detail above: 0 none */
-	{ "HALO3_XBOX_DECORATORS", "1" },
+	/* (build 86) the level's decorators (ferns, vines, grass: render_structure.cpp, xr_game.c) at the distance the game
+	gives them on a split screen of this many players, whatever the detail above (1 the full distance, 4 none): 0 none */
+	{ "HALO3_XBOX_DECORATORS", "3" },
 	/* how bright a level under its lightmap is drawn (port/xbox/render/xr_game.c light_gain) */
 	{ "HALO3_XBOX_LIGHT_GAIN", "1.8" },
 	/* 1: the renderer logs each skinned vertex buffer once (xr_game.c skinned_debug) */
@@ -803,6 +806,25 @@ static void memory_log_tick(void)
 	last = now;
 }
 
+/* D-pad up and Y together: the frame counter (nx_pace.c) shown or hidden, once a press; the game sees neither. (The
+call was in nx_input.c, which RXDK's rx_input.cpp replaced; here the rig's script can press them too.) */
+static void counter_buttons(unsigned long user, port_input_gamepad *out)
+{
+	static unsigned char down[NX_INPUT_PORTS];
+	const unsigned short both = 0x8001;
+	const int pressed = (out->buttons & both) == both;
+
+	if (user >= NX_INPUT_PORTS)
+		return;
+	if (pressed)
+	{
+		out->buttons &= (unsigned short)~both;
+		if (!down[user])
+			xbox_pace_toggle_fps_counter();
+	}
+	down[user] = (unsigned char)pressed;
+}
+
 int port_input_hardware_state(unsigned long user, port_input_gamepad *out, int poll)
 {
 	struct nx_gamepad_state state;
@@ -822,7 +844,10 @@ int port_input_hardware_state(unsigned long user, port_input_gamepad *out, int p
 	if (user >= NX_INPUT_PORTS || !nx_input_gamepad(user, &state, &packet))
 	{
 		/* (no controller there: the rig's script is one, if it names this controller) */
-		return script_apply(user, out);
+		const int scripted = script_apply(user, out);
+
+		counter_buttons(user, out);
+		return scripted;
 	}
 	/* d-pad, start, back and the stick clicks are the same bits */
 	buttons = state.buttons & 0x00ff;
@@ -851,6 +876,7 @@ int port_input_hardware_state(unsigned long user, port_input_gamepad *out, int p
 	out->thumb_rx = state.thumb_right_x;
 	out->thumb_ry = state.thumb_right_y;
 	script_apply(user, out);
+	counter_buttons(user, out);
 	return 1;
 }
 

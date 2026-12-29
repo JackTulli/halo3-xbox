@@ -152,7 +152,8 @@ python3 port/xbox/tools/xbox_disc.py --xbe build-xbox/xbe/default.xbe --retail h
 Each `--replace` puts a converted file on the disc in place of the retail one. A map outside the default list
 (main menu, Valhalla) is added together with its `.mapinfo`. Everything else (`shared.map`, the fonts, the map
 pictures) comes straight from your retail image. `--setting NAME=VALUE` writes console settings into the disc's
-`halo3-xbox.txt` (for example `HALO3_XBOX_FPS_COUNTER=1`, `HALO3_XBOX_FOV=90`, `HALO3_XBOX_AI_THROTTLE=1`). A
+`halo3-xbox.txt` (for example `HALO3_XBOX_FPS_COUNTER=1`, `HALO3_XBOX_FOV=90`, `HALO3_XBOX_AI_THROTTLE=1`). D-pad
+up and Y together show or hide the frame counter at any time. A
 `halo3.ini` beside `default.xbe` works too, as on the PC port. To run from the hard disk, copy the disc's files
 to a folder such as `E:\Games\Halo3`.
 

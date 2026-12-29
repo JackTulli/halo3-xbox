@@ -448,6 +448,8 @@ void xr_state_combine_change_colors(int count, const float colors[4][3]) { (void
 void xr_state_combine_specular(int combine, int detail, int masked, const unsigned long reflection[3], int count,
 	const float colors[4][3]) { (void)combine; (void)detail; (void)masked; (void)reflection; (void)count; (void)colors; }
 void xr_state_combine_terrain(int pass, unsigned long factors[2][8]) { (void)pass; (void)factors; }
+static struct xr_glow_setup glow_setup;
+void xr_state_combiners_glow(struct xr_glow_setup *setup) { glow_setup = *setup; }
 void xr_state_combiner_factors(unsigned long factor0, unsigned long factor1) { (void)factor0; (void)factor1; }
 void xr_state_combiners(unsigned long id, unsigned long count, const unsigned long (*stages)[4], unsigned long final0,
 	unsigned long final1) { (void)id; (void)count; (void)stages; (void)final0; (void)final1; }
@@ -855,6 +857,151 @@ static void check_vertex_colors(void)
 		color_failures++;
 }
 
+/* ---------- a glow (xr_mesh_glow.vp, xr_mesh_skinned_glow.vp) through xr_mesh_draw: its place, its four maps'
+coordinates, and its colour, faded by the cosine to the eye; of a rigid mesh, a skinned one and one of the level's */
+
+static int glow_failures;
+
+static const unsigned long words_glow[] =
+{
+#include "programs/xr_mesh_glow.inl"
+};
+static const unsigned long words_skinned_glow[] =
+{
+#include "programs/xr_mesh_skinned_glow.inl"
+};
+
+static void check_glow(void)
+{
+	static const float view[16] = { 0.8f, -0.6f, 0, -3.6f, 0, 0, 1.5f, -7.5f, 0, 0, 0, 0.01f, 0.6f, 0.8f, 0, 30.0f };
+	static const float node[12] = { 0, -1, 0, 7, 1, 0, 0, 1, 0, 0, 1, 4 }, eye[3] = { -15.6f, -26.8f, 5 };
+	static const float normals[4][3] = { { 0, 0, 1 }, { 0.6f, 0, 0.8f }, { -0.48f, 0.6f, 0.64f }, { 0.48f, -0.6f, -0.64f } };
+	static const unsigned short indices[3] = { 0, 1, 2 };
+	static unsigned char vertices[3 * 24];
+	static float world_vertices[15];
+	static struct xr_texture map;
+	struct xr_glow glow;
+	struct xr_mesh mesh;
+	int kind, turn, i, k;
+	double worst_place = 0, worst_uv = 0, worst_color = 0;
+
+	map.width = map.height = 64;
+	for (kind = 0; kind < 3; kind++)
+		for (turn = 0; turn < 4; turn++)
+		{
+			float *place = world_vertices;
+
+			memset(&mesh, 0, sizeof(mesh));
+			memset(&glow, 0, sizeof(glow));
+			glow.map_count = 4;
+			for (k = 0; k < 4; k++)
+			{
+				glow.transform[k][0] = 1.0f + (float)k;
+				glow.transform[k][1] = 2.0f - 0.5f * (float)k;
+				glow.transform[k][2] = 0.25f * (float)k;
+				glow.transform[k][3] = -0.5f;
+				mesh.glow_maps[k] = &map;
+			}
+			for (k = 0; k < 3; k++)
+			{
+				glow.colors[0][k] = 0.3f * (float)(k + 1);
+				glow.edge[k] = 0.1f * (float)k;
+				glow.center[k] = 1.0f;
+			}
+			glow.edge_power = 1.5f / 2.2f;
+			for (i = 0; i < 3; i++)
+			{
+				unsigned short *s = (unsigned short *)(vertices + i * 24);
+				const float *n = normals[turn], sum = (float)fabs(n[0]) + (float)fabs(n[1]) + (float)fabs(n[2]);
+				unsigned char *two = (unsigned char *)(s + 3);
+
+				s[0] = (unsigned short)(i * 20000 + 3000);
+				s[1] = (unsigned short)(i * 9000 + 40000);
+				s[2] = (unsigned short)(60000 - i * 20000);
+				for (k = 0; k < 2; k++)
+					two[k] = (unsigned char)((0.5f + 0.5f * (n[2] >= 0 ? n[k] / sum : (n[k] >= 0 ? 1.0f : -1.0f) *
+						(1.0f - (float)fabs(n[1 - k]) / sum))) * 255.0f + 0.5f);
+				s[4] = (unsigned short)(i * 30000);
+				s[5] = 50000;
+				memset(vertices + i * 24 + 12, 0, 12);
+				vertices[i * 24 + 16] = 255;
+				place[5 * i] = (float)i * 2.0f;
+				place[5 * i + 1] = 3.0f - (float)i;
+				place[5 * i + 2] = 1.0f;
+				place[5 * i + 3] = 0.3f * (float)i;
+				place[5 * i + 4] = 0.7f;
+			}
+			mesh.kind = kind == 0 ? XR_MESH_RIGID : kind == 1 ? XR_MESH_SKINNED : XR_MESH_WORLD;
+			mesh.primitive = XR_TRIANGLES;
+			mesh.vertices = kind == 2 ? (const void *)world_vertices : vertices;
+			mesh.vertex_count = 3;
+			mesh.vertex_stride = kind == 2 ? 20 : 24;
+			mesh.texcoord_offset = kind == 2 ? 12 : 8;
+			mesh.node_offset = 12;
+			mesh.weight_offset = 16;
+			mesh.indices = indices;
+			mesh.index_count = 3;
+			mesh.view_projection = view;
+			if (kind != 2)
+			{
+				mesh.nodes = node;
+				mesh.node_count = 1;
+			}
+			for (k = 0; k < 3; k++)
+				mesh.position_scale[k] = 4.0f, mesh.position_shift[k] = -2.0f;
+			mesh.texcoord_scale[0] = mesh.texcoord_scale[1] = 2.0f;
+			mesh.texture_scale[0] = glow.transform[0][0];
+			mesh.texture_scale[1] = glow.transform[0][1];
+			mesh.texture_shift[0] = glow.transform[0][2];
+			mesh.texture_shift[1] = glow.transform[0][3];
+			mesh.texture = &map;
+			mesh.alpha_test = -1;
+			mesh.blend = XR_BLEND_SCREEN;
+			mesh.glow = &glow;
+			mesh.glow_scale = 1.0f;
+			arena_used = 0;
+			memset(formats, 0, sizeof(formats));
+			if (!xr_mesh_draw(&mesh))
+				glow_failures++;
+			for (i = 0; i < 3; i++)
+			{
+				struct expectation e;
+				float out[16][4];
+				double w[3], n[3], length = 0, facing = 0, fade;
+
+				run_program(kind == 1 ? words_skinned_glow : words_glow, (unsigned long)i, out);
+				expect(&mesh, (unsigned long)i, &e);
+				worst_place = worst(worst_place, worst(fabs(out[0][0] - e.x), fabs(out[0][1] - e.y)));
+				for (k = 0; k < 4; k++)
+				{
+					const double u = (e.u - glow.transform[0][2]) / glow.transform[0][0] * glow.transform[k][0] + glow.transform[k][2];
+					const double v = (e.v - glow.transform[0][3]) / glow.transform[0][1] * glow.transform[k][1] + glow.transform[k][3];
+
+					worst_uv = worst(worst_uv, worst(fabs(out[9 + k][0] - u), fabs(out[9 + k][1] - v)));
+					worst_uv = worst(worst_uv, fabs(out[9 + k][3] - 1.0));
+				}
+				for (k = 0; k < 3; k++)
+				{
+					const unsigned short *s = (const unsigned short *)(vertices + i * 24);
+
+					w[k] = node[4 * k] * (s[0] / 65535.0 * 4 - 2) + node[4 * k + 1] * (s[1] / 65535.0 * 4 - 2) +
+						node[4 * k + 2] * (s[2] / 65535.0 * 4 - 2) + node[4 * k + 3];
+					n[k] = node[4 * k] * normals[turn][0] + node[4 * k + 1] * normals[turn][1] + node[4 * k + 2] * normals[turn][2];
+					w[k] = eye[k] - w[k];
+					length += w[k] * w[k];
+				}
+				for (k = 0; k < 3; k++)
+					facing += w[k] * n[k] / sqrt(length);
+				fade = pow(kind == 2 ? 2.0 / 3.0 : worst(fabs(facing), 0.05), glow.edge_power);
+				for (k = 0; k < 3; k++)
+					worst_color = worst(worst_color, fabs(out[3][k] - glow.colors[0][k] * (glow.edge[k] + (1.0 - glow.edge[k]) * fade)));
+			}
+		}
+	printf("glow: 36 vertices, off by %.4f pixels, %.6f texture coordinate, %.4f of the colour\n", worst_place, worst_uv, worst_color);
+	if (worst_place > 0.01 || worst_uv > 0.001 || worst_color > 0.01)
+		glow_failures++;
+}
+
 int main(void)
 {
 	static const unsigned long frames[] = { 0, 37, 200, 333, 479 };
@@ -873,7 +1020,8 @@ int main(void)
 	check_fog();
 	check_specular();
 	check_vertex_colors();
-	printf("%d cubes, %d fogs, %d speculars and %d colours failed, %d interpreter errors\n", failures, fog_failures,
-		specular_failures, color_failures, run_errors);
-	return failures || fog_failures || specular_failures || color_failures || run_errors ? 1 : 0;
+	check_glow();
+	printf("%d cubes, %d fogs, %d speculars, %d colours and %d glows failed, %d interpreter errors\n", failures, fog_failures,
+		specular_failures, color_failures, glow_failures, run_errors);
+	return failures || fog_failures || specular_failures || color_failures || glow_failures || run_errors ? 1 : 0;
 }

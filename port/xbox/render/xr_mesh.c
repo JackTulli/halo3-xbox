@@ -449,6 +449,7 @@ static int fog_target(int blend)
 	case XR_BLEND_MOTION_BLUR_INHIBIT:
 		return XR_FOG_VERTEX;
 	case XR_BLEND_ADDITIVE:
+	case XR_BLEND_SCREEN:
 	case XR_BLEND_PREMULTIPLIED_ALPHA:
 	case XR_BLEND_ADD_SOURCE_TIMES_DESTINATION_ALPHA:
 	case XR_BLEND_ADD_SOURCE_TIMES_SOURCE_ALPHA:
@@ -466,13 +467,10 @@ static int fog_target(int blend)
 /* (build 84) The fog over a draw (xr_fog.c): per_vertex, the one mesh program's, with the fog's constants; else one
 fog for the draw, at the middle of its box (rigid) or its first node (skinned), as the final combiner's constant. The
 mode set; returns it. */
+static int draw_fog(const struct xr_mesh *mesh, unsigned long *fog);
 static int mesh_fog(const struct xr_mesh *mesh, int per_vertex, const float *screen_scale)
 {
-	static float last_point[3];
-	static unsigned long last_fog, last_views;
-	static int last_known;
 	int mode = mesh->fog && xr_fog_active() ? fog_target(mesh->blend) : XR_FOG_NONE;
-	float point[3], middle[3];
 	unsigned long constant = 0;
 
 	if (mode == XR_FOG_NONE)
@@ -489,14 +487,29 @@ static int mesh_fog(const struct xr_mesh *mesh, int per_vertex, const float *scr
 		xr_state_fog(mode, 0);
 		return mode;
 	}
-	mode += XR_FOG_CONSTANT - XR_FOG_VERTEX;
-	if (mesh->kind == XR_MESH_SKINNED || !mesh->nodes || !mesh->node_count)
+	mode = draw_fog(mesh, &constant) ? mode + XR_FOG_CONSTANT - XR_FOG_VERTEX : XR_FOG_NONE;
+	xr_state_fog(mode, constant);
+	return mode;
+}
+
+/* the one fog of a draw; 0: it has no place */
+static int draw_fog(const struct xr_mesh *mesh, unsigned long *fog)
+{
+	static float last_point[3];
+	static unsigned long last_fog, last_views;
+	static int last_known;
+	float point[3], middle[3];
+
+	if (mesh->glow && mesh->kind == XR_MESH_WORLD)
+	{
+		/* (a glow of the level's: at its first corner) */
+		memcpy(point, (const unsigned char *)mesh->vertices + mesh->indices[0] * mesh->vertex_stride + mesh->position_offset,
+			sizeof(point));
+	}
+	else if (mesh->kind == XR_MESH_SKINNED || !mesh->nodes || !mesh->node_count)
 	{
 		if (!mesh->nodes || !mesh->node_count)
-		{
-			xr_state_fog(XR_FOG_NONE, 0);
-			return XR_FOG_NONE;
-		}
+			return 0;
 		point[0] = mesh->nodes[3];
 		point[1] = mesh->nodes[7];
 		point[2] = mesh->nodes[11];
@@ -513,18 +526,87 @@ static int mesh_fog(const struct xr_mesh *mesh, int per_vertex, const float *scr
 				mesh->nodes[4 * row + 2] * middle[2] + mesh->nodes[4 * row + 3];
 	}
 	/* (the parts of one object share it: worked out once) */
-	if (last_known && last_views == xr_fog_view() && !memcmp(point, last_point, sizeof(point)))
-		constant = last_fog;
-	else
+	if (!last_known || last_views != xr_fog_view() || memcmp(point, last_point, sizeof(point)))
 	{
-		constant = xr_fog_at(point);
+		last_fog = xr_fog_at(point);
 		memcpy(last_point, point, sizeof(point));
-		last_fog = constant;
 		last_views = xr_fog_view();
 		last_known = 1;
 	}
-	xr_state_fog(mode, constant);
-	return mode;
+	*fog = last_fog;
+	return 1;
+}
+
+static const unsigned long program_mesh_glow[] =
+{
+#include "programs/xr_mesh_glow.inl"
+};
+
+static const unsigned long program_mesh_skinned_glow[] =
+{
+#include "programs/xr_mesh_skinned_glow.inl"
+};
+
+/* A glow's own part of the draw (xr_glow.c): the program's constants, its textures, its pixel stages. */
+static void draw_glow(const struct xr_mesh *mesh, int packed, int faces)
+{
+	const struct xr_glow *glow = mesh->glow;
+	const unsigned long before = xr_state_node_table_writes();
+	/* (the plasma's stages end in the final combiner, where the fog would be: what adds light just fades with it) */
+	const int plasma = glow->kind == XR_GLOW_PLASMA;
+	float constants[XR_MESH_GLOW_CONSTANTS][4], scale = mesh->glow_scale;
+	struct xr_glow_setup setup;
+	unsigned long fog;
+	int k;
+
+	if (plasma && mesh->fog && xr_fog_active() && draw_fog(mesh, &fog))
+		scale *= (float)(fog >> 24) / 255.0f;
+	xr_glow_setup(glow, scale, faces, &setup);
+	set4(constants[0], 2.0f, -1.0f, 1.0f, setup.least);
+	set4(constants[1], setup.difference[0], setup.difference[1], setup.difference[2], 0.0f);
+	set4(constants[2], setup.edge[0], setup.edge[1], setup.edge[2], glow->alpha);
+	for (k = 1; k < XR_GLOW_MAPS; k++)
+	{
+		const int map = k < glow->map_count ? k : 0;
+		const float *t = glow->transform[map];
+		const struct xr_texture *texture = mesh->glow_maps[map];
+		/* (a linear texture is addressed in texels) */
+		const float width = texture->linear ? (float)texture->width : 1.0f, height = texture->linear ? (float)texture->height : 1.0f;
+
+		if (packed)
+		{
+			set4(constants[1 + 2 * k], mesh->texcoord_scale[0] * UNSIGNED_SHORT_SCALE * t[0] * width,
+				mesh->texcoord_scale[1] * UNSIGNED_SHORT_SCALE * t[1] * height, 0.0f, 0.0f);
+			set4(constants[2 + 2 * k], (mesh->texcoord_shift[0] * t[0] + t[2]) * width,
+				(mesh->texcoord_shift[1] * t[1] + t[3]) * height, 0.0f, 1.0f);
+		}
+		else
+		{
+			set4(constants[1 + 2 * k], t[0] * width, t[1] * height, 0.0f, 0.0f);
+			set4(constants[2 + 2 * k], t[2] * width, t[3] * height, 0.0f, 1.0f);
+		}
+	}
+	xr_view_eye(mesh->view_projection, constants[9]);
+	constants[9][3] = setup.power;
+	xr_state_constants(XR_MESH_CONSTANT_GLOW, &constants[0][0], XR_MESH_GLOW_CONSTANTS);
+	/* (above the nodes of any mesh drawn so, as the shaded programs' are) */
+	if (meshes.nodes_loaded && meshes.table_writes == before && meshes.node_count <= XR_MESH_SHADE_NODE_MAXIMUM)
+		meshes.table_writes = xr_state_node_table_writes();
+	if (mesh->kind == XR_MESH_SKINNED)
+		xr_state_overlay_program(program_mesh_skinned_glow, sizeof(program_mesh_skinned_glow) / sizeof(program_mesh_skinned_glow[0]));
+	else
+		xr_state_overlay_program(program_mesh_glow, sizeof(program_mesh_glow) / sizeof(program_mesh_glow[0]));
+	for (k = 0; k < XR_GLOW_MAPS; k++)
+	{
+		if (k < glow->map_count)
+			xr_state_texture((unsigned long)k, mesh->glow_maps[k], mesh->glow_filter[k], mesh->glow_address[k][0],
+				mesh->glow_address[k][1]);
+		else
+			xr_state_texture((unsigned long)k, NULL, 0, 0, 0);
+	}
+	if (!plasma)
+		mesh_fog(mesh, 0, NULL);
+	xr_state_combiners_glow(&setup);
 }
 
 /* (h3_terrain.py) A terrain's second pass, over the first one's pixels (xr_mesh_terrain.vp puts them at the same
@@ -654,6 +736,7 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	float half_width, half_height, depth_low, depth_range;
 	float texture_width = 1.0f, texture_height = 1.0f;
 	int slot, packed, lit, colored, combine, terrain, shade, fog, sheen, detail, detail2, specular, shade_detail;
+	int normals, glow;
 
 	if (!xr_in_frame() || xr_scissor_empty() || !mesh || !mesh->vertices || !mesh->vertex_count || !mesh->indices ||
 		!mesh->index_count || !mesh->view_projection || mesh->kind < 0 || mesh->kind >= XR_MESH_KIND_COUNT ||
@@ -701,6 +784,13 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 		((const unsigned short *)((const unsigned char *)mesh->vertices + mesh->position_offset))[3];
 	if (mesh->shade && !shade)
 		shaded.refused++;
+	glow = mesh->glow != NULL;
+	if (glow && mesh->kind == XR_MESH_SKINNED && mesh->node_count > XR_MESH_SHADE_NODE_MAXIMUM)
+	{
+		meshes.refused++;
+		return 0;
+	}
+	normals = packed && ((const unsigned short *)((const unsigned char *)mesh->vertices + mesh->position_offset))[3];
 	/* the change colours: their map at the vertex's own coordinates through its own transform (constants 94, 95) */
 	if (!lit && !colored && mesh->change_texture && mesh->texture && combine == XR_COMBINE_MODULATE_2X &&
 		mesh->kind != XR_MESH_WORLD)
@@ -743,7 +833,7 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 		combine == XR_COMBINE_CHANGE_COLOR_2 || combine == XR_COMBINE_CHANGE_COLOR_4));
 	/* its coordinates (xr_mesh.vp, c[65] and c[66]): the vertex's own to the mesh's texture coordinate (a packed one
 	unpacked as the first texture's is), then the detail map's transform; else the coordinate as it is */
-	if (mesh->kind != XR_MESH_SKINNED && !shade)
+	if (mesh->kind != XR_MESH_SKINNED && !shade && !glow)
 	{
 		/* (build 87) and the fourth texture's (c[67], c[68]): a second detail map's, else the coordinate as it is */
 		float third[4][4];
@@ -830,7 +920,7 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	}
 	memcpy(meshes.screen_scale, CONSTANT(XR_MESH_CONSTANT_SCREEN_SCALE), sizeof(meshes.screen_scale));
 	/* (the skinned and the shaded programs take the node, the view and the scales one after the other) */
-	if (mesh->kind == XR_MESH_SKINNED || shade)
+	if (mesh->kind == XR_MESH_SKINNED || shade || glow)
 		memcpy(CONSTANT(XR_MESH_CONSTANT_VIEW_PROJECTION), mesh->view_projection, 16 * sizeof(float));
 	else
 		clip_matrix(mesh, packed, CONSTANT(XR_MESH_CONSTANT_SCREEN_SCALE), &CONSTANT(XR_MESH_CONSTANT_VIEW_PROJECTION));
@@ -890,11 +980,11 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 			meshes.table_writes = xr_state_node_table_writes();
 		}
 	}
-	else if (shade && mesh->nodes && mesh->node_count)
+	else if ((shade || glow) && mesh->nodes && mesh->node_count)
 	{
 		xr_state_constants(XR_MESH_CONSTANT_NODE, mesh->nodes, 3);
 	}
-	else if (shade)
+	else if (shade || glow)
 	{
 		static const float identity[3][4] = { { 1.0f, 0.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 1.0f, 0.0f } };
 
@@ -904,7 +994,7 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	/* (build 84) the one mesh program's switches (programs/xr_mesh.vp): a colour a vertex or none (c[90] to c[92]), a
 	lightmap's coordinates or none (c[93]), and with a lightmap no second texture at the first's coordinates (c[94],
 	c[95]) */
-	if (mesh->kind != XR_MESH_SKINNED && !shade)
+	if (mesh->kind != XR_MESH_SKINNED && !shade && !glow)
 	{
 		static const float light[4] = { 65536.0f, UNSIGNED_SHORT_SCALE, 0.0f, 1.0f }, whole[4] = { 0.0f, 1.0f, 0.0f, 1.0f };
 		/* c[90] to c[92]: no colour a vertex; one of four bytes; one in the upper, in the lower half of them. A byte's
@@ -959,12 +1049,18 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 		else
 			xr_state_overlay_program(program_mesh_shaded, sizeof(program_mesh_shaded) / sizeof(program_mesh_shaded[0]));
 	}
-	else
+	else if (!glow)
 		xr_state_program(mesh->kind == XR_MESH_SKINNED ? XR_PROGRAM_MESH_SKINNED : XR_PROGRAM_MESH);
 	xr_state_depth(mesh->depth);
 	xr_state_cull(mesh->cull);
 	xr_state_alpha_test(mesh->alpha_test);
 	xr_state_blend(mesh->blend);
+	fog = XR_FOG_NONE;
+	if (glow)
+	{
+		draw_glow(mesh, packed, normals);
+		goto drawn_with;
+	}
 	xr_state_texture(0, mesh->texture, mesh->filter, mesh->address_u, mesh->address_v);
 	if (mesh->palette)
 		xr_state_texture_palette(0, mesh->palette);
@@ -1032,6 +1128,7 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	/* (build 84) the fog: the one mesh program's own a vertex, or one for the whole draw (the skinned and the shaded
 	programs have no room for it) */
 	fog = mesh_fog(mesh, mesh->kind != XR_MESH_SKINNED && !shade, CONSTANT(XR_MESH_CONSTANT_SCREEN_SCALE));
+drawn_with:
 
 	/* (h3_vbcopy.py) this draw's copies written back from the processor's cache before the GPU reads them (a
 	textured draw's bind above has already done it) */
@@ -1089,7 +1186,7 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 		formats[XR_SLOT_WEIGHT] = XR_SLOT_BYTES(4, stride);
 		offsets[XR_SLOT_WEIGHT] = physical + mesh->weight_offset;
 	}
-	if (shade)
+	if (shade || (glow && normals))
 	{
 		/* (the position's last two numbers, as bytes: the normal is the second two) */
 		formats[XR_SLOT_TEXCOORD2] = XR_SLOT_BYTES(4, stride);

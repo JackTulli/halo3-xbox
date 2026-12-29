@@ -76,7 +76,7 @@ __asm__(
 	/* the Guide's screens and the music player: shown at once, nothing to show (XShowSigninUI signs the waiting
 	controllers in: xbox_runtime.c) */
 	ZERO(XShowCustomMessageComposeUI) ZERO(XShowFriendRequestUI) ZERO(XShowFriendsUI)
-	ZERO(XShowGamerCardUI) ZERO(XShowKeyboardUI) ZERO(XShowMessageComposeUI) ZERO(XShowPlayerReviewUI)
+	ZERO(XShowGamerCardUI) ZERO(XShowMessageComposeUI) ZERO(XShowPlayerReviewUI)
 	ZERO(XEnableGuestSignin) ZERO(XMPOverrideBackgroundMusic) ZERO(XMPRestoreBackgroundMusic)
 	"\txorl %eax, %eax\n"
 	"\tret\n"

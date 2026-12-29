@@ -9,8 +9,8 @@ of a level's own colour textures are linear; Guardian 23 of 36, Valhalla 38 of 5
 
 This module takes such textures to the display's terms as the converter writes them (each colour channel to the power
 1 / 2.2; alpha as it stands) and marks them xRGB (curve 1), by which the renderer knows their colours are the
-display's. Only plain 2D textures that are no pair's, whose bitmap's usage is a diffuse map (0) or a detail map (4),
-whose alpha is a channel of its own. A detail map then needs nothing more: the Xbox 360 multiplies a detail map by
+display's. Only plain 2D textures that are no pair's, whose bitmap's usage is a diffuse map (0), a detail map (4) or a self-illumination
+map (5), whose alpha is a channel of its own. A detail map then needs nothing more: the Xbox 360 multiplies a detail map by
 4.59479 (2 to the power 2.2) in linear light, which in the display's terms is (d * 4.59479)^(1 / 2.2) = 2 * d^(1 / 2.2)
 for a linear one, the renderer's "twice the detail map" (render_mesh.cpp), as it already is for an xRGB one.
 
@@ -27,7 +27,7 @@ import struct
 
 GAMMA = 1.0 / 2.2
 TABLE = [int(round(255.0 * (v / 255.0) ** GAMMA)) for v in range(256)]
-COLOUR_USAGES = (0, 4)      # bitmap usage: diffuse map, detail map
+COLOUR_USAGES = (0, 4, 5)   # bitmap usage: diffuse map, detail map, self-illumination map
 EFFECT_PREFIXES = ("fx\\", "effects\\", "shaders\\default_bitmaps\\", "ui\\")   # tag names left as they are
 
 
@@ -42,14 +42,19 @@ def usage_of(m, t):
 def mark(m, textures, options, log):
     """Sets t.to_display on every texture this converts (--linear-colours display), False on the rest."""
     import h3x_native     # (not at the top: h3x_native imports this module)
+    import h3x_policy
     if getattr(options, "linear_colours", "retail") != "display" or getattr(options, "layout", "") != "console":
         return 0
+    # (what a glow is multiplied by is a surface's colour wherever its tag lies: port_xbox_glows)
+    glows = {tag for tag, uses in h3x_policy.material_uses(m.path).items() if all(
+        kind == "glow" or name.startswith(("overlay_", "self_illum_")) and kind == "glow_mask" for kind, name, _ in uses)}
+
     def qualifies(t):
         if t.pair_index is not None or t.type != 0 or curve_of(m, t) != 3 or usage_of(m, t) not in COLOUR_USAGES:
             return False
         # (effects stay as they are: particles, gradients, lens flares and decals mostly add light, where the gamma
         # makes them brighter rather than right; the surfaces' colours are in levels\, objects\ and the like)
-        if (t.tag_name or "").lower().startswith(EFFECT_PREFIXES):
+        if t.tag not in glows and (t.tag_name or "").lower().startswith(EFFECT_PREFIXES):
             return False
         c = h3x_native.channels(t.d3d_format)
         return c is not None and c[3] not in c[:3]

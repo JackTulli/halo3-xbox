@@ -87,7 +87,7 @@ static long setting_number(const char *name, long fallback)
 /* the settings, read at the first use */
 static int settings_read;
 static long limit_ticks, budget_us, floor_us, log_seconds, show, ab_seconds;
-/* (h3_fpscounter.py) the frame counter shown (HALO3_XBOX_FPS_COUNTER; D-pad down and Y together flip it) */
+/* (h3_fpscounter.py) the frame counter shown (HALO3_XBOX_FPS_COUNTER; D-pad up and Y together flip it) */
 static volatile int fps_visible;
 
 static void read_settings(void)
@@ -499,7 +499,7 @@ const char *xbox_pace_overlay(void)
 	}
 }
 
-/* (h3_fpscounter.py) D-pad down and Y pressed together (nx_input.c): the frame counter shown or hidden; a new
+/* (h3_fpscounter.py) D-pad up and Y pressed together (nx_input.c): the frame counter shown or hidden; a new
 second's count starts when it is shown */
 void xbox_pace_toggle_fps_counter(void)
 {
@@ -507,6 +507,6 @@ void xbox_pace_toggle_fps_counter(void)
 	fps_current = -1;
 	fps_window.open = 0;
 	fps_visible = !fps_visible;
-	nx_log_quiet(fps_visible ? "halo3-xbox: pace: the frame counter shown (D-pad down and Y)\n" :
-		"halo3-xbox: pace: the frame counter hidden (D-pad down and Y)\n");
+	nx_log_quiet(fps_visible ? "halo3-xbox: pace: the frame counter shown (D-pad up and Y)\n" :
+		"halo3-xbox: pace: the frame counter hidden (D-pad up and Y)\n");
 }

@@ -443,6 +443,9 @@ void nx_shutdown_expected(void);
 void nx_restarting(void);
 /* reboots to the dashboard; never returns */
 void nx_launch_dashboard(void);
+/* HALO3_XBOX_OVERCLOCK=1: the clock the memory test found for this console; and, once the game plays, its mark removed */
+void nx_clock_start(void);
+void nx_clock_played(void);
 /* starts the launcher HALO3_XBOX_LAUNCHER names, or reboots to the dashboard without one; never returns */
 void nx_exit_to_launcher(void);
 /* the display's buffer (640x480, A8R8G8B8), or NULL */

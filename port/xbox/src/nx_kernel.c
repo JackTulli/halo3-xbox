@@ -796,6 +796,8 @@ void nx_startup(void)
 	log_file_start();
 	nx_log_breadcrumb("reading settings (port_config_init)");
 	port_config_init();
+	/* (before the network, the sound and the game's own graphics run) */
+	nx_clock_start();
 	nx_log_breadcrumb("starting network and UDP log");
 	log_start();
 	nx_mark(NX_MARK_LOG);
@@ -3893,8 +3895,140 @@ int nx_launch_info(unsigned long *type, void *data)
 	return 1;
 }
 
+/* ---------- the overclock (HALO3_XBOX_OVERCLOCK)
+
+The nForce's clock coefficients: PCI bus 0, device 0, function 3, register 0x6C: bits 0-7 the divider M, 8-15 the
+multiplier N, then the dividers of the bus and of the memory. The bus is 16.667 MHz / M x N; the processor runs at 5.5
+times it, the memory at 1.5 times it. The console's own setting (M 1, N 8: 133 MHz) is M 4, N 32 in finer steps, and the
+clock moves one of them (4.17 MHz) at a time. It is outside every other clock: the timer behind nx_microseconds, the
+picture's and the sound's stay as they are.
+How far a console goes is its own, so the number is not a setting: port/xbox/tools/ramtest finds it and writes it to
+T:\\clock.txt ("bus <N> ..."), on this console's drive and not beside the game. T:\\clock.on is there from before the change
+to the game's first played frame: a start that finds it knows that the last one got no further, and leaves the clock
+alone, until the memory test, which removes it, has run again. */
+#define CLOCK_OWN 0x230801UL      /* the low 24 bits of the console's own setting */
+#define CLOCK_LOWEST 32
+#define CLOCK_HIGHEST 36          /* 225 MHz of memory: the most the memory test gives */
+static unsigned long clock_own;   /* the register as found; 0: not changed */
+static int clock_n = CLOCK_LOWEST;
+static char clock_line[128];      /* what became of it: said at the start, before the network's log runs, and once more when the game plays */
+
+static void clock_say(const char *text)
+{
+	snprintf(clock_line, sizeof(clock_line), "halo3-xbox: overclock: %s\n", text);
+	nx_print(clock_line);
+	nx_log_flush();
+}
+
+static unsigned long clock_read(void)
+{
+	unsigned long value = 0;
+
+	HalReadWritePCISpace(0, 0x60, 0x6C, &value, sizeof(value), FALSE);
+	return value;
+}
+
+static void clock_put(unsigned long value)
+{
+	KIRQL irql = KeRaiseIrqlToDpcLevel();
+
+	__asm__ __volatile__("cli; sfence; nop; nop; nop; nop; nop" ::: "memory");
+	HalReadWritePCISpace(0, 0x60, 0x6C, &value, sizeof(value), TRUE);
+	__asm__ __volatile__("nop; nop; nop; nop; nop; sfence; sti" ::: "memory");
+	KfLowerIrql(irql);
+	KeStallExecutionProcessor(50000);
+}
+
+static void clock_to(int n)
+{
+	while (clock_n != n)
+	{
+		clock_n += clock_n < n ? 1 : -1;
+		clock_put((clock_own & 0xFFFF0000UL) | (unsigned long)clock_n << 8 | 4);
+	}
+}
+
+void nx_clock_start(void)
+{
+	const char *setting = port_xbox_getenv("HALO3_XBOX_OVERCLOCK");
+	char text[200] = "";
+	DWORD size = 0;
+	HANDLE file;
+	int n = 0;
+
+	if (!setting || atoi(setting) != 1)
+		return;
+	file = CreateFileA("T:\\clock.txt", GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file != INVALID_HANDLE_VALUE)
+	{
+		if (!ReadFile(file, text, 100, &size, NULL))
+			size = 0;
+		CloseHandle(file);
+	}
+	text[size] = 0;
+	if (!strncmp(text, "bus ", 4))
+		n = atoi(text + 4);
+	if ((clock_read() & 0xFFFFFF) != CLOCK_OWN)
+	{
+		clock_say("the clock is not the console's own already (only switching off resets it): left as it is");
+		return;
+	}
+	if (n <= CLOCK_LOWEST || n > CLOCK_HIGHEST)
+	{
+		clock_say("no clock found for this console (run the memory test): its own is used");
+		return;
+	}
+	if (GetFileAttributesA("T:\\clock.on") != INVALID_FILE_ATTRIBUTES)
+	{
+		clock_say("off: the last start with it did not reach the game (run the memory test again)");
+		return;
+	}
+	file = CreateFileA("T:\\clock.on", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return;
+	FlushFileBuffers(file);
+	CloseHandle(file);
+	snprintf(text, sizeof(text), "processor %d MHz, memory %d MHz", (n * 2292 + 50) / 100, (n * 625 + 50) / 100);
+	clock_say(text);
+	Sleep(100);
+	clock_own = clock_read();
+	clock_put((clock_own & 0xFFFF0000UL) | CLOCK_LOWEST << 8 | 4);
+	clock_to(n);
+}
+
+void nx_clock_played(void)
+{
+	if (clock_own)
+		DeleteFileA("T:\\clock.on");
+	if (clock_line[0])
+		nx_print(clock_line);
+}
+
+/* The next program gets the console as it was (the power button alone resets the register). The clock may move only while
+nothing runs: from here on no other thread does, and the graphics chip has emptied its push buffer and drawn it (PFIFO's
+put and get, PGRAPH's status; a chip that hangs is not waited for longer than 200 ms). */
+static void clock_back(void)
+{
+	volatile unsigned long *const put = (volatile unsigned long *)0xFD003240, *const get = (volatile unsigned long *)0xFD003244;
+	volatile unsigned long *const graphics = (volatile unsigned long *)0xFD400700;
+	KIRQL irql;
+	int wait;
+
+	if (!clock_own)
+		return;
+	irql = KeRaiseIrqlToDpcLevel();
+	for (wait = 0; wait < 2000 && (*put != *get || *graphics); wait++)
+		KeStallExecutionProcessor(100);
+	clock_to(CLOCK_LOWEST);
+	clock_put(clock_own);
+	clock_own = 0;
+	KfLowerIrql(irql);
+	clock_say((clock_read() & 0xFFFFFF) == CLOCK_OWN ? "the console's own clock is back" : "THE CLOCK IS NOT BACK");
+}
+
 void nx_launch_dashboard(void)
 {
+	clock_back();
 	nx_shutdown_expected();
 	HalReturnToFirmware(HalQuickRebootRoutine);
 }
@@ -3953,6 +4087,7 @@ void nx_exit_to_launcher(void)
 	nx_gpu_gamma(1.0f);     /* (the next program gets the video output as it was) */
 	nx_print(text);
 	nx_log_flush();
+	clock_back();
 	RtlInitAnsiString(&link, "\\??\\D:");
 	RtlInitAnsiString(&string, target);
 	IoDeleteSymbolicLink(&link);

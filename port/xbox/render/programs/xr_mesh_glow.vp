@@ -1,0 +1,71 @@
+!!VP1.1
+# XR_MESH_GLOW.VP
+#
+# A world or rigid mesh that only glows (xr_glow.c): four texture coordinates
+# from the vertex's one, and in its colour the glow's, faded by how squarely
+# the surface faces the eye (the "edge fade" of the Xbox 360's holograms).
+# The normal is xr_mesh_shaded.vp's: two bytes in the place of the position's
+# fourth number; a mesh without normals has an edge power of 0.
+#
+# c[66]           2, -1, 1, the smallest the cosine may be (above 0: the power may be negative)
+# c[67], c[68]    the glow's colour face on less the one at the edge, and the one at the edge
+# c[69] to c[74]  the second to the fourth texture's scale and offset
+# c[75]           the eye in the world; w: the edge's power
+# c[89] to c[91]  the node's rows
+# (the others are xr_mesh.vp's)
+SLT R1, v[OPOS], c[80].w;
+MAD R0, R1, c[82], v[OPOS];
+MUL R0, R0, c[83];
+ADD R0, R0, c[84];
+DP4 R2.x, R0, c[89];
+DP4 R2.y, R0, c[90];
+DP4 R2.z, R0, c[91];
+MOV R2.w, R0.w;
+ADD R10.xyz, c[75], -R2;
+DP4 R3.x, R2, c[76];
+DP4 R3.y, R2, c[77];
+DP4 R3.z, R2, c[78];
+DP4 R3.w, R2, c[79];
+MUL R3.xyz, R3, c[80];
+RCC R1.x, R3.w;
+MAD o[HPOS].xyz, R3, R1.x, c[81];
+MOV o[HPOS].w, R3.w;
+SLT R1, v[TEX0], c[80].w;
+MAD R0, R1, c[85], v[TEX0];
+MUL R2, R0, c[69];
+ADD o[TEX1], R2, c[70];
+MUL R2, R0, c[71];
+ADD o[TEX2], R2, c[72];
+MUL R2, R0, c[73];
+ADD o[TEX3], R2, c[74];
+MUL R0, R0, c[86];
+ADD o[TEX0], R0, c[87];
+# the normal, unfolded (c[80].w: 0), to world space by the node's rows
+MAD R4.xy, v[TEX2].zwww, c[66].x, c[66].y;
+MAX R6.xy, R4, -R4;
+ADD R4.z, c[66].z, -R6.x;
+ADD R4.z, R4.z, -R6.y;
+MIN R6.z, R4.z, c[80].w;
+SGE R6.xy, R4, c[80].w;
+MAD R6.xy, R6, c[66].x, c[66].y;
+MAD R4.xy, R6, R6.z, R4;
+DP3 R5.x, R4, c[89];
+DP3 R5.y, R4, c[90];
+DP3 R5.z, R4, c[91];
+DP3 R5.w, R5, R5;
+RSQ R5.w, R5.w;
+MUL R5.xyz, R5, R5.w;
+# the cosine to the eye, either side of the surface, to the edge's power
+DP3 R10.w, R10, R10;
+RSQ R10.w, R10.w;
+MUL R10.xyz, R10, R10.w;
+DP3 R7.x, R5, R10;
+MAX R7.x, R7.x, -R7.x;
+MOV R8.xz, c[66].z;
+MAX R8.y, R7.x, c[66].w;
+MOV R8.w, c[75].w;
+LIT R8, R8;
+MUL R6.xyz, R8.z, c[67];
+ADD o[COL0].xyz, R6, c[68];
+MOV o[COL0].w, c[68].w;
+END

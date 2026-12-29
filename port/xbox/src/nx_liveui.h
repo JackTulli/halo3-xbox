@@ -6,7 +6,8 @@ xr_liveui.c draws it): signing in, creating an account, adding one from a
 PC, signing out, for each controller. The console has no Guide, so this is
 its sign-in screen: a controller opens it by holding BACK and pressing START,
 and the game opens it when it asks a player to sign in to Xbox Live
-(XShowSigninUI). While it shows, the game sees idle controllers (XAM's
+(XShowSigninUI). Its keyboard is also the game's own (XShowKeyboardUI): a
+service tag, a map's or a film's name. While it shows, the game sees idle controllers (XAM's
 dialog rule: port/sdk/xam/xam_ui.h).
 
 The renderer reads it through a view: a copy of what to draw, taken under
@@ -25,7 +26,7 @@ enum
 {
 	NX_LIVEUI_PAGE_HOME,       /* the player's status and what they can do */
 	NX_LIVEUI_PAGE_ACCOUNTS,   /* the accounts this console keeps */
-	NX_LIVEUI_PAGE_KEYBOARD,   /* typing a new gamertag */
+	NX_LIVEUI_PAGE_KEYBOARD,   /* typing a new gamertag, or a text the game asks for */
 	NX_LIVEUI_PAGE_CONFIRM,    /* creating that account: yes or no */
 	NX_LIVEUI_PAGE_WORKING,    /* waiting for the server */
 	NX_LIVEUI_PAGE_IMPORT,     /* account files copied from a PC */
@@ -93,6 +94,8 @@ static const struct nx_liveui_key nx_liveui_keys[] =
 
 /* the longest gamertag (XUSER_MAX_NAME_LENGTH) */
 #define NX_LIVEUI_GAMERTAG_MAX 15
+/* and the longest text of the game's (a film's description) */
+#define NX_LIVEUI_TEXT_MAX 127
 /* the most items a page shows at once (more scroll) */
 #define NX_LIVEUI_ITEMS 6
 /* the buttons a hint names */
@@ -132,7 +135,10 @@ struct nx_liveui_view
 	struct nx_liveui_item items[NX_LIVEUI_ITEMS];
 	int more_above, more_below;
 	/* the keyboard */
-	char entry[NX_LIVEUI_GAMERTAG_MAX + 1];
+	char entry[NX_LIVEUI_TEXT_MAX + 1];
+	int limit;                   /* the most characters it may have */
+	int asked;                   /* the game asks for it: no gamertag */
+	int marked;                  /* the whole text is marked: the next character takes its place */
 	int caps;
 	int key;                     /* the chosen key: its index in nx_liveui_keys */
 	/* waiting */

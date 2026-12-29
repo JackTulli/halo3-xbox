@@ -11,6 +11,7 @@ helpers over the console layer (nx.h), and the core's state setters
 
 #include "nx.h"
 #include "xr.h"
+#include "xr_glow.h"
 
 /* (h3_opt3.py) The console layer is built freestanding (-ffreestanding), which keeps the compiler from making its
 own copies and fills: every memcpy and memset here was a library call, the 16-byte constants and the meshes'
@@ -319,6 +320,9 @@ mesh program does not read otherwise: each draw sends what it needs (xr_state_co
 coordinate as it is (a terrain's layer weights) */
 #define XR_MESH_CONSTANT_DETAIL2_SCALE 67
 #define XR_MESH_CONSTANT_DETAIL2_OFFSET 68
+/* (xr_mesh_glow.vp) 2, -1, 1 and the smallest cosine; the glow's colours; three textures' scales and offsets; the eye */
+#define XR_MESH_CONSTANT_GLOW 66
+#define XR_MESH_GLOW_CONSTANTS 10
 
 /* (build 84) how the final combiner ends a draw: as it is, or faded by the fog (its alpha the transmittance) toward
 the fog's colour, or toward what leaves the frame as it was for the draw's blend: black for the blends that add, white
@@ -651,7 +655,26 @@ struct xr_mesh
 	const struct xr_texture *detail2_texture;
 	float detail2_scale[2], detail2_shift[2];
 	int detail2_address[2];
+	/* nothing but a glow (xr_glow.h, xr_glow.c): its maps' textures, all there, each at the vertex's own coordinate through
+	its own transform, times glow_scale; no other texture, light or colour of the above. NULL: not one */
+	const struct xr_glow *glow;
+	const struct xr_texture *glow_maps[XR_GLOW_MAPS];
+	int glow_address[XR_GLOW_MAPS][2], glow_filter[XR_GLOW_MAPS];
+	float glow_scale;
 };
+
+/* (xr_glow.c) a glow's pixel stages, as xr_state_combiners has them, and each one's two constant colours; and what the
+vertex's colour is made of: the glow at the surface's edge, what it gains where the surface faces the eye (times the
+cosine, at least least, to the power). faces: the vertices have normals */
+struct xr_glow_setup
+{
+	unsigned long count, stages[8][4], factors[2][8], final0, final1;
+	float edge[3], difference[3], power, least;
+};
+void xr_glow_setup(const struct xr_glow *glow, float scale, int faces, struct xr_glow_setup *setup);
+#define XR_GLOW_COMBINERS 0x6100UL
+void xr_state_combiners_glow(struct xr_glow_setup *setup);
+void xr_emblem_setup(const float colors[3][3], long flags, struct xr_glow_setup *setup);
 
 /* (build 84) the view's atmosphere (xr_fog.c): whether the view has fog; the programs' constants (XR_MESH_FOG_CONSTANTS
 of four floats, at c[XR_MESH_CONSTANT_FOG]); the fog at a point of the world as 0xAARRGGBB (alpha the transmittance,

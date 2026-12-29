@@ -131,6 +131,8 @@ def map_options(console, name):
     recipe."""
     raises = [f"@look/raises/{name}.{console}.args"] if name in _RAISES.get(console, ()) else []
     # ("Bicubic Sharper" at its usual strength, tools64/h3x_sharper.py)
+    # (not the main menu's: its light goes with its surfaces' colours as they are; with --linear-colours=display alone its
+    # ground was white)
     light = _LIGHT + _LIGHT_OWN.get(name, []) + _MATERIALS[console] if name != "mainmenu" else []
     # (what is small on the screen is drawn with fewer triangles, tools/h3x_lod.py)
     levels = ["--detail-levels"] if name != "mainmenu" else []
@@ -225,12 +227,12 @@ SETTINGS = {
     # what each map's graphics leave free keeps its tags and its sounds from the hard disk: tools/h3x_memory128.py works
     # the lists out from the converted maps (again when a map's size changes)
     128: ["HALO3_XBOX_LARGE_PAGING=1",
-         "HALO3_XBOX_TAG_MEMORY_MAPS=005_intro=37696 010_jungle=26048 020_base=25088 030_outskirts=17536 "
-         "040_voi=21120 050_floodvoi=19584 070_waste=30528 100_citadel=24256 110_hc=35648 120_halo=29888 "
+         "HALO3_XBOX_TAG_MEMORY_MAPS=005_intro=37696 010_jungle=25600 020_base=24832 030_outskirts=17344 "
+         "040_voi=21056 050_floodvoi=19456 070_waste=30016 100_citadel=23680 110_hc=34944 120_halo=29504 "
          "130_epilogue=32640",
-         "HALO3_XBOX_SOUND_MEMORY_MAPS=mainmenu=7808 riverworld=18176 chill=17536 snowbound=7168 "
-         "isolation=15936 construct=15488 salvation=16320 guardian=15488 cyberdyne=15872 shrine=15040 "
-         "deadlock=8128 zanzibar=6784 005_intro=7936 130_epilogue=13312",
+         "HALO3_XBOX_SOUND_MEMORY_MAPS=mainmenu=7808 riverworld=17984 chill=17536 snowbound=6656 "
+         "isolation=15744 construct=15488 salvation=16320 guardian=15488 cyberdyne=15552 shrine=14656 "
+         "deadlock=7936 zanzibar=6912 005_intro=7936 130_epilogue=12992",
          "HALO3_XBOX_SOUND_MEMORY_KB=4096"],
     # (build 89) each map's tag memory from the 64 MB program's measured memory, never less than build 88 had but for
     # Last Resort; the decorators off (they halve the 64 MB program's frame rate)

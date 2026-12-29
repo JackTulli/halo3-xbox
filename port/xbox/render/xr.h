@@ -134,6 +134,7 @@ enum xr_blend
 	/* (not the game's: the renderer's own) */
 	XR_BLEND_SUBTRACT,             /* destination - source */
 	XR_BLEND_MULTIPLY_FADED,       /* source * destination + destination * (1 - alpha): the source times its alpha already */
+	XR_BLEND_SCREEN,               /* source * (1 - destination) + destination: about what the display shows of two lights' sum */
 	XR_BLEND_COUNT
 };
 
@@ -220,6 +221,8 @@ struct xr_2d_state
 	int address_u, address_v;           /* xr_address */
 	int space;                          /* xr_space */
 	float tint[4];                      /* red, green, blue, alpha: multiplies the vertex colours */
+	const struct xr_texture *second;    /* a second texture at the same coordinates, for the stages; NULL: none */
+	struct xr_glow_setup *stages;       /* pixel stages of its own, in place of combine; NULL: none */
 };
 
 /* no texture, alpha blended, texture * colour, linear, clamped, clip space,

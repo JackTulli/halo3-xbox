@@ -485,6 +485,7 @@ static const struct
 	{ 0, 0x0001, 0x0000, 0x8006 },
 	{ 1, 0x0001, 0x0001, 0x800B }, /* subtract: one, one, destination less source */
 	{ 1, 0x0306, 0x0303, 0x8006 }, /* multiply, faded: destination colour, inverse source alpha */
+	{ 1, 0x0307, 0x0001, 0x8006 }, /* screen: inverse destination colour, one */
 };
 
 void xr_state_blend(int blend)
@@ -1993,6 +1994,9 @@ void xr_state_stage_modes_release(void)
 	stage_modes_forced = 0;
 }
 
+/* (0x11000: the stages have constant colours of their own: xr_state_combiners_glow) */
+static unsigned long combiner_control;
+
 void xr_state_combiners(unsigned long id, unsigned long count, const unsigned long (*stages)[4], unsigned long final0,
 	unsigned long final1)
 {
@@ -2007,7 +2011,7 @@ void xr_state_combiners(unsigned long id, unsigned long count, const unsigned lo
 		return;
 	state.combine = 0x1000UL | id;
 	p = xr_push_begin(2 + 8 * count + 3);
-	p = xr_push1(p, NV097_SET_COMBINER_CONTROL, count);   /* the stages; the two constant colours the same in each */
+	p = xr_push1(p, NV097_SET_COMBINER_CONTROL, count | combiner_control);   /* the stages; the two constant colours the same in each */
 	for (stage = 0; stage < count; stage++)
 	{
 		p = xr_push1(p, NV097_SET_COMBINER_COLOR_ICW + 4 * stage, stages[stage][0]);
@@ -2026,6 +2030,22 @@ void xr_state_combiners(unsigned long id, unsigned long count, const unsigned lo
 		p = xr_push2(p, NV097_SET_COMBINER_SPECULAR_FOG_CW0, final0, final1);
 	}
 	xr_push_end(p);
+}
+
+void xr_state_combiners_glow(struct xr_glow_setup *s)
+{
+	static struct xr_glow_setup last;
+
+	if (state.combine != (0x1000UL | XR_GLOW_COMBINERS) || s->count != last.count || s->final0 != last.final0 ||
+		s->final1 != last.final1 || memcmp(s->stages, last.stages, s->count * sizeof(s->stages[0])))
+	{
+		state.combine = UNKNOWN;
+		combiner_control = 0x11000UL;
+		xr_state_combiners(XR_GLOW_COMBINERS, s->count, (const unsigned long (*)[4])s->stages, s->final0, s->final1);
+		combiner_control = 0;
+		last = *s;
+	}
+	push_factors(s->factors);
 }
 
 void xr_state_combiner_factors(unsigned long factor0, unsigned long factor1)

@@ -4,7 +4,8 @@ XR_LIVEUI.C
 Draws the console's SlopBox Live screen (port/xbox/src/nx_liveui.c: the
 sign-in, the accounts, the keyboard for a new gamertag) over the game's
 frame, and the note in the corner when a player signs in. xr_game_frame_end
-calls xr_liveui_draw last thing before the frame goes to the display.
+calls xr_liveui_draw last thing before the frame goes to the display. The
+frame counter's lines are lettered here too (xr_liveui_print).
 
 The lettering and the buttons' pictures are the game's own fonts, out of the
 glyph cache its text is drawn from (xbox_game_glyph), so the screen keeps no
@@ -516,18 +517,23 @@ static void list_page(const struct nx_liveui_view *view)
 static void keyboard_page(const struct nx_liveui_view *view)
 {
 	float pitch = (PANEL_WIDTH - 48.0f + 4.0f) / NX_LIVEUI_KEY_COLUMNS, grid_top = 180.0f, end;
-	char count[8];
+	const char *entry = view->entry;
+	char count[16];
 	int i;
 
-	/* the gamertag so far */
+	snprintf(count, sizeof(count), "%d/%d", (int)strlen(entry), view->limit);
+	/* the text so far: its end, if it is longer than the box */
+	while (*entry && width_of(TITLE, entry) > PANEL_WIDTH - 90.0f - width_of(BODY, count))
+		entry++;
 	rect(24.0f, 100.0f, PANEL_WIDTH - 24.0f, 146.0f, 0xFF0A0C0FUL);
 	outline(24.0f, 100.0f, PANEL_WIDTH - 24.0f, 146.0f, 0xFF3F8F2EUL);
-	end = 38.0f + (view->entry[0] ? text(TITLE, 38.0f, 134.0f, C_TEXT, view->entry) : 0.0f);
-	if (!view->entry[0])
+	if (view->marked)
+		rect(34.0f, 109.0f, 42.0f + width_of(TITLE, entry), 138.0f, 0xFF3F8F2EUL);
+	end = 38.0f + (entry[0] ? text(TITLE, 38.0f, 134.0f, C_TEXT, entry) : 0.0f);
+	if (!entry[0] && !view->asked)
 		text(BODY, 42.0f, 130.0f, C_FAINT, "Your gamertag");
 	if ((view->now_ms / 530) % 2 == 0)
 		rect(end + 2.0f, 110.0f, end + 4.0f, 137.0f, C_ACCENT);
-	snprintf(count, sizeof(count), "%d/%d", (int)strlen(view->entry), NX_LIVEUI_GAMERTAG_MAX);
 	text_right(BODY, PANEL_WIDTH - 36.0f, 130.0f, C_DIM, count);
 	/* a word about it, one line */
 	if (view->notice[0])
@@ -676,19 +682,12 @@ static void plain_page(const struct nx_liveui_view *view)
 
 /* ---------- the frame's drawing */
 
-void xr_liveui_draw(void)
+/* the drawing's states and scale; whether the game's fonts are there */
+static int prepare(void)
 {
-	static struct nx_liveui_view view;
 	const void *font;
 	float height;
 
-	if (!xr_in_frame())
-		return;
-	if (!nx_liveui_view(&view))
-	{
-		ui.bar_page = -1;
-		return;
-	}
 	xr_reset_scissor();
 	xr_2d_state_default(&ui.plain);
 	ui.plain.space = XR_SPACE_PIXELS;
@@ -702,7 +701,41 @@ void xr_liveui_draw(void)
 	height = (float)xr_screen_height();
 	ui.scale = height > 0.0f ? height / 480.0f : 1.0f;
 	ui.canvas_width = (float)xr_screen_width() / ui.scale;
+	return ui.glyphs.texture != NULL;
+}
 
+/* lines of text in the game's font over the game, with a shadow, the first one's baseline at y (lines' units); 0,
+nothing drawn, while the game's fonts are not loaded */
+int xr_liveui_print(float x, float y, unsigned long color, const char *lines)
+{
+	if (!xr_in_frame() || !prepare())
+		return 0;
+	ui.origin_x = ui.origin_y = 0.0f;
+	ui.alpha = 1.0f;
+	for (; *lines; y += 22.0f)
+	{
+		const char *end = strchr(lines, '\n');
+		const unsigned long n = end ? (unsigned long)(end - lines) : (unsigned long)strlen(lines);
+
+		text_n(BODY, x + 1.0f, y + 1.0f, 0xFF000000UL, lines, n);
+		text_n(BODY, x, y, color, lines, n);
+		lines += end ? n + 1 : n;
+	}
+	return 1;
+}
+
+void xr_liveui_draw(void)
+{
+	static struct nx_liveui_view view;
+
+	if (!xr_in_frame())
+		return;
+	if (!nx_liveui_view(&view))
+	{
+		ui.bar_page = -1;
+		return;
+	}
+	prepare();
 	if (!view.showing)
 	{
 		if (ui.glyphs.texture)

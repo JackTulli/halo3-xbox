@@ -34,7 +34,8 @@ clang "${FLAGS[@]}" -c "$render/xr_mesh.c" -o xr_mesh.o
 clang "${FLAGS[@]}" -c "$render/xr_fog.c" -o xr_fog.o
 clang "${FLAGS[@]}" -Dxr_mesh_draw=check_mesh_draw -c "$render/xr_test.c" -o xr_test.o
 clang "${FLAGS[@]}" -c "$render/check/mesh_check.c" -o mesh_check.o
-clang -m32 mesh_check.o xr_mesh.o xr_fog.o xr_test.o -o mesh_check.exe
+clang "${FLAGS[@]}" -c "$render/xr_glow.c" -o xr_glow.o
+clang -m32 mesh_check.o xr_mesh.o xr_glow.o xr_fog.o xr_test.o -o mesh_check.exe
 ./mesh_check.exe
 # the HUD's meters (xr_meter.c) against the original's rules
 clang "${FLAGS[@]}" "$render/check/meter_check.c" "$render/xr_meter.c" -o meter_check.exe
@@ -48,3 +49,6 @@ clang "${FLAGS[@]}" "$render/check/copies_check.c" -o copies_check.exe -Xlinker 
 # how bright a picture is, for the exposure (xr_exposure.c)
 clang "${FLAGS[@]}" "$render/check/exposure_check.c" "$render/xr_exposure.c" -o exposure_check.exe
 ./exposure_check.exe
+# the glows' pixel stages (xr_glow.c) against the engine's formulas
+clang "${FLAGS[@]}" "$render/check/glow_check.c" "$render/xr_glow.c" -o glow_check.exe
+./glow_check.exe

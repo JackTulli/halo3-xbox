@@ -146,7 +146,7 @@ def first_person(m, textures, options, classes, sizes):
         for tag in sorted(by_model[name] - chosen):
             for t in by_tag.get(tag, ()):
                 cls, limit, by_area = side_limit(t, options, classes, sizes)
-                if t.pair_index is not None or t.type != 0 or cls not in ("base", "self_illum", "other", "change_color") or \
+                if t.pair_index is not None or t.type != 0 or cls not in ("base", "self_illum", "glow", "other", "change_color") or \
                         not isinstance(limit, int) or by_area or limit >= options.fp_side:
                     continue
                 def at(side):
@@ -216,24 +216,24 @@ def allowances(textures, options, classes, sizes):
         # --raise GLOB=N: a larger side for the colour maps (the classes the console draws on a 3D surface: base and
         # other) of the tags that match: a family of models by its path, without giving anything to its bump,
         # specular and other maps as --side would (--side takes a tag whatever its class). The first match counts.
-        if cls in ("base", "other") and isinstance(limit, int) and not by_area and t.type == 0:
+        if cls in ("base", "other", "glow", "glow_mask") and isinstance(limit, int) and not by_area and t.type == 0:
             for pattern, side in getattr(options, "raise_side", None) or ():
                 if fnmatch.fnmatchcase(t.tag_name.lower(), pattern.lower()):
                     limit = max(limit, side)
                     break
         # the first-person weapon and arms fill a third of the screen: their colour maps are larger
-        if t.tag in first_person and cls in ("base", "self_illum", "other", "change_color") and isinstance(limit, int) \
+        if t.tag in first_person and cls in ("base", "self_illum", "glow", "other", "change_color") and isinstance(limit, int) \
                 and not by_area and limit < options.fp_side:
             cls, limit = "first_person", options.fp_side
         # --fp-floor: the first-person colour maps of the models --fp-budget left out
-        elif t.tag in getattr(options, "first_person_all", ()) and cls in ("base", "self_illum", "other", "change_color") \
+        elif t.tag in getattr(options, "first_person_all", ()) and cls in ("base", "self_illum", "glow", "other", "change_color") \
                 and isinstance(limit, int) and not by_area and limit < getattr(options, "fp_floor", 0):
             cls, limit = "first_person", options.fp_floor
         # (look64) --weapon-side GLOB=N: the weapons' textures the console draws, first and third person alike:
         # their colour and change colour maps and the glows, screens and meters drawn as a material's first map
         # (h3x_policy.first_maps), at N whatever their class and --fp-side give. The first match counts.
         if getattr(options, "weapon_side", None) and t.type == 0 and t.pair_index is None and isinstance(limit, int) \
-                and not by_area and (cls in ("base", "other", "change_color", "first_person") or
+                and not by_area and (cls in ("base", "glow", "other", "change_color", "first_person") or
                                      t.tag in getattr(options, "drawn_first_maps", ())):
             for pattern, side in options.weapon_side:
                 if fnmatch.fnmatchcase(t.tag_name.lower(), pattern.lower()):

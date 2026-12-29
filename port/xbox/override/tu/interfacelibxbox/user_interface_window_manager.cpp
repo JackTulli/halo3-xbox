@@ -1845,6 +1845,7 @@ static __forceinline c_gui_screen_widget *window_manager_allocate_codeless_scree
     return screen;
 }
 
+extern "C" void xr_log(const char *format, ...);   // port/xbox/render
 // @address 0x47f6d8 ?load_screen@c_window_manager@@AAAPAVc_gui_screen_widget@@W4e_controller_index@@_NPBVc_load_screen_message@@W4e_window_index@@@Z
 c_gui_screen_widget *c_window_manager::load_screen(
     e_controller_index controller_index, bool unused, const c_load_screen_message *message, e_window_index window_index)
@@ -1895,6 +1896,7 @@ c_gui_screen_widget *c_window_manager::load_screen(
         }
         if (success) {
             long screen_name = message->get_screen_name();
+            xr_log("game: the menus open screen %05lx (its name's string id) for controller %ld", screen_name, (long)controller_index);
             if (named_screen_defined_in_code(screen_name))
                 screen = window_manager->allocate_named_screen(screen_name);
             else

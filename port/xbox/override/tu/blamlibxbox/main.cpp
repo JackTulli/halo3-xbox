@@ -3609,6 +3609,8 @@ static void main_probe_cycle_update()
 // network probe, port: HALO3_PROBE_NET=host|join, from the main menu: hosts a custom game as System Link and starts it
 // once another player is in the lobby, or looks for System Link games and joins the first one found. With a line in the
 // log every two seconds (in the game: where each player is), two machines test hosting, finding, joining and playing.
+// HALO3_PROBE_NET=alone: hosts, starts without anyone else, ends the game after 20 seconds and stays in the lobby, where the
+// carnage report opens.
 #include "interface/gui_pregame_setup_manager.h"
 #include "interface/gui_network_session_advertisement_types.h"
 #include "interface/user_interface_memory_allocation.h"
@@ -3616,6 +3618,7 @@ static void main_probe_cycle_update()
 #include "interface/user_interface_session.h"
 #include "networking/logic/network_search.h"
 #include "networking/logic/network_search_globals.h"
+#include "game/game_engine_end_condition.h"
 static void main_probe_net_update()
 {
     static unsigned long next_ms, join_ms;
@@ -3625,10 +3628,21 @@ static void main_probe_net_update()
     if (setting == 0 || *setting == 0 || global_scenario == 0 || !game_in_progress() || (long)(now - next_ms) < 0)
         return;
     next_ms = now + 2000;
-    const bool shell = game_is_ui_shell();
+    const bool shell = game_is_ui_shell(), alone = *setting == 'a';
+    static unsigned long play_ms;
+    static bool ended;
+    if (alone && !shell) {
+        if (play_ms == 0)
+            play_ms = now;
+        else if (!ended && now - play_ms > 20000) {
+            ended = true;
+            nx_log_quiet("halo3-xbox: probe: net alone: ends the game\n");
+            game_engine_end_game(game_engine_end_condition_game_end_rounds);
+        }
+    }
     const long players = user_interface_squad_exists() ? user_interface_squad_get_player_count() : 0;
     long found = 0;
-    if (shell && *setting == 'h') {
+    if (shell && (alone || *setting == 'h')) {
         if (!hosting) {
             hosting = gui_pregame_setup_manager_initialize_squad_for_mode(_gui_game_mode_multiplayer)
                 && user_interface_networking_set_session_advertisement(_network_advertise_system_link);
@@ -3639,7 +3653,7 @@ static void main_probe_net_update()
             mapped = user_interface_squad_set_map(_campaign_id_none, (e_map_id)320)
                 && user_interface_squad_set_game_variant(&options.game_variant, false)
                 && user_interface_squad_set_map_variant(&options.map_variant, false);
-        } else if (players > user_interface_squad_get_local_player_count()) {
+        } else if (alone ? !ended : players > user_interface_squad_get_local_player_count()) {
             user_interface_squad_start_countdown_timer((e_controller_index)0, 6, 4);
         }
     } else if (shell && players <= 1) {

@@ -76,9 +76,11 @@ extern "C" void user_interface_memory_initialize(e_map_memory_configuration conf
     // as the map's resources, and the retail main menu's required resources alone are 42 MB. An allocation the
     // pool cannot make is said in the console's log (user_interface_memory_allocation_failed), which is how the
     // size is to be tuned.
-    // (and 1 MB on a console of 64 MB, xbox_memory_small, port/xbox/src/nx_kernel.c: with the main menu up on the rig
-    // the pool had held 51 KB at most: the console's memory lines, xbox_report_interface)
-    pool_size = xbox_memory_small() ? 0x100000 : 0x400000;
+    // (on a console of 64 MB, xbox_memory_small, port/xbox/src/nx_kernel.c: 2.5 MB for the menus and 1 MB in a game. The
+    // lobbies hold 0.7 MB, the carnage report over them and a player's details over that 1.5 to 1.75, and the engine does
+    // not survive a refusal. The Xbox 360's screens have 3, its 13 less the 10 of k_xbox_custom_bitmap_scratch_size; the
+    // menu's map leaves no room for that)
+    pool_size = !xbox_memory_small() ? 0x400000 : configuration == 1 ? 0x280000 : 0x100000;
     use_small_pool = (configuration == 4) || (configuration == 5) || (configuration == 6);
     if (use_small_pool) {
 #ifdef HALO3_64BIT
@@ -131,7 +133,16 @@ void *user_interface_malloc_tracked(unsigned int size, const char *file, long li
         pointer = 0;
     }
     else if (g_user_interface_memory_pool && (unsigned long)g_user_interface_memory_pool->free_size < g_xbox_interface_least_free)
+    {
+        // (the log says when the screens hold a quarter of a megabyte more than they ever did: the pool's size is tuned by it)
+        static unsigned long said;
         g_xbox_interface_least_free = (unsigned long)g_user_interface_memory_pool->free_size;
+        const unsigned long held = g_user_interface_memory_pool_size - g_xbox_interface_least_free;
+        if (held >> 18 > said) {
+            said = held >> 18;
+            xbox_tags_log("the UI's memory pool: bytes held, its size", held, g_user_interface_memory_pool_size);
+        }
+    }
     return pointer;
 }
 void user_interface_free(const void *pointer)

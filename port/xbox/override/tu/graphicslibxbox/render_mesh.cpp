@@ -94,6 +94,8 @@ const s_model_skinning_matrix *g_last_skinning_matrix_address;
 #include "scenario/scenario_lightmap_definitions.h"
 extern unsigned long g_active_structure_bsp_mask;
 
+#include "../../../render/xr_glow.h"
+
 // (port/xbox/render/xr_game.h's, which this unit has no include path to: the two must match field for field)
 struct xr_game_mesh
 {
@@ -165,6 +167,9 @@ struct xr_game_mesh
     // an object's specular (xr_game.h)
     float mirror[3][3], slant, highlight[3], highlight_power;
     long cube_bsp, cube_image;
+    // a surface that is nothing but its glow (xr_glow.h)
+    const struct xr_glow *glow;
+    long glow_count, glow_late;
 };
 extern "C" unsigned char g_render_first_person_active;   // render_player_view.cpp
 extern "C" void xr_game_set_window(long x0, long y0, long x1, long y1, long screen_width, long screen_height);
@@ -379,203 +384,6 @@ static const void *port_xbox_material_texture(const s_render_method_postprocess_
     return texture_ref.get_d3d_texture();
 }
 
-// (night render) An additive material's glow, for one with a diffuse map (above: its albedo is black or a grey stand-in,
-// its light all self-illumination: the energy sword's blade and its glow, the bubble shield's dome): "simple" (1) is
-// the self-illumination map (the last texture, before a halogram's overlay maps) times its colour and intensity (the
-// two constants after the map's transform); "plasma" (3) the first noise map times the plasma colours weighed by their
-// thinness, times the intensity (the constants after the second noise map's transform; h3_selfillum below). The
-// plasma maps are found by their layout: two noise maps on consecutive transforms, then the alpha mask five constants
-// on (colours, intensity). A halogram's "edge fade" (option 6: 1 simple, its edge tint, centre tint and power the last
-// three constants) blends the two tints by how squarely a surface faces the eye; one draw has one colour, so the
-// blend is taken at a sphere's mean (2/3 to the power): the bubble shield's dome. The constants are the pass's,
-// animated by the object's functions; a glow worked out as black is drawn black (added, so not seen): a sword or tail
-// light switched off. HALO3_XBOX_GLOWS=0: not drawn so; HALO3_XBOX_GLOW_LOG=1: each material's glow logged once.
-extern "C" char *port_xbox_getenv(const char *name);
-extern "C" void xr_log(const char *format, ...);
-// (build 85) halogram_albedo: a halogram's albedo option (-1: a common shader). A halogram whose albedo map is its
-// self-illumination map (Guardian's light beams, guardian_light_volume_a: a soft beam, its albedo colour light blue)
-// takes its albedo colour into the glow as well: the Xbox 360 added the albedo's lit colour to the self-illumination,
-// and the beams' blue was that.
-static void port_xbox_additive_glow(xr_game_mesh *draw, const s_render_method_postprocess_definition *postprocess,
-    long tag_index, int mode, long illumination, long overlay, long edge_fade, long halogram_albedo = -1)
-{
-    static int enabled = -1;
-    static int logging = 0;
-    static long logged[48];
-    static long logged_count = 0;
-    if (enabled < 0)
-    {
-        const char *text = port_xbox_getenv("HALO3_XBOX_GLOWS");
-        enabled = text && text[0] == '0' ? 0 : 1;
-        text = port_xbox_getenv("HALO3_XBOX_GLOW_LOG");
-        logging = text && text[0] == '1' ? 1 : 0;
-    }
-    if (!enabled || postprocess->alpha_blend_mode != 1 || (illumination != 1 && illumination != 3))
-        return;
-    const long texture_count = postprocess->textures.count;
-    const s_render_method_texture *textures = (const s_render_method_texture *)postprocess->textures.address;
-    long first_index = -1;
-    if (illumination == 1)
-        first_index = texture_count - 1 - (overlay == 1 || overlay == 3 ? 1 : overlay == 2 || overlay == 4 ? 2 : 0);
-    else
-    {
-        for (long index = texture_count - 3; index >= 1; index--)
-        {
-            const long transform = textures[index].transform;
-            if (transform != 255 && textures[index + 1].transform == transform + 1 &&
-                textures[index + 2].transform == transform + 6)
-            {
-                first_index = index;
-                break;
-            }
-        }
-    }
-    // (the diffuse map is the first texture)
-    if (first_index < 1)
-        return;
-    const s_render_method_texture *first = &textures[first_index];
-    const s_render_method_texture *second = illumination == 3 ? &textures[first_index + 1] : first;
-    if (first->transform == 255 || second->transform == 255)
-        return;
-    real_vector4d constants[64];
-    port_xbox_destination_info destinations[64];
-    short destination_count = 0;
-    long count = postprocess->real_constants.count();
-    if (count > 64)
-        count = 64;
-    memcpy(constants, ((const s_tag_block &)postprocess->real_constants).address, count * sizeof(real_vector4d));
-    if (mode >= 0 && mode < postprocess->entry_points.count)
-    {
-        const s_rm_postprocess_pass *pass = &postprocess->passes[((const unsigned short *)postprocess->entry_points.address)[mode] & 0x3ff];
-        update_constants(tag_index, constants, destinations, &destination_count, pass->pixel_constants,
-            postprocess->routing_info, postprocess->animations);
-    }
-    const long next = (long)second->transform + 1;
-    float color[3];
-    if (illumination == 1)
-    {
-        if (next + 1 >= count)
-            return;
-        for (long channel = 0; channel < 3; channel++)
-            color[channel] = constants[next].n[channel] * constants[next + 1].i;
-    }
-    else
-    {
-        if (next + 7 >= count)
-            return;
-        float weights[3];
-        for (long k = 0; k < 3; k++)
-        {
-            const float thinness = constants[next + 5 + k].i;
-            weights[k] = 2.0f / ((thinness > 0.0f ? thinness : 0.0f) + 2.0f);
-        }
-        for (long channel = 0; channel < 3; channel++)
-            color[channel] = (constants[next].n[channel] * weights[0] + constants[next + 1].n[channel] * weights[1] +
-                constants[next + 2].n[channel] * weights[2]) * constants[next + 3].i;
-    }
-    // (build 85) the albedo colour of a halogram whose albedo map is its self-illumination map (above); its colour
-    // follows the detail map's transform (albedo option 0: the base map, the detail map, then the colour)
-    if (halogram_albedo == 0 && illumination == 1 && first_index >= 2 && textures[1].transform != 255 &&
-        (long)textures[1].transform + 1 < count)
-    {
-        real_vector4d unused;
-        const void *albedo_header = port_xbox_material_texture(postprocess, tag_index, mode, 0, &unused, 0);
-        const void *illum_header = port_xbox_material_texture(postprocess, tag_index, mode, first_index, &unused, 0);
-        if (albedo_header && albedo_header == illum_header)
-            for (long channel = 0; channel < 3; channel++)
-            {
-                const float albedo = constants[textures[1].transform + 1].n[channel];
-                color[channel] += albedo > 0.0f ? albedo : 0.0f;
-            }
-    }
-    // (build 85) the shield's floor below is for a glow whose own colour is nothing (its intensity an object function
-    // at rest); a glow of its own colour (Guardian's light beams) keeps it
-    float own_largest = 0.0f;
-    for (long channel = 0; channel < 3; channel++)
-        if (color[channel] > own_largest)
-            own_largest = color[channel];
-    long fade_thousandths = 1000;
-    if (edge_fade == 1 && postprocess->real_constants.count() == count && count >= 3)
-    {
-        const float power = constants[count - 1].i;
-        const float mean = powf(2.0f / 3.0f, power > -4.0f ? (power < 8.0f ? power : 8.0f) : -4.0f);
-        float fade_sum = 0.0f;
-        for (long channel = 0; channel < 3; channel++)
-        {
-            float fade = constants[count - 3].n[channel] + (constants[count - 2].n[channel] - constants[count - 3].n[channel]) * mean;
-            fade = fade > 0.0f ? (fade < 1.0f ? fade : 1.0f) : 0.0f;
-            color[channel] *= fade;
-            fade_sum += fade;
-        }
-        fade_thousandths = (long)(fade_sum * 333.3f);
-        // A simple halogram's colour at least 'floor' of its colour constant (HALO3_XBOX_SHIELD_GLOW, thousandths,
-        // default 500; 0 = the material's own value): the bubble shield's dome (bubbleshield_physical), whose own glow
-        // is a rim whose intensity comes from an object function (0 in the rig runs); the Xbox 360 showed the dome
-        // mostly by its screen effect's distortion and effects, which this renderer does not draw.
-        static float floor_fraction = -1.0f;
-        if (floor_fraction < 0.0f)
-        {
-            const char *text = port_xbox_getenv("HALO3_XBOX_SHIELD_GLOW");
-            long thousandths = 500;
-            if (text && text[0] >= '0' && text[0] <= '9')
-                for (thousandths = 0; *text >= '0' && *text <= '9' && thousandths < 100000; text++)
-                    thousandths = thousandths * 10 + (*text - '0');
-            floor_fraction = (float)thousandths / 1000.0f;
-        }
-        if (illumination == 1 && floor_fraction > 0.0f && own_largest <= 0.001f)
-            for (long channel = 0; channel < 3; channel++)
-            {
-                const float floor = constants[next].n[channel] * floor_fraction;
-                if (color[channel] < floor)
-                    color[channel] = floor;
-            }
-    }
-    float largest = 0.0f;
-    for (long channel = 0; channel < 3; channel++)
-    {
-        if (!(color[channel] > 0.0f))
-            color[channel] = 0.0f;
-        if (color[channel] > largest)
-            largest = color[channel];
-    }
-    if (largest > 2.0f)
-        for (long channel = 0; channel < 3; channel++)
-            color[channel] *= 2.0f / largest;
-    if (logging && logged_count < 48)
-    {
-        long known = 0;
-        for (long index = 0; index < logged_count; index++)
-            known |= logged[index] == tag_index;
-        if (!known)
-        {
-            logged[logged_count++] = tag_index;
-            xr_log("glow: material %08lx illumination %ld from texture %ld of %ld, colour %ld %ld %ld thousandths, edge fade %ld",
-                (unsigned long)tag_index, illumination, first_index, texture_count, (long)(color[0] * 1000.0f),
-                (long)(color[1] * 1000.0f), (long)(color[2] * 1000.0f), fade_thousandths);
-        }
-    }
-    real_vector4d transform;
-    const s_render_method_texture *texture = 0;
-    const void *header = port_xbox_material_texture(postprocess, tag_index, mode, first_index, &transform, &texture);
-    if (!header || !texture)
-        return;
-    // the map's transform as animated (plasma's noise scrolls)
-    if (first->transform < count)
-        transform = constants[first->transform];
-    draw->texture_header = header;
-    draw->texture_state = 0;
-    draw->texture_transform[0] = transform.i;
-    draw->texture_transform[1] = transform.j;
-    draw->texture_transform[2] = transform.k;
-    draw->texture_transform[3] = transform.l;
-    draw->address_mode = texture->address_mode;
-    draw->filter_mode = texture->filter_mode;
-    for (long channel = 0; channel < 3; channel++)
-        draw->color[channel] = color[channel];
-    draw->color_set = 1;
-    draw->illum_kind = 1;
-}
-
 // What the common shaders' ('rmsh') options ask beyond a diffuse map, as far as this renderer draws it. The options
 // (c_render_method::options, a category's chosen option; the template's name lists them) of shaders\shader: category 0
 // albedo (2 a constant colour, 3 two change colours, 4 four), 6 self-illumination (1 simple, 8 simple with an alpha
@@ -585,20 +393,22 @@ static void port_xbox_additive_glow(xr_game_mesh *draw, const s_render_method_po
 //   - Change colours: the object's (render_method_submit_set_extern_info leaves them in c_render_method_data, as the
 //     Xbox 360's shader read them through render_method_submit_get_extern_constant). Without them the armour was its
 //     light grey base map: white Spartans and Elites, in the lobby and in game.
-//   - A surface that only glows (constant albedo, additive, simple self-illumination: the assault rifle's and battle
-//     rifle's ammunition counters, their digits picked by the weapon's functions; the rifle's display and compass):
-//     drawn as its self-illumination map times colour and intensity. Without a diffuse map these blended surfaces were
-//     left out: the guns' screens were blank.
-extern "C" char *port_xbox_getenv(const char *name);    // (mpvis: h3_selfillum.py)
+//   - A surface that only adds light (the ammunition counters, the energy sword): its glows (port_xbox_glows).
+//   - A surface of constant albedo that glows (the rifle's display and compass, a meter, a sky's stars, the Monitor's
+//     eye): drawn as its self-illumination map times colour and intensity.
+extern "C" char *port_xbox_getenv(const char *name);
+extern "C" void xr_log(const char *format, ...);
 static float port_xbox_gamma(float value);
+static bool port_xbox_glows(xr_game_mesh *draw, const c_render_method *tag,
+    const s_render_method_postprocess_definition *postprocess, long tag_index, int mode, bool hologram);
 static void port_xbox_shader_options(xr_game_mesh *draw, const c_render_method *tag,
     const s_render_method_postprocess_definition *postprocess, long tag_index, int mode, bool diffuse_found)
 {
     long albedo = tag->get_selected_option(0);
     long illumination = tag->get_selected_option(6);
-    // (night render) an additive glow with a diffuse map (the energy sword)
-    if (diffuse_found)
-        port_xbox_additive_glow(draw, postprocess, tag_index, mode, illumination, 0, 0);
+    // one that only adds light is nothing but its glow
+    if (port_xbox_glows(draw, tag, postprocess, tag_index, mode, false))
+        return;
     if ((albedo == 3 || albedo == 4) && diffuse_found)
     {
         real_vector4d change_transform;
@@ -626,7 +436,7 @@ static void port_xbox_shader_options(xr_game_mesh *draw, const c_render_method *
         }
     }
     // a meter (the plasma pistol's display): its map, its "off" and "on" colours and its value follow the transform
-    if (albedo == 2 && (illumination == 1 || illumination == 8 || illumination == 6) && !diffuse_found)
+    if (albedo == 2 && (illumination == 1 || illumination == 5 || illumination == 8 || illumination == 6) && !diffuse_found)
     {
         real_vector4d transform;
         const s_render_method_texture *texture = 0;
@@ -647,13 +457,15 @@ static void port_xbox_shader_options(xr_game_mesh *draw, const c_render_method *
             update_constants(tag_index, constants, destinations, &destination_count, pass->pixel_constants,
                 postprocess->routing_info, postprocess->animations);
         }
-        long color_index = texture->transform + 1, intensity_index = texture->transform + 2;
+        // (5, "illum detail": its detail map's transform comes between; the map is left out)
+        const long after = illumination == 5 && postprocess->textures.count >= 2 ? 1 : 0;
+        long color_index = texture->transform + 1 + after, intensity_index = texture->transform + 2 + after;
         if (illumination == 6)
         {
             if (texture->transform + 3 >= count)
                 return;
             for (long channel = 0; channel < 3; channel++)
-                draw->illum_off_color[channel] = constants[texture->transform + 1].n[channel];
+                draw->illum_off_color[channel] = port_xbox_gamma(constants[texture->transform + 1].n[channel]);
             draw->illum_meter_value = constants[texture->transform + 3].i;
             color_index = texture->transform + 2;
         }
@@ -668,92 +480,9 @@ static void port_xbox_shader_options(xr_game_mesh *draw, const c_render_method *
         draw->address_mode = texture->address_mode;
         draw->filter_mode = texture->filter_mode;
         for (long channel = 0; channel < 3; channel++)
-            draw->color[channel] = constants[color_index].n[channel] * (illumination == 6 ? 1.0f : constants[intensity_index].i);
+            draw->color[channel] = port_xbox_gamma(constants[color_index].n[channel] * (illumination == 6 ? 1.0f : constants[intensity_index].i));
         draw->color_set = 1;
         draw->illum_kind = illumination == 8 ? 2 : illumination == 6 ? 3 : 1;
-    }
-    // (mpvis: h3_selfillum.py) the glows of "illum detail" (5) and "plasma" (3) without a diffuse map: the first map
-    // (the self-illumination map; plasma's first noise map) times a colour, added. HALO3_XBOX_SELF_ILLUM=0: not drawn.
-    static int self_illum_enabled = -1;
-    if (self_illum_enabled < 0)
-    {
-        const char *text = port_xbox_getenv("HALO3_XBOX_SELF_ILLUM");
-        self_illum_enabled = text && text[0] == '0' ? 0 : 1;
-    }
-    if (self_illum_enabled && albedo == 2 && (illumination == 5 || illumination == 3) && !diffuse_found &&
-        postprocess->textures.count >= 2)
-    {
-        real_vector4d transform;
-        const s_render_method_texture *texture = 0;
-        const void *header = port_xbox_material_texture(postprocess, tag_index, mode, 0, &transform, &texture);
-        const s_render_method_texture *second = &((const s_render_method_texture *)postprocess->textures.address)[1];
-        if (!header || !texture || texture->transform == 255 || second->transform == 255)
-            return;
-        real_vector4d constants[64];
-        port_xbox_destination_info destinations[64];
-        short destination_count = 0;
-        long count = postprocess->real_constants.count();
-        if (count > 64)
-            count = 64;
-        memcpy(constants, ((const s_tag_block &)postprocess->real_constants).address, count * sizeof(real_vector4d));
-        if (mode >= 0 && mode < postprocess->entry_points.count)
-        {
-            const s_rm_postprocess_pass *pass = &postprocess->passes[((const unsigned short *)postprocess->entry_points.address)[mode] & 0x3ff];
-            update_constants(tag_index, constants, destinations, &destination_count, pass->pixel_constants,
-                postprocess->routing_info, postprocess->animations);
-        }
-        // the constants after the two maps' transforms
-        const long next = (long)second->transform + 1;
-        float color[3];
-        if (illumination == 5)
-        {
-            if (next + 1 >= count)
-                return;
-            for (long channel = 0; channel < 3; channel++)
-                color[channel] = constants[next].n[channel] * constants[next + 1].i;
-        }
-        else
-        {
-            if (next + 7 >= count)
-                return;
-            float weights[3];
-            for (long k = 0; k < 3; k++)
-            {
-                const float thinness = constants[next + 5 + k].i;
-                weights[k] = 2.0f / ((thinness > 0.0f ? thinness : 0.0f) + 2.0f);
-            }
-            for (long channel = 0; channel < 3; channel++)
-                color[channel] = (constants[next].n[channel] * weights[0] + constants[next + 1].n[channel] * weights[1] +
-                    constants[next + 2].n[channel] * weights[2]) * constants[next + 3].i;
-        }
-        float largest = 0.0f;
-        for (long channel = 0; channel < 3; channel++)
-        {
-            if (color[channel] < 0.0f)
-                color[channel] = 0.0f;
-            if (color[channel] > largest)
-                largest = color[channel];
-        }
-        if (largest <= 0.001f)
-            return;
-        if (largest > 2.0f)
-            for (long channel = 0; channel < 3; channel++)
-                color[channel] *= 2.0f / largest;
-        // the map's transform as animated (plasma's noise scrolls)
-        if (texture->transform < count)
-            transform = constants[texture->transform];
-        draw->texture_header = header;
-        draw->texture_state = 0;
-        draw->texture_transform[0] = transform.i;
-        draw->texture_transform[1] = transform.j;
-        draw->texture_transform[2] = transform.k;
-        draw->texture_transform[3] = transform.l;
-        draw->address_mode = texture->address_mode;
-        draw->filter_mode = texture->filter_mode;
-        for (long channel = 0; channel < 3; channel++)
-            draw->color[channel] = color[channel];
-        draw->color_set = 1;
-        draw->illum_kind = 1;
     }
 }
 
@@ -1355,6 +1084,36 @@ enum
     k_port_xbox_name_roughness,
     k_port_xbox_name_normal_specular_power,
     k_port_xbox_name_fresnel_steepness,
+    // (the glows')
+    k_port_xbox_name_detail_map_overlay,
+    k_port_xbox_name_self_illum_map,
+    k_port_xbox_name_self_illum_detail_map,
+    k_port_xbox_name_self_illum_color,
+    k_port_xbox_name_self_illum_intensity,
+    k_port_xbox_name_noise_map_a,
+    k_port_xbox_name_noise_map_b,
+    k_port_xbox_name_alpha_mask_map,
+    k_port_xbox_name_color_wide,
+    k_port_xbox_name_color_medium,
+    k_port_xbox_name_color_sharp,
+    k_port_xbox_name_thinness_wide,
+    k_port_xbox_name_thinness_medium,
+    k_port_xbox_name_thinness_sharp,
+    k_port_xbox_name_channel_a,
+    k_port_xbox_name_channel_b,
+    k_port_xbox_name_channel_c,
+    k_port_xbox_name_layer_contrast,
+    k_port_xbox_name_layers_of_4,
+    k_port_xbox_name_depth_darken,
+    k_port_xbox_name_primary_change_color_blend,
+    k_port_xbox_name_overlay_map,
+    k_port_xbox_name_overlay_detail_map,
+    k_port_xbox_name_overlay_multiply_map,
+    k_port_xbox_name_overlay_tint,
+    k_port_xbox_name_overlay_intensity,
+    k_port_xbox_name_edge_fade_edge_tint,
+    k_port_xbox_name_edge_fade_center_tint,
+    k_port_xbox_name_edge_fade_power,
     // (the water materials', in the order render_water.cpp's hook has them)
     k_port_xbox_name_water,
     k_port_xbox_name_count = k_port_xbox_name_water + 8
@@ -1365,6 +1124,11 @@ static const char *const port_xbox_name_strings[k_port_xbox_name_count] =
     "area_specular_contribution", "analytical_specular_contribution", "environment_map_specular_contribution",
     "normal_specular_tint", "glancing_specular_tint", "albedo_specular_tint_blend", "env_tint_color", "base_map",
     "fresnel_color", "albedo_blend", "roughness", "normal_specular_power", "fresnel_curve_steepness",
+    "detail_map_overlay", "self_illum_map", "self_illum_detail_map", "self_illum_color", "self_illum_intensity",
+    "noise_map_a", "noise_map_b", "alpha_mask_map", "color_wide", "color_medium", "color_sharp", "thinness_wide",
+    "thinness_medium", "thinness_sharp", "channel_a", "channel_b", "channel_c", "layer_contrast", "layers_of_4",
+    "depth_darken", "primary_change_color_blend", "overlay_map", "overlay_detail_map", "overlay_multiply_map",
+    "overlay_tint", "overlay_intensity", "edge_fade_edge_tint", "edge_fade_center_tint", "edge_fade_power",
     "time_warp", "wave_slope_array", "water_diffuse", "water_murkiness", "water_color_pure", "watercolor_coefficient",
     "bankalpha_infuence_depth", "fresnel_coefficient"
 };
@@ -1374,6 +1138,7 @@ extern "C" const long *port_xbox_water_name_ids(void)
     return &port_xbox_name_ids[k_port_xbox_name_water];
 }
 #define PORT_XBOX_ENGINE_STRINGS 1882
+#define PORT_XBOX_ENGINE_FIRST_STRINGS 0x4B7
 #define PORT_XBOX_NAME_CHUNK 0x4000
 
 // (build 92) The motion tracker's art (ui\chud\bitmaps\motion_tracker): its tag's index, found by name in the map's
@@ -1507,12 +1272,13 @@ extern "C" void port_xbox_render_names_load(const s_cache_file_header *header)
                 continue;
             }
             current[length] = 0;
-            if (!too_long && index >= PORT_XBOX_ENGINE_STRINGS)
+            // (the first 1207 of the engine's strings are their places: "overlay_intensity")
+            if (!too_long && (index >= PORT_XBOX_ENGINE_STRINGS || index < PORT_XBOX_ENGINE_FIRST_STRINGS))
             {
                 for (long name = 0; name < k_port_xbox_name_count; name++)
                 {
                     if (port_xbox_name_ids[name] == NONE && strcmp(current, port_xbox_name_strings[name]) == 0)
-                        port_xbox_name_ids[name] = index - PORT_XBOX_ENGINE_STRINGS;
+                        port_xbox_name_ids[name] = index < PORT_XBOX_ENGINE_FIRST_STRINGS ? index : index - PORT_XBOX_ENGINE_STRINGS;
                 }
             }
             index++;
@@ -1585,6 +1351,332 @@ static long port_xbox_template_name(const char *shader_template, long offset, lo
             return index;
     }
     return NONE;
+}
+
+// ---------- a surface that is nothing but its glow (render/xr_glow.h): a hologram ('rmhg', whose material model takes
+// no light at all, so that its albedo shows only where the self-illumination asks for it), or a common shader that only
+// adds light. What each option reads is the engine's (its self-illumination, overlay and edge fade shaders), found by
+// the parameters' names.
+
+// a material's constants as the pass at this entry point animates them, and its textures, both by name
+struct s_port_xbox_glow_source
+{
+    const s_render_method_postprocess_definition *postprocess;
+    const char *shader_template;
+    long tag_index;
+    int mode;
+    long count;
+    bool late;      // a map it asked for is not in memory yet
+    real_vector4d constants[64];
+
+    const real_vector4d *constant(long name) const
+    {
+        const long at = port_xbox_template_name(shader_template, 0x48, port_xbox_name_ids[name]);
+        return at != NONE && at < count ? &constants[at] : 0;
+    }
+    float scalar(long name, float otherwise) const
+    {
+        const real_vector4d *value = constant(name);
+        return value ? value->i : otherwise;
+    }
+    // a colour constant (white without one) times a factor, in the display's terms
+    void color(float out[3], long name, float factor) const
+    {
+        const real_vector4d *value = constant(name);
+        for (long channel = 0; channel < 3; channel++)
+        {
+            const float light = (value ? value->n[channel] : 1.0f) * factor;
+            out[channel] = light > 0.0f ? port_xbox_gamma(light) : 0.0f;
+        }
+    }
+    // the glow's next map; false: the material has none of that name, or it is not in memory yet (late)
+    bool map(xr_glow *glow, long name, bool detail = false)
+    {
+        const long entry = port_xbox_template_name(shader_template, 0x6C, port_xbox_name_ids[name]);
+        const long k = glow->map_count;
+        if (entry == NONE || entry >= postprocess->textures.count || k >= XR_GLOW_MAPS)
+            return false;
+        real_vector4d transform;
+        const s_render_method_texture *texture = 0;
+        glow->header[k] = port_xbox_material_texture(postprocess, tag_index, mode, entry, &transform, &texture);
+        if (!texture)
+            return false;
+        if (!glow->header[k])
+        {
+            late = true;
+            return false;
+        }
+        if (texture->transform < count)
+            transform = constants[texture->transform];
+        for (long i = 0; i < 4; i++)
+            glow->transform[k][i] = transform.n[i];
+        glow->address_mode[k] = texture->address_mode;
+        glow->filter_mode[k] = texture->filter_mode;
+        if (port_xbox_texture_curve(postprocess, entry) == 3)
+            glow->linear |= 1 << k;
+        if (detail)
+            glow->doubled |= 1 << k;
+        glow->map_count++;
+        return true;
+    }
+};
+
+// The part's glows into draw; false: its material is not one that is only a glow.
+static bool port_xbox_glows(xr_game_mesh *draw, const c_render_method *tag,
+    const s_render_method_postprocess_definition *postprocess, long tag_index, int mode, bool hologram)
+{
+    static xr_glow glows[2];        // (drawn before the next part is read)
+    static s_port_xbox_glow_source from;
+    static int enabled = -1;
+    static long log_left = 0, floor_thousandths = 500;
+    if (enabled < 0)
+    {
+        const char *text = port_xbox_getenv("HALO3_XBOX_GLOWS");
+        enabled = text && text[0] == '0' ? 0 : 1;
+        text = port_xbox_getenv("HALO3_XBOX_GLOW_LOG");
+        log_left = text ? atol(text) : 0;
+        text = port_xbox_getenv("HALO3_XBOX_SHIELD_GLOW");
+        if (text && text[0] >= '0' && text[0] <= '9')
+            floor_thousandths = atol(text);
+    }
+    const long blend = postprocess->alpha_blend_mode;
+    const long albedo = tag->get_selected_option(0);
+    const long illumination = tag->get_selected_option(hologram ? 1 : 6);
+    const long overlay = hologram ? tag->get_selected_option(5) : 0;
+    // (6, a meter; a common shader's 8, an alpha mask: port_xbox_shader_options)
+    if (!enabled || illumination < 1 || illumination == 6 || (hologram ? illumination > 9 : illumination > 7 || blend != 1) ||
+        postprocess->template_reference.index == NONE)
+        return false;
+    from.shader_template = (const char *)tag_get('rmt2', postprocess->template_reference.index);
+    if (!from.shader_template)
+        return false;
+    from.postprocess = postprocess;
+    from.tag_index = tag_index;
+    from.mode = mode;
+    from.late = false;
+    from.count = postprocess->real_constants.count();
+    if (from.count > 64)
+        from.count = 64;
+    memcpy(from.constants, ((const s_tag_block &)postprocess->real_constants).address, from.count * sizeof(real_vector4d));
+    if (mode >= 0 && mode < postprocess->entry_points.count)
+    {
+        port_xbox_destination_info destinations[64];
+        short destination_count = 0;
+        const s_rm_postprocess_pass *pass = &postprocess->passes[((const unsigned short *)postprocess->entry_points.address)[mode] & 0x3ff];
+        update_constants(tag_index, from.constants, destinations, &destination_count, pass->pixel_constants,
+            postprocess->routing_info, postprocess->animations);
+    }
+
+    xr_glow *glow = &glows[0];
+    memset(glows, 0, sizeof(glows));
+    glow->blend_mode = blend;
+    glow->alpha = 1.0f;
+    for (long channel = 0; channel < 3; channel++)
+        glow->edge[channel] = glow->center[channel] = 1.0f;
+    if (hologram && tag->get_selected_option(6) == 1)
+    {
+        from.color(glow->edge, k_port_xbox_name_edge_fade_edge_tint, 1.0f);
+        from.color(glow->center, k_port_xbox_name_edge_fade_center_tint, 1.0f);
+        glow->edge_power = from.scalar(k_port_xbox_name_edge_fade_power, 0.0f) / 2.2f;
+    }
+    glows[1] = glows[0];
+
+    const float intensity = from.scalar(k_port_xbox_name_self_illum_intensity, 1.0f);
+    bool found;
+    switch (illumination)
+    {
+    case 2:
+        {
+            static const long names[3] = { k_port_xbox_name_channel_a, k_port_xbox_name_channel_b, k_port_xbox_name_channel_c };
+            glow->kind = XR_GLOW_CHANNELS;
+            found = from.map(glow, k_port_xbox_name_self_illum_map);
+            for (long k = 0; k < 3; k++)
+            {
+                const real_vector4d *color = from.constant(names[k]);
+                from.color(glow->colors[k], names[k], (color ? color->l : 1.0f) * intensity);
+            }
+        }
+        break;
+    case 3:
+        {
+            static const long names[3][2] = { { k_port_xbox_name_color_wide, k_port_xbox_name_thinness_wide },
+                { k_port_xbox_name_color_medium, k_port_xbox_name_thinness_medium },
+                { k_port_xbox_name_color_sharp, k_port_xbox_name_thinness_sharp } };
+            glow->kind = XR_GLOW_PLASMA;
+            found = from.map(glow, k_port_xbox_name_noise_map_a) && from.map(glow, k_port_xbox_name_noise_map_b) &&
+                from.map(glow, k_port_xbox_name_alpha_mask_map);
+            for (long k = 0; k < 3; k++)
+            {
+                const real_vector4d *color = from.constant(names[k][0]);
+                from.color(glow->colors[k], names[k][0], (color ? color->l : 1.0f) * intensity);
+                glow->power[k] = from.scalar(names[k][1], 1.0f);
+            }
+            // (the wide one is what its power has over the medium one's)
+            if (glow->power[0] >= glow->power[1])
+                glow->colors[0][0] = glow->colors[0][1] = glow->colors[0][2] = 0.0f;
+        }
+        break;
+    case 4:
+        found = from.map(glow, k_port_xbox_name_base_map);
+        from.color(glow->colors[0], k_port_xbox_name_self_illum_color, intensity);
+        if (albedo == 6)
+        {
+            found = found && from.map(glow, k_port_xbox_name_detail_map, true) && from.map(glow, k_port_xbox_name_detail_map2, true) &&
+                from.map(glow, k_port_xbox_name_detail_map_overlay);
+            glow->kind = XR_GLOW_DETAIL_BLEND;
+        }
+        else
+        {
+            float own[3];
+            from.map(glow, k_port_xbox_name_detail_map, true);
+            if (albedo == 7)
+                from.map(glow, k_port_xbox_name_detail_map2, true);
+            from.color(own, k_port_xbox_name_albedo_color, 1.0f);
+            for (long channel = 0; channel < 3; channel++)
+                glow->colors[0][channel] *= own[channel];
+        }
+        break;
+    case 7:
+        {
+            const float mix = from.scalar(k_port_xbox_name_primary_change_color_blend, 0.0f);
+            glow->kind = XR_GLOW_TIMES_DIFFUSE;
+            found = from.map(glow, k_port_xbox_name_self_illum_map);
+            if (from.map(glow, k_port_xbox_name_base_map))
+                from.map(glow, k_port_xbox_name_detail_map, true);
+            from.color(glow->colors[0], k_port_xbox_name_self_illum_color, intensity);
+            from.color(glow->colors[1], k_port_xbox_name_albedo_color, 1.0f);
+            if (mix > 0.0f)
+            {
+                real_vector4d color;
+                const real_vector4d *own = from.constant(k_port_xbox_name_self_illum_color);
+                render_method_submit_get_extern_constant(_render_method_extern_object_change_color_primary, &color);
+                for (long channel = 0; channel < 3; channel++)
+                {
+                    const float light = ((own ? own->n[channel] : 1.0f) * (1.0f - mix) + color.n[channel] * mix) * intensity;
+                    glow->colors[0][channel] = light > 0.0f ? port_xbox_gamma(light) : 0.0f;
+                }
+            }
+        }
+        break;
+    case 8:
+        {
+            // the map's layers, each darker than the last, on one another: their mean to the contrast's power.
+            // ponytail: the layers lie at depths under the surface and part where it is seen at a slant; that takes
+            // the surface's tangents, which the console's vertices do not have
+            const float contrast = from.scalar(k_port_xbox_name_layer_contrast, 1.0f);
+            const float darken = from.scalar(k_port_xbox_name_depth_darken, 1.0f);
+            const float layers = 4.0f * from.scalar(k_port_xbox_name_layers_of_4, 1.0f);
+            const float mean = darken > 0.999f && darken < 1.001f || layers < 1.0f || darken <= 0.0f ? 1.0f :
+                (1.0f - powf(darken, layers)) / (layers * (1.0f - darken));
+            glow->kind = XR_GLOW_POWER;
+            glow->power[0] = contrast < 0.1f ? 0.1f : contrast > 8.0f ? 8.0f : contrast;
+            found = from.map(glow, k_port_xbox_name_self_illum_map);
+            from.color(glow->colors[0], k_port_xbox_name_self_illum_color, intensity * powf(mean, glow->power[0]));
+        }
+        break;
+    default:
+        // simple, scope blur (its middle), illum detail
+        found = from.map(glow, k_port_xbox_name_self_illum_map);
+        from.color(glow->colors[0], k_port_xbox_name_self_illum_color, intensity);
+        if (illumination == 5)
+            from.map(glow, k_port_xbox_name_self_illum_detail_map, true);
+        // The bubble shield's dome: a rim whose intensity comes from an object function that is at rest here. The Xbox
+        // 360 showed the dome mostly by its distortion, which this renderer does not draw; so half of its colour
+        // (HALO3_XBOX_SHIELD_GLOW, thousandths) all over
+        if (illumination == 1 && glow->edge_power < 0.0f && intensity <= 0.001f)
+        {
+            const real_vector4d *own = from.constant(k_port_xbox_name_self_illum_color);
+            for (long channel = 0; channel < 3; channel++)
+            {
+                glow->colors[0][channel] = own ? own->n[channel] * (float)floor_thousandths / 1000.0f : 0.0f;
+                glow->edge[channel] = glow->center[channel] = 1.0f;
+            }
+            glow->edge_power = 0.0f;
+        }
+        break;
+    }
+    // (a map the material does not name, a scope's picture: as any other surface)
+    if (!found && !from.late)
+        return false;
+
+    // ---------- the overlay: one that multiplies is a map more, one that adds a glow of its own
+    const float overlay_intensity = from.scalar(k_port_xbox_name_overlay_intensity, 1.0f);
+    if (overlay == 3 || overlay == 4)
+    {
+        const long name = overlay == 3 ? k_port_xbox_name_overlay_map : k_port_xbox_name_overlay_multiply_map;
+        if (glow->map_count < XR_GLOW_MAPS)
+            from.map(glow, name);
+        else
+            glow->mean_header = port_xbox_material_texture(postprocess, tag_index, mode,
+                port_xbox_template_name(from.shader_template, 0x6C, port_xbox_name_ids[name]), 0, 0);
+        if (overlay == 3)
+        {
+            float tint[3];
+            from.color(tint, k_port_xbox_name_overlay_tint, overlay_intensity);
+            for (long k = 0; k < (glow->kind == XR_GLOW_PLASMA || glow->kind == XR_GLOW_CHANNELS ? 3 : 1); k++)
+                for (long channel = 0; channel < 3; channel++)
+                    glow->colors[k][channel] *= tint[channel];
+        }
+    }
+    // an alpha-blended one's alpha is its albedo's (High Charity's and the base's wisps: two detail maps by the base
+    // map's alpha, here the first, times their overlay's)
+    if (blend == 3)
+    {
+        glow->alpha_from = glow->map_count;
+        if (!from.map(glow, albedo == 6 ? k_port_xbox_name_detail_map : k_port_xbox_name_base_map))
+            glow->alpha_from = 0;
+        else
+            from.map(glow, albedo == 6 ? k_port_xbox_name_detail_map_overlay : k_port_xbox_name_detail_map);
+        const real_vector4d *own = from.constant(k_port_xbox_name_albedo_color);
+        if (own)
+            glow->alpha = own->l;
+    }
+    draw->glow = glows;
+    draw->glow_count = from.late ? 0 : 1;
+    if ((overlay == 1 || overlay == 2 || overlay == 4) && blend != 3)
+    {
+        xr_glow *over = &glows[1];
+        const bool was_late = from.late;
+        from.late = false;
+        over->blend_mode = 1;
+        from.color(over->colors[0], k_port_xbox_name_overlay_tint, overlay_intensity);
+        if (from.map(over, k_port_xbox_name_overlay_map))
+        {
+            if (overlay != 1)
+                from.map(over, k_port_xbox_name_overlay_detail_map, true);
+            if (!from.late)
+            {
+                if (was_late)
+                    glows[0] = glows[1];
+                draw->glow_count++;
+            }
+        }
+    }
+    if (!draw->glow_count)
+        draw->glow = 0;
+    draw->glow_late = draw->glow_count == 0;
+    if (log_left > 0)
+    {
+        static long logged[64];
+        static long logged_count = 0;
+        long known = 0;
+        for (long index = 0; index < logged_count; index++)
+            known |= logged[index] == tag_index;
+        if (!known && logged_count < 64)
+        {
+            logged[logged_count++] = tag_index;
+            log_left--;
+            for (long index = 0; index < draw->glow_count; index++)
+                xr_log("glow: material %08lx (%s, illumination %ld, overlay %ld): kind %ld of %ld maps (linear %lx, doubled %lx), "
+                    "colour %ld %ld %ld, power %ld, edge %ld to %ld by %ld (hundredths), blend %ld", (unsigned long)tag_index,
+                    hologram ? "rmhg" : "rmsh", illumination, overlay, glows[index].kind, glows[index].map_count,
+                    glows[index].linear, glows[index].doubled, (long)(glows[index].colors[0][0] * 100.0f),
+                    (long)(glows[index].colors[0][1] * 100.0f), (long)(glows[index].colors[0][2] * 100.0f),
+                    (long)(glows[index].power[0] * 100.0f), (long)(glows[index].edge[1] * 100.0f),
+                    (long)(glows[index].center[1] * 100.0f), (long)(glows[index].edge_power * 100.0f), glows[index].blend_mode);
+        }
+    }
+    return true;
 }
 
 static const s_port_xbox_material_look *port_xbox_material_look(const c_render_method *tag,
@@ -2044,20 +2136,9 @@ static void port_xbox_render_mesh_part(const s_mesh *mesh, const s_part *part, i
     // the common shaders' change colours and glows
     if (materials[part->material_index].render_method.group_tag == 'rmsh')
         port_xbox_shader_options(&draw, tag, postprocess, tag_index, mode, diffuse_found);
-    // (night render) a halogram's glow (option 1 self-illumination, 5 overlay, 6 edge fade: the bubble shield's dome),
-    // with or without its diffuse map (a blended surface without its diffuse map is left out; the glow needs only
-    // its own maps)
-    // (build 85) a halogram's "multilayer additive" self-illumination (8: the self-illumination map's layers at
-    // depths, averaged; Salvation's and Guardian's data plate holograms, jitter_dataplate*) as its map once, a simple
-    // one: before, its grey base map was added three times over and the holograms stood white and solid
+    // a hologram is its glow and nothing else
     else if (materials[part->material_index].render_method.group_tag == 'rmhg')
-    {
-        long illumination = tag->get_selected_option(1);
-        if (illumination == 8)
-            illumination = 1;
-        port_xbox_additive_glow(&draw, postprocess, tag_index, mode, illumination,
-            tag->get_selected_option(5), tag->get_selected_option(6), tag->get_selected_option(0));
-    }
+        port_xbox_glows(&draw, tag, postprocess, tag_index, mode, true);
 
     // The level's own surfaces (its clusters: world vertices with a second buffer of lightmap coordinates, two
     // 16-bit numbers a vertex) under the baked lightmap.

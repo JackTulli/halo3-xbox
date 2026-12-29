@@ -90,6 +90,10 @@ void xr_game_set_chud_colors(const float colors[3][3], float fade);
 each, the alpha times the texture's; the vertices' colour unused) */
 #define XR_GAME_SHADER_CHUD_METER 1002
 void xr_game_set_chud_meter(long level, const float filled[4], const float empty[4]);
+/* (the game's own 63, a player's emblem: the draw's texture is its background) the next one's foreground texture, its
+colours (background, foreground, second foreground) and its emblem_info's flags (xr_emblem_setup) */
+#define XR_GAME_SHADER_EMBLEM 63
+void xr_game_set_emblem(const void *foreground_header, const float colors[3][3], long flags);
 
 /* (xr_meter.c) the HUD's meters that fill along the texture, by their number in the HUD's list of shaders: the pieces
 a widget is drawn in, from the left. Each ends at `end` across the texture; colours and fade as
@@ -231,6 +235,10 @@ struct xr_game_mesh
 	second by one minus the cosine to the power slant), the highlight and its power (of the cosine to the reflected eye); and which cube map: the BSP and the image in its cube map tag (NONE: none) */
 	float mirror[3][3], slant, highlight[3], highlight_power;
 	long cube_bsp, cube_image;
+	/* a surface that is nothing but its glow (xr_glow.h; NULL: not one): glow_count of them, drawn one over the other in
+	place of all of the above; glow_late: one whose maps are not in memory yet, to be left out until they are */
+	const struct xr_glow *glow;
+	long glow_count, glow_late;
 };
 
 void xr_game_draw_mesh(const struct xr_game_mesh *mesh);
