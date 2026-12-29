@@ -56,6 +56,9 @@ The rest (mean_colours below), and with --albedo-bake mean (the 64 MB maps: a ba
 nothing) all but the few whose picture is the overlay (the way "overlay"): the factor the maps left out would have put on the base map, as one colour, the mean over a tile. The
 renderer multiplies the diffuse map by it, as the "diffuse color" query names it: a real constant that only maps the
 console does not draw were using takes it. (Upstream's build 96 measured Sandtrap's Elephants by hand: h3x_tint.py.)
+The same for the detail map of "two change color" and "four change color" (3, 4): the console's stages are full with the
+change colours. Most detail maps are neutral (the Spartans' 1.00) or near it (0.93 to 1.14), but the Grunts' armour should
+be 0.58 to 0.70 times as bright as its base map, the shield generators 0.67.
 
 --albedo-bake off: as before. Pictures beside the map: <map>.albedo<N>.png (the bake).
 """
@@ -384,7 +387,7 @@ def short_of_hosts(parts, cuts, options, log):
 
 # the maps of a common shader the console draws nothing of ("two detail overlay" and "color mask", unbaked)
 UNDRAWN_ALWAYS = ("bump_detail_map", "bump_map")
-UNDRAWN = {6: ("detail_map_overlay", "detail_map2", "detail_map"), 8: ("color_mask_map", "detail_map")}
+UNDRAWN = {6: ("detail_map_overlay", "detail_map2", "detail_map"), 8: ("color_mask_map", "detail_map"), 3: (), 4: ()}
 
 
 def mean_factor(option, base, detail, detail2, last, colours, neutral):
@@ -406,6 +409,11 @@ def mean_factor(option, base, detail, detail2, last, colours, neutral):
         weight = sum(planes[c])
         out.append(sum(p * table[int(v)] for p, v in zip(planes[c], alpha)) / weight if weight else table[128])
     return out
+
+
+def detail_factor(detail):
+    """What a detail map does to the albedo on the average, as display values multiply: (4.59479 * its mean) ^ (1 / 2.2)."""
+    return [(4.59479 * sum(linear(v) for v in p) / len(p)) ** (1.0 / 2.2) for p in detail[2][:3]]
 
 
 class Flat:
@@ -611,19 +619,29 @@ def mean_colours(m, textures, parts, retail, baked, options, log):
         given = {}
         for x in wanted:
             option, mask_c = x["option"], None
-            images = [maps.image(maps.texture(x, n)) for n in ("base_map", "detail_map", "detail_map2", "detail_map_overlay", "color_mask_map")]
-            images = [images[0], images[1], images[2], images[3]] if option == 6 else [images[0], images[1], images[1], images[4]]
-            colours = neutral = None
-            if option == 8 and None not in images:
-                mask_c = m.tags[x["entries"].offset(x["names"].index("color_mask_map")) + 0x15]
-                if mask_c + 4 < constants.count and x["query"][4] == mask_c + 1:
-                    colours = [struct.unpack_from(">4f", m.tags, constants.offset(mask_c + k)) for k in (1, 2, 3)]
-                    neutral = struct.unpack_from(">4f", m.tags, constants.offset(mask_c + 4))
-            if None in images or (option == 8 and colours is None):
-                missing = [n for n, i in zip(("base", "detail", "detail2", "overlay or mask"), images) if i is None]
-                left.append(f"{x['short']} (cannot read its {', '.join(missing) or 'colours'})")
-                continue
-            colour = tuple(round(min(2.0, v), 3) for v in mean_factor(option, *images, colours, neutral))
+            if option in (3, 4):
+                detail = maps.image(maps.texture(x, "detail_map"))
+                if detail is None:
+                    left.append(f"{x['short']} (cannot read its detail map)")
+                    continue
+                factor = detail_factor(detail)
+                if max(abs(v - 1.0) for v in factor) < 0.02:
+                    continue
+            else:
+                images = [maps.image(maps.texture(x, n)) for n in ("base_map", "detail_map", "detail_map2", "detail_map_overlay", "color_mask_map")]
+                images = [images[0], images[1], images[2], images[3]] if option == 6 else [images[0], images[1], images[1], images[4]]
+                colours = neutral = None
+                if option == 8 and None not in images:
+                    mask_c = m.tags[x["entries"].offset(x["names"].index("color_mask_map")) + 0x15]
+                    if mask_c + 4 < constants.count and x["query"][4] == mask_c + 1:
+                        colours = [struct.unpack_from(">4f", m.tags, constants.offset(mask_c + k)) for k in (1, 2, 3)]
+                        neutral = struct.unpack_from(">4f", m.tags, constants.offset(mask_c + 4))
+                if None in images or (option == 8 and colours is None):
+                    missing = [n for n, i in zip(("base", "detail", "detail2", "overlay or mask"), images) if i is None]
+                    left.append(f"{x['short']} (cannot read its {', '.join(missing) or 'colours'})")
+                    continue
+                factor = mean_factor(option, *images, colours, neutral)
+            colour = tuple(round(min(2.0, v), 3) for v in factor)
             if colour not in given:
                 if not free:
                     left.append(f"{x['short']} (no constant is free)")
@@ -716,11 +734,13 @@ def make(m, textures, parts, retail, cuts, options, log, taken=()):
 
 
 def check():
-    """mask_mean by hand: the Arbiter's armour, a constant colour's alpha alone, the blends between two detail maps."""
+    """mask_mean by hand: the Arbiter's armour, a constant colour's alpha alone, the blends between two detail maps; detail_factor."""
     for given, wanted in (((0, 0.16, 0.47, 1, 1, 1), 0.0752), ((2, 0.5, 0.5, 0.5, 1, 0.25), 0.25), ((7, 0.5, 0.5, 0.5, 1, 0.1), 0.125),
                           ((1, 0.25, 0.8, 0.4, 0.5, 1), 0.7), ((6, 0.25, 0.8, 0.4, 0.5, 1), 0.35), ((3, 0.5, 0.5, 1, 1, 0.1), 0.25)):
         assert abs(mask_mean(*given) - wanted) < 1e-6, (given, mask_mean(*given))
-    print("h3x_albedo: mask_mean right")
+    # a detail map of the neutral grey (4.59479 is 2 ^ 2.2) leaves the colour, a black one takes it all
+    assert all(abs(v - 1.0) < 0.001 for v in detail_factor((1, 1, [[127.5]] * 3))) and detail_factor((1, 1, [[0]] * 3)) == [0.0] * 3
+    print("h3x_albedo: mask_mean and detail_factor right")
 
 
 def main():
