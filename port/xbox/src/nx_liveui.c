@@ -17,6 +17,12 @@ own sign-in, on its worker thread), keeps the account on the hard disk
 controller (T:\sbl_user_<n>.txt), so it signs in by itself at the next
 start (live.c live_configure, PORT_XBOX).
 
+A party on Xbox LIVE is made by invites alone: nothing else tells another
+console of it. The friends page sends one for the lobby the player is in, the
+invites received head the first page, and joining one is what accepting it in
+the Xbox 360's Guide is (port/sdk/online/invite.c): the game then joins the
+party's host. The server knows the console by player 1's account.
+
 It is XAM's Guide as far as the game is concerned: guide_button (BACK and
 START together: xbox_runtime.c makes them the Guide button the console's
 controllers lack), guide_showing, guide_controller and
@@ -27,7 +33,7 @@ XN_SYS_SIGNINCHANGED. Its keyboard is the guide's too: XShowKeyboardUI, by
 which the game asks for a service tag or a name.
 
 Threads: the main loop (the controllers), the Live worker (the server's
-answers: connect_done), the render thread (the view, once a frame). One lock
+answers: connect_done, the friends and invites), the render thread (the view, once a frame). One lock
 over all of it, a kernel critical section (it waits asleep, so a thread of
 another priority holding it never starves the one waiting).
 */
@@ -41,6 +47,7 @@ another priority holding it never starves the one waiting).
 #include "nx.h"
 #include "nx_liveui.h"
 #include "../../sdk/input/port_input.h"
+#include "../../sdk/online/invite.h"
 #include "../../sdk/online/live.h"
 #include "../../sdk/xam/xam_profile.h"
 #include "../../sdk/xam/xam_ui.h"
@@ -66,6 +73,7 @@ unsigned long xbox_signin_controller(unsigned long controller);
 #define ACCOUNT_SLOTS 8                 /* the accounts the screen keeps: T:\sbl_acct_0.json to _7 */
 #define ACCOUNTS_LISTED 12              /* and older builds' files: one a built-in profile, upstream's default */
 #define IMPORTS_LISTED 8
+#define FRIENDS_LISTED 32               /* those online come first */
 #define PATH_SIZE 128
 #define STICK_PRESS 20000               /* a stick this far over is a press of that direction */
 #define STICK_RELEASE 12000
@@ -90,7 +98,10 @@ enum
 	ACT_CHANGE_NAME,
 	ACT_CONFIRM_REMOVE,
 	ACT_KEEP,
-	ACT_OK                 /* a message's button */
+	ACT_OK,                /* a message's button */
+	ACT_FRIENDS,           /* the friends page, the list read again */
+	ACT_INVITE,            /* arg: the friend */
+	ACT_JOIN               /* arg: the invite, counted from the oldest */
 };
 
 enum { DIR_NONE, DIR_UP, DIR_DOWN, DIR_LEFT, DIR_RIGHT };
@@ -128,8 +139,8 @@ static struct
 	int page;
 	int selection, first;
 	int item_count;
-	struct nx_liveui_item items[NX_LIVEUI_ITEMS + 8];
-	int actions[NX_LIVEUI_ITEMS + 8], args[NX_LIVEUI_ITEMS + 8];
+	struct nx_liveui_item items[FRIENDS_LISTED + 1];
+	int actions[FRIENDS_LISTED + 1], args[FRIENDS_LISTED + 1];
 	int selected_action, selected_arg; /* kept over a page's rebuild */
 	char notice[200];
 	int notice_kind;
@@ -158,6 +169,10 @@ static struct
 	struct account imports[IMPORTS_LISTED];
 	int import_count;
 	int remove_index;
+	port_live_friend friends[FRIENDS_LISTED];  /* (reserved: invited from here) */
+	int friend_count, friends_reading;
+	port_invite invites[PORT_INVITE_INBOX];    /* newest first, as of build_items */
+	int invite_count;
 
 	/* the controller */
 	unsigned short last_buttons;
@@ -451,6 +466,13 @@ static int player_status(unsigned long user)
 	return NX_LIVEUI_STATUS_SIGNED_OUT;
 }
 
+/* friends and invites are there: Player 1, whose account asks the server for them, is on SlopBox Live, and so is the
+screen's player */
+static int has_friends(void)
+{
+	return port_live_signed_in() && player_status(ui.user) == NX_LIVEUI_STATUS_SIGNED_IN;
+}
+
 /* the page's items again (the status changes under it), the chosen one kept */
 static void build_items(void)
 {
@@ -470,6 +492,19 @@ static void build_items(void)
 		}
 		if (status == NX_LIVEUI_STATUS_SIGNED_IN)
 		{
+			if (has_friends())
+			{
+				ui.invite_count = (int)port_invite_inbox(ui.invites, PORT_INVITE_INBOX);
+				for (i = 0; i < ui.invite_count; i++)
+				{
+					snprintf(value, sizeof(value), "Join %s's party", ui.invites[i].inviter[0] ? ui.invites[i].inviter :
+						"a friend");
+					/* (counted from the oldest: another that comes in does not take this one's place) */
+					item_add(value, "invited you", NX_LIVEUI_ITEM_PRIMARY, 1, ACT_JOIN, ui.invite_count - 1 - i);
+				}
+				item_add("Friends", port_invite_current_lobby(NULL, NULL) ? "invite to your party" : "",
+					NX_LIVEUI_ITEM_ACTION, 1, ACT_FRIENDS, 0);
+			}
 			item_add("Switch account", "", NX_LIVEUI_ITEM_ACTION, saved > 1, ACT_ACCOUNTS, 0);
 			item_add("Create a new account", "", NX_LIVEUI_ITEM_ACTION, 1, ACT_CREATE, 0);
 			item_add("Sign out", "", NX_LIVEUI_ITEM_DANGER, 1, ACT_SIGN_OUT, 0);
@@ -527,6 +562,13 @@ static void build_items(void)
 		break;
 	case NX_LIVEUI_PAGE_MESSAGE:
 		item_add("OK", "", NX_LIVEUI_ITEM_PRIMARY, 1, ACT_OK, 0);
+		break;
+	case NX_LIVEUI_PAGE_FRIENDS:
+		for (i = 0; i < ui.friend_count; i++)
+			item_add(ui.friends[i].gamertag, ui.friends[i].reserved ? "invited" : ui.friends[i].online ? "online" :
+				"offline", NX_LIVEUI_ITEM_ACCOUNT, ui.friends[i].online && port_invite_current_lobby(NULL, NULL),
+				ACT_INVITE, i);
+		item_add("Look again", "", NX_LIVEUI_ITEM_ACTION, !ui.friends_reading, ACT_FRIENDS, 0);
 		break;
 	default:
 		break;
@@ -756,6 +798,103 @@ static void toast_locked(int kind, const char *text)
 	copy(ui.toast, sizeof(ui.toast), text);
 	ui.toast_kind = kind;
 	ui.toast_us = now_us();
+}
+
+/* ---------- friends and invites (HTTP: on the Live worker) */
+
+/* a note of the friends page's, while it is still there */
+static void friends_note(int kind, const char *text)
+{
+	if (ui.showing && ui.page == NX_LIVEUI_PAGE_FRIENDS)
+		notice(kind, text);
+}
+
+static void friends_job(const void *data)
+{
+	static port_live_friend list[FRIENDS_LISTED];   /* (the worker runs one job at a time) */
+	unsigned int count = 0;
+	const int result = port_live_friends(list, FRIENDS_LISTED, &count);
+	char text[64];
+
+	(void)data;
+	lock();
+	ui.friends_reading = 0;
+	ui.friend_count = result == 0 ? (int)count : 0;
+	memcpy(ui.friends, list, sizeof(list[0]) * ui.friend_count);
+	if (ui.page == NX_LIVEUI_PAGE_FRIENDS)
+	{
+		ui.selection = 0;               /* the first friend, not "Look again" */
+		ui.selected_action = ACT_NONE;
+	}
+	friends_note(result ? NX_LIVEUI_NOTE_ERROR : NX_LIVEUI_NOTE_INFO,
+		result == PORT_LIVE_UNSUPPORTED ? "This server keeps no friends list." :
+		result ? "The friends list could not be read: SlopBox Live did not answer." :
+		count ? "" : "No friends yet.");
+	unlock();
+	snprintf(text, sizeof(text), "friends: %u (result %d)", count, result);
+	log_line(text);
+}
+
+static void invite_job(const void *data)
+{
+	const port_live_friend *to = data;
+	port_invite_lobby lobby;
+	const char *why = "";
+	const int lobby_there = port_invite_current_lobby(&lobby, &why);
+	const int result = lobby_there ? port_live_invite_send(to->xuid, lobby.session, lobby.session_class) : -1;
+	char text[96];
+	int i;
+
+	if (result == 0)
+		snprintf(text, sizeof(text), "Invited %s to your party.", to->gamertag);
+	else
+		copy(text, sizeof(text), !lobby_there ? why : result == PORT_LIVE_UNSUPPORTED ?
+			"This server delivers no invites." : "The invite was not sent: SlopBox Live did not answer.");
+	lock();
+	for (i = 0; i < ui.friend_count && result == 0; i++)
+		ui.friends[i].reserved |= ui.friends[i].xuid == to->xuid;
+	friends_note(result ? NX_LIVEUI_NOTE_ERROR : NX_LIVEUI_NOTE_GOOD, text);
+	unlock();
+	log_line(text);
+}
+
+struct join
+{
+	port_invite invite;
+	unsigned int user;
+	int accept;
+};
+
+/* (the screen is closed: the game gets the accepted invite as from the Xbox 360's Guide, and joins the party) */
+static void join_job(const void *data)
+{
+	const struct join *join = data;
+	const int error = join->accept ? port_invite_accept(join->user, &join->invite) : PORT_INVITE_OK;
+	char text[96];
+
+	if (!join->accept || error != PORT_INVITE_OK)
+		port_invite_answered(join->invite.id, 0);
+	snprintf(text, sizeof(text), "player %u %s %s's invite%s%s", join->user + 1, join->accept ? "accepted" : "declined",
+		join->invite.inviter, error ? ": " : "", port_invite_error_message(error));
+	log_line(text);
+	if (error != PORT_INVITE_OK)
+	{
+		lock();
+		toast_locked(NX_LIVEUI_NOTE_ERROR, port_invite_error_message(error));
+		unlock();
+	}
+}
+
+/* the Guide's toasts (port/sdk/xam/guide_ingame.h): an invite came (invite.c) */
+int guide_toast_post(int kind, const char *title, const char *text, const char *detail, const char *hint)
+{
+	(void)kind, (void)title, (void)detail, (void)hint;
+	lock();
+	snprintf(ui.toast, sizeof(ui.toast), "%s. Hold BACK, press START.", text);
+	ui.toast_kind = NX_LIVEUI_NOTE_GOOD;
+	ui.toast_us = now_us();
+	unlock();
+	return 1;
 }
 
 /* the Live worker: the server answered (or did not). context: the screen's attempt number times 2, plus 1 when it
@@ -1184,7 +1323,7 @@ static void back(void)
 
 /* the work an action needs outside the lock */
 enum { WORK_NONE, WORK_SIGN_IN, WORK_CREATE, WORK_IMPORT, WORK_SCAN_IMPORTS, WORK_SIGN_OUT, WORK_REMOVE,
-	WORK_RESCAN };
+	WORK_RESCAN, WORK_FRIENDS, WORK_INVITE, WORK_JOIN };
 
 struct work
 {
@@ -1192,7 +1331,35 @@ struct work
 	unsigned long user;
 	char gamertag[32], path[PATH_SIZE], from[PATH_SIZE];
 	int slot;
+	port_live_friend friend_;
+	struct join join;
 };
+
+/* the friends page, its list being read */
+static void friends_start(struct work *work)
+{
+	ui.friend_count = 0;
+	go(NX_LIVEUI_PAGE_FRIENDS);
+	notice(NX_LIVEUI_NOTE_INFO, "Reading the friends list...");
+	if (!ui.friends_reading)
+	{
+		ui.friends_reading = 1;
+		work->kind = WORK_FRIENDS;
+	}
+}
+
+/* an invite taken or declined: it leaves the list at once, the server hears of it from the worker */
+static void answer_invite(struct work *work, int arg, int accept)
+{
+	if (arg < 0 || arg >= ui.invite_count)
+		return;
+	work->kind = WORK_JOIN;
+	work->join.invite = ui.invites[ui.invite_count - 1 - arg];
+	work->join.user = (unsigned int)ui.user;
+	work->join.accept = accept;
+	if (accept)
+		close_locked();
+}
 
 static void choose(struct work *work)
 {
@@ -1269,6 +1436,19 @@ static void choose(struct work *work)
 	case ACT_OK:
 		back();
 		break;
+	case ACT_FRIENDS:
+		friends_start(work);
+		break;
+	case ACT_INVITE:
+		if (arg >= 0 && arg < ui.friend_count)
+		{
+			work->kind = WORK_INVITE;
+			work->friend_ = ui.friends[arg];
+		}
+		break;
+	case ACT_JOIN:
+		answer_invite(work, arg, 1);
+		break;
 	default:
 		break;
 	}
@@ -1307,6 +1487,15 @@ static void do_work(const struct work *work)
 	{
 	case WORK_SIGN_IN:
 		start_signin(work->user, work->gamertag, work->path, 0);
+		break;
+	case WORK_FRIENDS:
+		port_live_post(friends_job, NULL, 0);
+		break;
+	case WORK_INVITE:
+		port_live_post(invite_job, &work->friend_, sizeof(work->friend_));
+		break;
+	case WORK_JOIN:
+		port_live_post(join_job, &work->join, sizeof(work->join));
 		break;
 	case WORK_CREATE:
 	{
@@ -1548,6 +1737,8 @@ void guide_controller(unsigned long user, unsigned short buttons, unsigned char 
 			choose(&work);
 		else if (pressed & PORT_XINPUT_B)
 			back();
+		else if ((pressed & PORT_XINPUT_X) && ui.selected_action == ACT_JOIN)
+			answer_invite(&work, ui.selected_arg, 0);
 		else if ((pressed & PORT_XINPUT_X) && ui.page == NX_LIVEUI_PAGE_ACCOUNTS && ui.item_count &&
 			ui.actions[ui.selection] == ACT_SIGN_IN)
 		{
@@ -1566,6 +1757,22 @@ void guide_controller(unsigned long user, unsigned short buttons, unsigned char 
 	unlock();
 	if (work.kind != WORK_NONE)
 		do_work(&work);
+}
+
+/* The Guide's friends page, which the game opens for a player who wants to invite somebody. */
+unsigned long XShowFriendsUI(unsigned long user)
+{
+	struct work work;
+
+	if (!open_screen(user, 0))
+		return ERROR_ACCESS_DENIED;
+	memset(&work, 0, sizeof(work));
+	lock();
+	if (has_friends())
+		friends_start(&work);
+	unlock();
+	do_work(&work);
+	return ERROR_SUCCESS;
 }
 
 /* ---------- the view (the render thread, once a frame) */
@@ -1704,6 +1911,15 @@ int nx_liveui_view(struct nx_liveui_view *view)
 			if (ui.remove_index >= 0 && ui.remove_index < ui.account_count)
 				copy(view->subtitle, sizeof(view->subtitle), ui.accounts[ui.remove_index].gamertag);
 			break;
+		case NX_LIVEUI_PAGE_FRIENDS:
+		{
+			const char *why;
+
+			copy(view->title, sizeof(view->title), "Friends");
+			copy(view->subtitle, sizeof(view->subtitle), port_invite_current_lobby(NULL, &why) ?
+				"Choose who to invite to your party" : why);
+			break;
+		}
 		case NX_LIVEUI_PAGE_MESSAGE:
 			copy(view->title, sizeof(view->title), ui.notice_kind == NX_LIVEUI_NOTE_ERROR ? "Something went wrong" :
 				"SlopBox Live");
@@ -1743,6 +1959,8 @@ int nx_liveui_view(struct nx_liveui_view *view)
 			break;
 		case NX_LIVEUI_PAGE_HOME:
 			hint_set(view, NX_LIVEUI_BUTTON_A, "Select");
+			if (ui.selected_action == ACT_JOIN)
+				hint_set(view, NX_LIVEUI_BUTTON_X, "Decline");
 			hint_set(view, NX_LIVEUI_BUTTON_B, "Close");
 			break;
 		default:

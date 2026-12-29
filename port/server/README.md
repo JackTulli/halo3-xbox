@@ -32,6 +32,11 @@ In `halo3-xbox.txt` beside `default.xbe`, with the address of the computer the s
 3. The others look at System Link's list of games: games hosted by anyone on the server are in it, beside those of the
    home network.
 
+Or make a party: in a lobby on **Xbox LIVE** or System Link, hold BACK, press START, choose Friends and invite somebody
+who is online (everyone on this server is everyone's friend). They get a note, press BACK and START too, and choose
+"Join ...'s party". The party stays together after a game and from one lobby to the next, and a leader who joins
+another party is asked whether to bring theirs. An invite lasts ten minutes.
+
 Consoles are introduced to each other and play directly where their routers allow it; otherwise the server carries the
 game's traffic. Then the host's distance from the server adds to the lag. Everyone needs the same version of the game
 and the map.

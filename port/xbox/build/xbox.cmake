@@ -93,7 +93,8 @@ target_compile_options(halo3_game PRIVATE -fbuiltin
     -fno-builtin-sincos -fno-builtin-sincosf -fno-builtin-sincosl)
 
 # --- halo3_runtime: the shared runtime files the console keeps ------------------------------------------------------
-# Left out: the in-game Guide and its invites and lobby codes (guide*.c, invite.c, keyboard_ui), Bink video, voice chat
+# Left out: the in-game Guide (guide*.c, keyboard_ui; its game invites, invite.c, stay: port/xbox/src/nx_liveui.c shows
+# them), Bink video, voice chat
 # (xhv), keyboard and mouse devices (their binding table, kbm_bindings.c, stays: the settings reader normalises the
 # binding settings on every machine and uses the table's text), the XMA decoder and Waves effects (the converter turns
 # sound into Xbox ADPCM), DLC packages (stfs), the PC's high-resolution text, the clipboard. xex_crypt.c stays:
@@ -101,7 +102,7 @@ target_compile_options(halo3_game PRIVATE -fbuiltin
 # the client of the Live server (live.c) stay: their host side is the console layer's (port/xbox/src/nx_lan.c,
 # nx_live.c, nx_tls.c), and both are upstream's own, so the console speaks to the PC port's builds and servers.
 set(halo3_xbox_dropped_runtime
-    online/invite.c xam/guide.c xam/guide_ingame.c xam/clipboard.c
+    xam/guide.c xam/guide_ingame.c xam/clipboard.c
     bink/bink_codec.c bink/bink_file.c bink/bink_xmp.c xhv/xhv_codec.c xhv/xhv_voice.c
     input/keyboard_mouse.c
     kernel/stfs.c runtime/hd_font.c)

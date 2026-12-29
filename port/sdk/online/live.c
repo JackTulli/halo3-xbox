@@ -31,6 +31,13 @@ extern double strtod(const char *, char **);
 #define LIVE_INVITE_POLL_MS 5000u
 #define LIVE_INVITE_POLL_MAX_MS 60000u
 #define LIVE_RESP_BUF_SIZE (128 * 1024)
+// The answers to the friends list and the invites' poll: about 80 bytes a friend, 250 an invite. The poll runs every few
+// seconds, also in a level, where a 64 MB console may have less than 400 KB free: a list too long for it is cut there.
+#ifdef PORT_XBOX
+#define LIVE_LIST_BUF_SIZE (16 * 1024)
+#else
+#define LIVE_LIST_BUF_SIZE LIVE_RESP_BUF_SIZE
+#endif
 #define LIVE_HTTP_IDLE_CAPACITY 4
 #define LIVE_HTTP_IDLE_REUSE_MS 10000u
 #ifdef PORT_XBOX
@@ -58,8 +65,7 @@ extern double strtod(const char *, char **);
 // HALO3_XBOX_LIVE_WAIT=0 (the console's default): the game's threads never wait for a sign-in nor run one
 // (port_live_startup). HALO3_XBOX_LIVE_LEAN=1 (default): a kept connection is used again for 18 s, so the heartbeat
 // (every LIVE_HEARTBEAT_MS, 15 s) rides one connection instead of a new one, and with HTTPS a TLS handshake, each
-// time (the server's keep-alive is 20 s: see the HTTP client's note below); and the invites poll is not made (invite.c
-// and the Guide are not built on the console: port_invite_received does nothing there). 1 and 0 are upstream's ways.
+// time (the server's keep-alive is 20 s: see the HTTP client's note below). 1 and 0 are upstream's ways.
 void xbox_stall_note(const char *what, unsigned long long started);
 // LIVE UI: why the server could not be reached, for the SlopBox Live screen's message (port/xbox/src/nx_liveui.c)
 void xbox_live_problem(const char *text, int strength);
@@ -96,16 +102,6 @@ static unsigned long long live_idle_reuse_us(void)
         return LIVE_XBOX_IDLE_REUSE_MS * 1000ull;
 #endif
     return LIVE_HTTP_IDLE_REUSE_MS * 1000ull;
-}
-
-// Whether the heartbeat thread polls for game invites.
-static int live_polls_invites(void)
-{
-#ifdef PORT_XBOX
-    if (xbox_live_lean())
-        return 0;
-#endif
-    return 1;
 }
 
 // ---- small string / formatting helpers (no libc malloc or printf) ----
@@ -2055,7 +2051,7 @@ static void heartbeat_thread(void *arg)
                 register_player(u, 0);
             register_local_guests(0);
         }
-        if (u0 && since_poll >= poll_every && port_live_invites_supported() && live_polls_invites()) {
+        if (u0 && since_poll >= poll_every && port_live_invites_supported()) {
             since_poll = 0;
             const int result = poll_invites();
             poll_every = result != -1 ? LIVE_INVITE_POLL_MS
@@ -4139,10 +4135,10 @@ int port_live_friends(port_live_friend *out, unsigned int capacity, unsigned int
         return -1;
     if (__atomic_load_n(&g_live.friends_unsupported, __ATOMIC_ACQUIRE))
         return PORT_LIVE_UNSUPPORTED;
-    char *resp = (char *)lan_host_pages_alloc(LIVE_RESP_BUF_SIZE);
+    char *resp = (char *)lan_host_pages_alloc(LIVE_LIST_BUF_SIZE);
     if (resp == 0)
         return -1;
-    const int status = live_http_request("GET", "/xlive/v1/friends", 0, resp, LIVE_RESP_BUF_SIZE);
+    const int status = live_http_request("GET", "/xlive/v1/friends", 0, resp, LIVE_LIST_BUF_SIZE);
     int result = -1;
     if (status == 404) {
         live_unsupported(&g_live.friends_unsupported, "friends list");
@@ -4172,7 +4168,7 @@ int port_live_friends(port_live_friend *out, unsigned int capacity, unsigned int
         }
         *count_out = count;
     }
-    lan_host_pages_free(resp, LIVE_RESP_BUF_SIZE);
+    lan_host_pages_free(resp, LIVE_LIST_BUF_SIZE);
     return result;
 }
 
@@ -4228,10 +4224,10 @@ int port_live_friends_supported(void) { return !__atomic_load_n(&g_live.friends_
 // when the server could not be asked, PORT_LIVE_UNSUPPORTED.
 static int poll_invites(void)
 {
-    char *resp = (char *)lan_host_pages_alloc(LIVE_RESP_BUF_SIZE);
+    char *resp = (char *)lan_host_pages_alloc(LIVE_LIST_BUF_SIZE);
     if (resp == 0)
         return -1;
-    const int status = live_http_request("GET", "/xlive/v1/invites/poll", 0, resp, LIVE_RESP_BUF_SIZE);
+    const int status = live_http_request("GET", "/xlive/v1/invites/poll", 0, resp, LIVE_LIST_BUF_SIZE);
     int result = -1;
     if (status == 404) {
         live_unsupported(&g_live.invites_unsupported, "game invites");
@@ -4272,6 +4268,6 @@ static int poll_invites(void)
             }
         }
     }
-    lan_host_pages_free(resp, LIVE_RESP_BUF_SIZE);
+    lan_host_pages_free(resp, LIVE_LIST_BUF_SIZE);
     return result;
 }

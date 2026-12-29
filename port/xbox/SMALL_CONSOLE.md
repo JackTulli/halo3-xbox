@@ -1585,3 +1585,9 @@ emulator has the console's. The stop's report now gives what all the required pa
   take it off again. Not seen on a console yet.
 - **The frame counter.** D-pad up and Y together show or hide it (`counter_buttons`, xbox_runtime.c; the call had gone with
   nx_input.c when RXDK's input took its place), in the game's own font (`xr_liveui_print`), under the HUD's grenades.
+- **Nobody could be in a party on Xbox LIVE.** An open party is not listed anywhere: a player comes in by an invite alone, and the
+  console had none (`invite.c`, `invite_lobby.cpp` and the poll were left out with the PC's Guide). They are in the build now, and the
+  SlopBox Live screen (`nx_liveui.c`) has the friends page, the invites received and the note that one came. The engine's own party
+  code needed nothing: a party stays together after a game, and "Bring Party" takes it along. The poll (every 5 s on the kept
+  connection) uses 64 KB for a moment instead of the PC's 256: The Covenant has some 220 KB of the kernel's memory free. To test it:
+  `HALO3_PROBE_NET=live` or `=party` hosts, `=wait` is the one invited, and `HALO3_XBOX_INPUT_SCRIPT` presses the buttons.

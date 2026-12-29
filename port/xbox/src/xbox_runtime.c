@@ -72,9 +72,9 @@ static const char *const console_defaults[][2] =
 	takes, every 60 s) */
 	{ "HALO3_XBOX_LIVE_WAIT", "0" },
 	/* 1: Live's economies for one 733 MHz processor: a kept connection is used again for 18 s (the heartbeat every
-	15 s then rides one connection instead of a TLS handshake each time), TLS sessions are resumed, Live's threads
-	run level with the render thread (below the main thread), and the invites poll every 5 s is not made (the
-	console has no Guide to show an invite). 0: upstream's way in all four */
+	15 s and the invites' poll every 5 s then ride one connection instead of a TLS handshake each time), TLS sessions
+	are resumed, and Live's threads run level with the render thread (below the main thread). 0: upstream's way in all
+	three */
 	{ "HALO3_XBOX_LIVE_LEAN", "1" },
 	/* the stall watch (nx_stall.c): a pass of the main loop longer than this many milliseconds is a stall: logged
 	with every thread's place, counted for the memory report (BACK and both sticks); 0 off.

@@ -3638,7 +3638,10 @@ static void main_probe_cycle_update()
 // once another player is in the lobby, or looks for System Link games and joins the first one found. With a line in the
 // log every two seconds (in the game: where each player is), two machines test hosting, finding, joining and playing.
 // HALO3_PROBE_NET=alone: hosts, starts without anyone else, ends the game after 20 seconds and stays in the lobby, where the
-// carnage report opens.
+// carnage report opens. HALO3_PROBE_NET_END=<seconds>: a host ends its game after that long too; nobody looks for a game again
+// afterwards, so the log shows who is still in the lobby.
+// HALO3_PROBE_NET=live: hosts on Xbox LIVE (an open party) and waits for the players it invites; =party: the same, and no game
+// starts; =wait: only the log.
 #include "interface/gui_pregame_setup_manager.h"
 #include "interface/gui_network_session_advertisement_types.h"
 #include "interface/user_interface_memory_allocation.h"
@@ -3656,24 +3659,28 @@ static void main_probe_net_update()
     if (setting == 0 || *setting == 0 || global_scenario == 0 || !game_in_progress() || (long)(now - next_ms) < 0)
         return;
     next_ms = now + 2000;
-    const bool shell = game_is_ui_shell(), alone = *setting == 'a';
+    const bool shell = game_is_ui_shell(), alone = *setting == 'a', party = *setting == 'p', live = party || *setting == 'l';
+    const bool host = alone || live || *setting == 'h';
+    const char *end_text = getenv("HALO3_PROBE_NET_END");
+    const unsigned long end_ms = end_text != 0 && *end_text != 0 ? 1000 * strtoul(end_text, 0, 10) : alone ? 20000 : 0;
     static unsigned long play_ms;
     static bool ended;
-    if (alone && !shell) {
+    if (!shell) {
         if (play_ms == 0)
             play_ms = now;
-        else if (!ended && now - play_ms > 20000) {
+        else if (host && !ended && end_ms != 0 && now - play_ms > end_ms) {
             ended = true;
-            nx_log_quiet("halo3-xbox: probe: net alone: ends the game\n");
+            nx_log_quiet("halo3-xbox: probe: net: ends the game\n");
             game_engine_end_game(game_engine_end_condition_game_end_rounds);
         }
     }
     const long players = user_interface_squad_exists() ? user_interface_squad_get_player_count() : 0;
     long found = 0;
-    if (shell && (alone || *setting == 'h')) {
+    if (shell && host) {
         if (!hosting) {
             hosting = gui_pregame_setup_manager_initialize_squad_for_mode(_gui_game_mode_multiplayer)
-                && user_interface_networking_set_session_advertisement(_network_advertise_system_link);
+                && user_interface_networking_set_session_advertisement(
+                    live ? _network_advertise_xbox_live_open : _network_advertise_system_link);
         } else if (!mapped) {
             game_options options; // Slayer on Guardian
             game_engine_variant_initialize_default(&options.game_variant, _game_engine_slayer);
@@ -3681,10 +3688,10 @@ static void main_probe_net_update()
             mapped = user_interface_squad_set_map(_campaign_id_none, (e_map_id)320)
                 && user_interface_squad_set_game_variant(&options.game_variant, false)
                 && user_interface_squad_set_map_variant(&options.map_variant, false);
-        } else if (alone ? !ended : players > user_interface_squad_get_local_player_count()) {
+        } else if (!ended && !party && (alone || players > user_interface_squad_get_local_player_count())) {
             user_interface_squad_start_countdown_timer((e_controller_index)0, 6, 4);
         }
-    } else if (shell && players <= 1) {
+    } else if (shell && *setting == 'j' && players <= 1 && (play_ms == 0 || end_ms == 0)) {
         s_available_squad_globals *search = &g_network_search_globals;
         if (search->slots == 0) {
             search->maximum = 25;

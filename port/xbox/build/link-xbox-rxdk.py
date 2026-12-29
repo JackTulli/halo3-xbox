@@ -63,7 +63,6 @@ KERNEL_ALTERNATES = [
 SKIPPED_EXTRAS = {
     "guide_ingame_ui.cpp",
     "guide_menu.cpp",
-    "invite_lobby.cpp",
     "ui_mouse.cpp",
 }
 
