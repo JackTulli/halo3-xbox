@@ -1602,6 +1602,12 @@ static __forceinline void render_player_view_set_texture_camera_rendered()
 
 
 
+extern "C" int xr_game_camera_begin(const void *texture_header, long width, long height, long screen_width, long screen_height);
+extern "C" void xr_game_camera_end(void);
+extern "C" void xr_game_shot_exposure(float stops, const float view[2]);
+extern "C" float port_xbox_view_exposure(void);
+extern "C" float port_xbox_exposure_stops;
+extern "C" float g_texture_camera_exposure, g_texture_camera_exposure_multiplier;
 // @address 0x1528d0 ?create_frame_textures@c_player_view@@QAAXJ@Z
 void c_player_view::create_frame_textures(long view_index)
 {
@@ -1656,7 +1662,28 @@ void c_player_view::create_frame_textures(long view_index)
             c_player_view *previous_player_view = c_player_view::get_current();
             c_player_view::set_current(&texture_camera_view);
             c_view::begin(&texture_camera_view);
+            // (PORT_XBOX_RENDER: the renderer's own picture of it, xr_game.h; the reflection and the refraction, the other
+            // types, are not drawn)
+            const bool drawn = target_type == _render_target_type_texture_camera &&
+                xr_game_camera_begin((const void *)target->accumulation_texture.get_d3d_texture(), camera.width, camera.height,
+                    c_rasterizer::render_globals.width, c_rasterizer::render_globals.height);
+            if (drawn)
+            {
+                // (its exposure is the scripts' own, 1 unless one sets it, not the player's: c_texture_camera_view::render. In
+                // stops, as port_xbox_adapt_exposure counts them, and over the one its level's light was baked at. The
+                // 0.66943294 of the player's is one over the slope of the tone curve, which this picture does not go through)
+                port_xbox_exposure_stops = 0.0f;
+                const float two = 0.69314718056f, baked = port_xbox_view_exposure();
+                const float view[2] = { logf(g_texture_camera_exposure) / two, logf(g_texture_camera_exposure_multiplier) / two };
+                const float stops = view[0] - logf(baked > 0.0f ? baked : 1.0f) / two;
+                port_xbox_exposure_stops = stops < -6.0f ? -6.0f : stops < 2.5f ? stops : 2.5f;
+                xr_game_shot_exposure(port_xbox_exposure_stops, view);
+                // (what an object's least light goes by, render_object_compute_light_scale: this view's was never set)
+                texture_camera_view.exposure = g_texture_camera_exposure;
+            }
             texture_camera_view.render_texture_camera(view_index);
+            if (drawn)
+                xr_game_camera_end();
             c_view::end();
             c_player_view::set_current(previous_player_view);
             render_player_view_set_texture_camera_rendered();

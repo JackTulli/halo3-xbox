@@ -337,7 +337,9 @@ What it rests on in the game, from a research pass over the compiled units
   object instances: one composed matrix). The game resubmits when the array's address or count changes and at every
   frame's start (`c_rasterizer::begin_frame` clears its record), which is what the hook's serial number follows.
 - **Other views that submit the scene**: a texture camera's view (`render_texture_camera_view.cpp`, flagged by
-  `g_texture_camera_render_active`): not drawn. The lightmap shadows' views use `shadow_generate`: not drawn.
+  `g_texture_camera_render_active`): the first one's is drawn before the frame, into the frame's buffer, and copied to a
+  texture of the cache (`xr_game_camera_begin`); the reflection's and the refraction's are not. The lightmap shadows' views
+  use `shadow_generate`: not drawn.
 
 ## Textures
 

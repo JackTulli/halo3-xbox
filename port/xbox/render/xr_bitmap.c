@@ -652,6 +652,9 @@ struct xr_texture *xr_bitmap_texture(const void *header)
 	struct entry *entry;
 	int host;
 
+	/* (the second camera's: its picture is the renderer's own) */
+	if (header && xr_game_camera_picture(header))
+		return xr_game_camera_picture(header);
 	if (!header || header == (const void *)-1 || !xr_texture_source_get(header, &described))
 		return NULL;
 	/* A texture Direct3D made at run time (not one of a map's) holds what

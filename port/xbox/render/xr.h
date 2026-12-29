@@ -48,7 +48,8 @@ enum
 {
 	XR_CLEAR_DEPTH = 0x01,
 	XR_CLEAR_STENCIL = 0x02,
-	XR_CLEAR_COLOR = 0xF0
+	XR_CLEAR_COLOR = 0xF0,
+	XR_CLEAR_ALPHA = 0x80
 };
 /* clears the viewport's rectangle: flags of the above, depth 0 to 1 */
 void xr_clear(unsigned long flags, unsigned long color, float depth, unsigned long stencil);
@@ -223,6 +224,7 @@ struct xr_2d_state
 	float tint[4];                      /* red, green, blue, alpha: multiplies the vertex colours */
 	const struct xr_texture *second;    /* a second texture at the same coordinates, for the stages; NULL: none */
 	struct xr_glow_setup *stages;       /* pixel stages of its own, in place of combine; NULL: none */
+	int cover;                          /* only the alpha is written, and only where something with depth was drawn */
 };
 
 /* no texture, alpha blended, texture * colour, linear, clamped, clip space,

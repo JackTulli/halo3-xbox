@@ -1574,7 +1574,8 @@ void xr_copy_picture(struct xr_texture *to, const long part[4])
 	static struct xr_texture picture;
 	struct xr_2d_state state;
 
-	if (!core.in_frame || core.scissor_empty || !to || !to->linear || to->format != XR_FORMAT_X8R8G8B8)
+	if (!core.in_frame || core.scissor_empty || !to || !to->linear ||
+		(to->format != XR_FORMAT_X8R8G8B8 && to->format != XR_FORMAT_A8R8G8B8))
 		return;
 	/* (the back buffer as a texture of the same kind) */
 	picture = *to;

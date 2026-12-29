@@ -76,7 +76,9 @@ void xr_2d_draw(const struct xr_2d_state *state, int primitive, const struct xr_
 	}
 	scale[2] = 0.0f;
 	scale[3] = 1.0f;
-	offset[2] = offset[3] = 0.0f;
+	/* (what covers lies at the depth of a cleared pixel: what is nearer than that was drawn) */
+	offset[2] = state->cover && !xr_depth_reversed() ? xr_depth_scale() : 0.0f;
+	offset[3] = 0.0f;
 	memcpy(constants[XR_2D_CONSTANT_TINT], state->tint, 4 * sizeof(float));
 	/* a linear texture is addressed in texels */
 	texcoord0[0] = texture && texture->linear ? (float)texture->width : 1.0f;
@@ -88,7 +90,7 @@ void xr_2d_draw(const struct xr_2d_state *state, int primitive, const struct xr_
 
 	xr_state_program(XR_PROGRAM_2D);
 	xr_state_constants(0, constants[0], XR_2D_CONSTANT_COUNT);
-	xr_state_depth(XR_DEPTH_OFF);
+	xr_state_depth(state->cover ? XR_DEPTH_READ : XR_DEPTH_OFF);
 	xr_state_cull(XR_CULL_NONE);
 	xr_state_alpha_test(-1);
 	xr_state_blend(state->blend);
@@ -102,7 +104,13 @@ void xr_2d_draw(const struct xr_2d_state *state, int primitive, const struct xr_
 	xr_state_fog(XR_FOG_NONE, 0);
 	xr_state_immediate_vertices();
 
-	xr_push_primitive_room(vertex_count * VERTEX_DWORDS + 8);
+	xr_push_primitive_room(vertex_count * VERTEX_DWORDS + 16);
+	if (state->cover)
+	{
+		p = xr_push_begin(4);
+		p = xr_push1(p, NV097_SET_COLOR_MASK, 0x01000000);
+		xr_push_end(xr_push1(p, NV097_SET_DEPTH_FUNC, xr_depth_reversed() ? 0x0201 : 0x0204));   /* less, greater */
+	}
 	p = xr_push_begin(2);
 	xr_push_end(xr_push1(p, NV097_SET_BEGIN_END, (unsigned long)primitive));
 	while (vertex_count)
@@ -127,8 +135,14 @@ void xr_2d_draw(const struct xr_2d_state *state, int primitive, const struct xr_
 		xr_push_end(p);
 		vertex_count -= batch;
 	}
-	p = xr_push_begin(2);
-	xr_push_end(xr_push1(p, NV097_SET_BEGIN_END, 0));
+	p = xr_push_begin(6);
+	p = xr_push1(p, NV097_SET_BEGIN_END, 0);
+	if (state->cover)
+	{
+		p = xr_push1(p, NV097_SET_COLOR_MASK, 0x01010101);
+		p = xr_push1(p, NV097_SET_DEPTH_FUNC, xr_depth_reversed() ? 0x0206 : 0x0203);
+	}
+	xr_push_end(p);
 }
 
 void xr_2d_rectangle(const struct xr_2d_state *state, float left, float top, float right, float bottom, float u0,

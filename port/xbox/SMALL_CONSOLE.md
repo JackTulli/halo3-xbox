@@ -1610,3 +1610,6 @@ emulator has the console's. The stop's report now gives what all the required pa
     puts them in when it asks for a sign-in (a lobby on Xbox LIVE). Ours stays as long as `nx_liveui.c` shows.
   - The game's own network dialogs wait while ours shows (`last_request_time`), as they do for the Xbox 360's guide.
   - A title of a dialog has room for some 20 letters (270 units), its text for five lines.
+- **The game's second camera** (`xr_game_camera_begin`, `render_player_view.cpp`): the Spartan in the frame of the Appearance page. It
+  has the scripts' exposure and no tone curve, and none of the main menu's screen effect, whose filter takes off what the materials were
+  drawn brighter by (`exposure_applied`): with that left on the Spartan was twice as bright as it should be.

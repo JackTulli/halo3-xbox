@@ -996,7 +996,7 @@ void xr_game_shot_exposure(float stops, const float view[2])
 	shot_glow = (float)pow(2.0, glow / 2.2);
 	view_light = view ? (float)pow(2.0, own / 2.2) : shot_light;
 	sky_light = view ? (float)pow(2.0, (own - SKY_STOPS) / 2.2) : shot_light;
-	if (stops - logged > 0.5f || logged - stops > 0.5f)
+	if (!xr_game_camera_drawing() && (stops - logged > 0.5f || logged - stops > 0.5f))
 	{
 		logged = stops;
 		xr_log("game: the view's exposure: %ld/1000 stops, %ld over the light's own; the light times %ld/1000, the glows %ld, "
@@ -1755,19 +1755,105 @@ static void camo_extent(const float *m, int axis, float size, float *low, float 
 	}
 }
 
+/* the least part of width by height, a side, whose picture fits the cache beside its other textures (they took 160 KB of it
+at most so far: 192 are left to them) */
+static unsigned long picture_divisor(unsigned long width, unsigned long height)
+{
+	unsigned long divisor = 1;
+
+	while (width / divisor * (height / divisor) * 4 + 192 * 1024 > xr_texture_cache_bytes() && divisor < 8)
+		divisor++;
+	return divisor;
+}
+
+/* ---------- the game's second camera
+
+The Xbox 360 drew it into a texture of its own before the player's view: the Spartan on the start menu's Appearance page, the
+briefings' screens, Cortana's moments in the HUD. Here it is drawn into the frame's buffer before anything else of the frame,
+copied into a texture of the cache, and the buffer is cleared again. Whoever then draws the game's texture gets that one
+(xr_bitmap_texture).
+ponytail: no fog, water or particles in it: a level's screen that needs them has to bring them here */
+
+static struct
+{
+	const void *header;
+	struct xr_texture *picture;
+	int drawing;
+	float exposure_applied;   /* the player's view's */
+} second_camera;
+
+int xr_game_camera_begin(const void *texture_header, long width, long height, long screen_width, long screen_height)
+{
+	const unsigned long divisor = picture_divisor((unsigned long)width, (unsigned long)height);
+
+	if (!texture_header || !xr_in_frame() || xr_scissor_empty())
+		return 0;
+	if (!second_camera.picture)
+	{
+		second_camera.picture = xr_texture_create_evictable((unsigned long)width / divisor, (unsigned long)height / divisor, 1,
+			XR_FORMAT_A8R8G8B8, &second_camera.picture);
+		if (!second_camera.picture)
+			return 0;
+		xr_log("game: the second camera's picture: %lux%lu", (unsigned long)width / divisor, (unsigned long)height / divisor);
+	}
+	second_camera.header = texture_header;
+	second_camera.drawing = 1;
+	/* (the player's materials are drawn brighter by what xr_game_screen_filter then takes off the frame: this picture does not
+	go through that) */
+	second_camera.exposure_applied = game.exposure_applied;
+	game.exposure_applied = 1.0f;
+	xr_game_set_window(0, 0, width, height, screen_width, screen_height);
+	xr_clear(XR_CLEAR_COLOR | XR_CLEAR_DEPTH | XR_CLEAR_STENCIL, 0, 1.0f, 0);
+	xr_game_atmosphere(NULL, 0, NULL, NULL, 1.0f);
+	return 1;
+}
+
+void xr_game_camera_end(void)
+{
+	const struct xr_viewport *viewport = xr_viewport();
+	const long part[4] = { viewport->left, viewport->top, viewport->right, viewport->bottom };
+	struct xr_2d_state state;
+
+	if (!second_camera.drawing)
+		return;
+	second_camera.drawing = 0;
+	game.exposure_applied = second_camera.exposure_applied;
+	/* (the materials wrote what they liked into the alpha) */
+	xr_clear(XR_CLEAR_ALPHA, 0, 1.0f, 0);
+	xr_2d_state_default(&state);
+	state.blend = XR_BLEND_OPAQUE;
+	state.cover = 1;
+	xr_2d_rectangle(&state, (float)part[0], (float)part[1], (float)part[2], (float)part[3], 0.0f, 0.0f, 1.0f, 1.0f, 0xFFFFFFFFUL);
+	if (second_camera.picture)
+		xr_copy_picture(second_camera.picture, part);
+	xr_clear(XR_CLEAR_COLOR | XR_CLEAR_DEPTH | XR_CLEAR_STENCIL, 0xFF000000UL, 1.0f, 0);
+}
+
+int xr_game_camera_drawing(void)
+{
+	return second_camera.drawing;
+}
+
+const void *xr_game_camera_header(void)
+{
+	return second_camera.picture ? second_camera.header : NULL;
+}
+
+struct xr_texture *xr_game_camera_picture(const void *texture_header)
+{
+	return texture_header == second_camera.header ? second_camera.picture : NULL;
+}
+
 static void camo_copy(const float *view_projection)
 {
 	const struct xr_viewport *viewport = xr_viewport();
 	const long corner[2] = { viewport->left, viewport->top };
 	const long size[2] = { viewport->right - viewport->left, viewport->bottom - viewport->top };
 	const unsigned long screen[2] = { xr_screen_width(), xr_screen_height() };
-	unsigned long divisor = 1;
+	const unsigned long divisor = picture_divisor(screen[0], screen[1]);
 	long part[4];
 	int axis;
 
-	/* (192 KB of the cache are left to its other textures: they took 160 at most so far) */
-	while (screen[0] / divisor * (screen[1] / divisor) * 4 + 192 * 1024 > xr_texture_cache_bytes() && divisor < 8)
-		divisor++;
 	if (!camo.picture)
 	{
 		camo.picture = xr_texture_create_evictable(screen[0] / divisor, screen[1] / divisor, 1, XR_FORMAT_X8R8G8B8, &camo.picture);

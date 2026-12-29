@@ -176,6 +176,8 @@ struct xr_game_mesh
 extern "C" { float port_xbox_camo = 0.0f; }   // of the object being drawn at its entry point (render_objects.cpp)
 extern "C" unsigned char g_render_first_person_active;   // render_player_view.cpp
 extern "C" void xr_game_set_window(long x0, long y0, long x1, long y1, long screen_width, long screen_height);
+extern "C" int xr_game_camera_drawing(void);
+extern "C" const void *xr_game_camera_header(void);
 extern "C" void xr_game_draw_mesh(const struct xr_game_mesh *mesh);
 extern "C" const void *xr_copy(const void *data, unsigned long bytes);   // where to draw a buffer from: render/xr_copies.c
 extern "C" void xr_game_set_map(const char *name);
@@ -349,6 +351,20 @@ static const void *port_xbox_material_texture(const s_render_method_postprocess_
     if (texture_index < 0 || texture_index >= postprocess->textures.count)
         return 0;
     const s_render_method_texture *texture = &((const s_render_method_texture *)postprocess->textures.address)[texture_index];
+    if (transform)
+    {
+        transform->i = transform->j = 1.0f;
+        transform->k = transform->l = 0.0f;
+        if (texture->transform != 255 && texture->transform < postprocess->real_constants.count())
+            *transform = ((const real_vector4d *)((const s_tag_block &)postprocess->real_constants).address)[texture->transform];
+    }
+    // (a screen that shows the second camera's picture: render_method_submit_set_dynamic_texture's first)
+    if (texture->type == 1 && xr_game_camera_header())
+    {
+        if (out)
+            *out = texture;
+        return xr_game_camera_header();
+    }
     if (texture->bitmap.index == NONE)
         return 0;
     const bitmap_group *group = (const bitmap_group *)tag_get('bitm', texture->bitmap.index);
@@ -371,13 +387,6 @@ static const void *port_xbox_material_texture(const s_render_method_postprocess_
         frame = 0;
     if (frame > group->bitmaps.count - 1)
         frame = group->bitmaps.count - 1;
-    if (transform)
-    {
-        transform->i = transform->j = 1.0f;
-        transform->k = transform->l = 0.0f;
-        if (texture->transform != 255 && texture->transform < postprocess->real_constants.count())
-            *transform = ((const real_vector4d *)((const s_tag_block &)postprocess->real_constants).address)[texture->transform];
-    }
     if (out)
         *out = texture;
     c_rasterizer_texture_ref texture_ref;
@@ -1971,9 +1980,9 @@ static void port_xbox_render_mesh_part(const s_mesh *mesh, const s_part *part, i
 {
     if (!buffer || !resource || !buffer->get_d3d_buffer() || !resource->get_d3d_buffer())
         return;
-    // A texture camera's view (render_texture_camera_view.cpp) draws the scene from another camera into a render
-    // target of its own, for a surface to show: there is one buffer here, the frame's, so that view is not drawn.
-    if (g_texture_camera_render_active)
+    // A texture camera's view (render_texture_camera_view.cpp), the scene from another camera: the renderer takes the first
+    // one's (render_player_view.cpp's hook, xr_game_camera_begin), not the reflection's and the refraction's.
+    if (g_texture_camera_render_active && !xr_game_camera_drawing())
         return;
     long tag_index = materials[part->material_index].render_method.index;
     if (tag_index == NONE)

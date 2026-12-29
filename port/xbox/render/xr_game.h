@@ -25,6 +25,16 @@ void xr_game_frame_begin(void);
 /* the frame to the display */
 void xr_game_frame_end(void);
 
+/* ---------- the game's second camera (render_player_view.cpp's hook)
+
+Between begin and end what is drawn is that view's, width by height of the game's pixels. From then on texture_header, the
+game's own texture of it, is that picture; its alpha is 0 where nothing was drawn. begin: 0, there is no room for it. */
+int xr_game_camera_begin(const void *texture_header, long width, long height, long screen_width, long screen_height);
+void xr_game_camera_end(void);
+int xr_game_camera_drawing(void);
+/* the game's texture of it, once there is a picture; else NULL */
+const void *xr_game_camera_header(void);
+
 /* ---------- textures
 
 A texture is named by the address of the game's texture header (the Xbox
