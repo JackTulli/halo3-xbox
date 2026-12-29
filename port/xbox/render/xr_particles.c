@@ -156,6 +156,8 @@ static unsigned long map_now(void)
 	return xbox_map_generation ? xbox_map_generation() : 0;
 }
 
+static unsigned long strips_vertices(void);
+
 static int start(void)
 {
 	unsigned long index, bytes;
@@ -165,7 +167,7 @@ static int start(void)
 	particles.tried = 1;
 	/* (every view of a split screen draws the particles again, turned to its own camera: room for two views of
 	every particle; a third and fourth view get what is left) */
-	particles.vertex_room = (unsigned long)xr_game_particle_limit() * 8UL;
+	particles.vertex_room = (unsigned long)xr_game_particle_limit() * 8UL + strips_vertices();
 	bytes = (particles.vertex_room * sizeof(struct sprite_vertex) + 4095UL) & ~4095UL;
 	for (index = 0; index < 2; index++)
 	{
@@ -271,9 +273,12 @@ static int look_take(unsigned long key)
 room for a turn of the head before the particle dies), within a field of view of up to 110 degrees or so, and not
 smaller than most of a pixel. A level's own emitters (Valhalla's man cannons and waterfall bear two hundred
 particles a second) would otherwise fill the pool from where nobody is looking. Before any view was drawn: yes. */
-int xr_game_particle_in_view(const float *position, float size)
+/* (build 110) xr_game_particle_seen: -1 for what is in front of a camera and only too small at that size (Truth's
+burning ship over Africa is thousands of units away, and its fire hundreds wide) */
+int xr_game_particle_seen(const float *position, float size)
 {
 	unsigned long view;
+	int small = 0;
 
 	if (!particles.view_count)
 		return 1;
@@ -292,11 +297,21 @@ int xr_game_particle_in_view(const float *position, float size)
 			continue;
 		/* (a pixel is about a 600th of the distance wide) */
 		if (size * size * (850.0f * 850.0f) < distance_squared)
+		{
+			small = 1;
 			continue;
+		}
 		return 1;
 	}
+	if (small)
+		return -1;
 	particles.unseen++;
 	return 0;
+}
+
+int xr_game_particle_in_view(const float *position, float size)
+{
+	return xr_game_particle_seen(position, size) > 0;
 }
 
 /* A point and a direction of a camera's own space (the game's: forward, left, up) into the world, for the particles
@@ -1229,6 +1244,8 @@ static void draw_look(int look_index, int first, const short *next, const float 
 	particles.drawn += written;
 }
 
+#include "xr_trails.h"
+
 void xr_game_particles_draw(const float *eye, const float *forward, const float *left, const float *up, float seconds)
 {
 	const float *view_projection = xr_game_view_projection();
@@ -1248,6 +1265,7 @@ void xr_game_particles_draw(const float *eye, const float *forward, const float 
 		memset(particles.pool, 0, sizeof(particles.pool));
 		memset(particles.looks, 0, sizeof(particles.looks));
 		palettes_forget();
+		strips_forget();
 		particles.alive = 0;
 		particles.view_count = 0;
 		particles.map_generation = map_now();
@@ -1257,6 +1275,7 @@ void xr_game_particles_draw(const float *eye, const float *forward, const float 
 		particles.frame = xr_frame_count() + 1;
 		particles.vertex_cursor = 0;
 		particles.view_count = 0;
+		strips_advance(seconds > strips.seconds && seconds < strips.seconds + 2.0f ? seconds - strips.seconds : 0.0f);
 		advance(seconds);
 		if (++particles.frames >= log_frames())
 		{
@@ -1276,6 +1295,14 @@ void xr_game_particles_draw(const float *eye, const float *forward, const float 
 		memcpy(particles.views[particles.view_count].up, up, 3 * sizeof(float));
 		particles.view_count++;
 	}
+	/* (the trails, beams and light volumes of this view: xr_trails.h) */
+	memcpy(strips.eye, eye, sizeof(strips.eye));
+	memcpy(strips.forward, forward, sizeof(strips.forward));
+	memcpy(strips.left, left, sizeof(strips.left));
+	memcpy(strips.up, up, sizeof(strips.up));
+	strips.seconds = seconds;
+	strips.run_count = 0;
+	strips.open = xr_frame_count() + 1;
 	if (particles.alive)
 	{
 		/* each look's particles as a list, made in one pass over the pool */

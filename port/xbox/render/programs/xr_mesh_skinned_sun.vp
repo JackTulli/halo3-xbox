@@ -8,6 +8,8 @@ MAD R0, R1, c[82], v[OPOS];
 MUL R0, R0, c[83];
 ADD R0, R0, c[84];
 MAD R4, v[NRML], c[92].x, c[92].y;
+# (build 110) a second window's nodes begin at node_first: a corner's unused slots name node 0, below the table
+MAX R4, R4, c[92].w;
 MOV R5, v[WGHT];
 DP4 R7.x, R5, c[92].z;
 RCP R7.x, R7.x;

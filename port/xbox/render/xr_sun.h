@@ -90,6 +90,7 @@ static struct
 	struct sun_note *notes;
 	unsigned long note_count, shadow_parts, notes_lost, lamps_drawn, lamp_parts, lamp_casters;
 	float lamp_tint[3];
+	float lamp_wide;                     /* a small lamp in a cabin (lamp_close_passes): how much further it is seen (0: no more) */
 	unsigned long lamp_normals;          /* physical: those of the part that a light is added to */
 } sun;
 
@@ -360,14 +361,19 @@ static int sun_lamp_state(const struct xr_mesh *mesh, int with_normals)
 	if (!falloff)
 		return 0;
 	set4(c[0], -lamp->position[0], -lamp->position[1], -lamp->position[2], 1.0f);
-	set4(c[1], 0.25f / lamp->reach, 0.0f, 0.0f, 0.5f);
+	set4(c[1], 0.25f / (sun.lamp_wide > 0.0f ? lamp->reach * sun.lamp_wide : lamp->reach), 0.0f, 0.0f, 0.5f);
 	set4(c[2], 2.0f, -1.0f, 0.0f, 1.0f);
 	/* (all of it from a tenth of the reach on, less the nearer the surface faces along it) */
 	if (with_normals)
-		set4(c[3], 2.2f / lamp->reach, mesh->own ? 0.25f : 0.0f, 0.0f, 0.0f);     /* (the gun: what its flash sends back) */
+		set4(c[3], 2.2f / lamp->reach, mesh->own ? 0.25f : sun.lamp_wide > 0.0f ? 0.18f : 0.0f, 0.0f, 0.0f);     /* (the gun, a cabin: what its flash sends back) */
 	else
 		set4(c[3], 0.0f, 0.5f, 0.0f, 0.0f);
-	set4(c[4], lamp->color[0] * sun.lamp_tint[0], lamp->color[1] * sun.lamp_tint[1], lamp->color[2] * sun.lamp_tint[2], 0.0f);
+	{
+		const int own = mesh->share[1] > 0.0f;
+
+		set4(c[4], lamp->color[0] * sun.lamp_tint[0] * (own ? mesh->share[0] : 1.0f), lamp->color[1] * sun.lamp_tint[1] * (own ? mesh->share[1] : 1.0f),
+			lamp->color[2] * sun.lamp_tint[2] * (own ? mesh->share[2] : 1.0f), 0.0f);
+	}
 	xr_state_constants(XR_MESH_CONSTANT_DETAIL_SCALE, &c[0][0], 5);
 	if (meshes.nodes_loaded && meshes.table_writes == before && meshes.node_count <= XR_MESH_SHADE_NODE_MAXIMUM)
 		meshes.table_writes = xr_state_node_table_writes();

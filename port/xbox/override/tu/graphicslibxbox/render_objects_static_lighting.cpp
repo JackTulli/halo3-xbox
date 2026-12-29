@@ -1230,7 +1230,10 @@ extern "C" void render_object_compute_fade(long object_index, float distance, un
         *)object_header_data->data)[datum_index_to_absolute_index(object_index)];
     object_datum *object = header->datum;
     long object_type = header->object_type;
-    if (render_objects_static_lighting_fade_flag_test(object->flags, 19)) {
+    if (render_objects_static_lighting_fade_flag_test(object->flags, 19)
+        // (build 110) and what a cutscene's script asks to be always visible: the painted battlefield behind High Charity
+        || (render_objects_static_lighting_fade_flag_test(object->flags, 21) && render_objects_static_lighting_fade_cinematic())
+        ) {
         fade[2] = 255;
         fade[1] = 255;
         fade[0] = 255;

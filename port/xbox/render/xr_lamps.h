@@ -299,6 +299,73 @@ static void lamp_add(const struct sun_note *note, int which, unsigned long seria
 	sun.lamp_parts += (unsigned long)channel;
 }
 
+/* (build 110) a cutscene's small lamps over a part of a person or of a skinned thing that was just drawn (xr_game.c,
+lamps_close): each pixel by pixel, three at most */
+static void lamp_close_passes(const struct xr_mesh *mesh)
+{
+	const struct xr_mesh *const whole = mesh->whole ? mesh->whole : mesh;
+	const float around = mesh->lamp_close > 7.0f ? 2.5f : 0.6f;
+	int index, drawn = 0, channel;
+
+	if (!mesh->texture || mesh->texture->linear || !mesh->nodes || !mesh->node_count ||
+		mesh->blend != XR_BLEND_OPAQUE || mesh->depth == XR_DEPTH_OFF ||
+		(mesh->kind == XR_MESH_SKINNED && mesh->node_count > XR_MESH_SHADE_NODE_MAXIMUM))
+		return;
+	for (index = 0; index < xr_lamp_count && drawn < 3; index++)
+	{
+		const struct xr_lamp *lamp = &xr_lamps[index];
+		const float near = 3.2f * lamp->reach + around;
+		struct xr_mesh part;
+		unsigned long node;
+
+		if (lamp->record[13] != 0.0f || lamp->record[16] >= mesh->lamp_close)
+			continue;
+		for (node = 0; node < mesh->node_count; node++)
+		{
+			const float place[3] = { mesh->nodes[12 * node + 3], mesh->nodes[12 * node + 7], mesh->nodes[12 * node + 11] };
+
+			if (lamp_apart(lamp, place) < near * near)
+				break;
+		}
+		if (node == mesh->node_count)
+			continue;
+		part = *mesh;
+		if (!drawn++)
+			sun.lamp_normals = normals_for(whole);
+		for (channel = 0; channel < 3; channel++)
+			sun.lamp_tint[channel] = part.change_texture ? part.change_colors[0][channel] : 1.0f;
+		part.lamp = index + 1;
+		part.lamp_close = 0.0f;
+		part.blend = XR_BLEND_ADDITIVE;
+		part.depth = XR_DEPTH_READ;
+		part.combine = XR_COMBINE_MODULATE;
+		part.light_texture = part.tint_texture = part.terrain_weights = part.change_texture = part.alpha_texture = NULL;
+		part.detail_texture = part.detail2_texture = NULL;
+		part.vertex_colors = NULL;
+		part.sheen[0] = part.sheen[1] = part.sheen[2] = 0.0f;
+		part.terrain_layer_count = 0;
+		part.shade = part.fog = part.gloss_set = part.shine_set = part.lamps = part.caster = part.sunlit = 0;
+		sun.lamp_wide = 1.6f;
+		channel = xr_mesh_draw(&part);
+		sun.lamp_wide = 0.0f;
+		{
+			static int told;
+
+			if (lamp_debug_on() && told < 200)
+			{
+				told++;
+				xr_log("lamp: a small one (%d) over a part of %lu indices, %lu nodes: %d, normals %d, shaded %d", index, part.index_count,
+					part.node_count, channel, sun.lamp_normals != 0, mesh->shade);
+			}
+		}
+	}
+	if (drawn)
+	{
+		xr_state_texture(1, NULL, 0, 0, 0);
+		xr_state_texture(2, NULL, 0, 0, 0);
+	}
+}
+
 /* (HALO3_XBOX_LAMP_DEBUG=1) forty frames each: as they are, without shadows, what the stencil counted; 2, 3: the last two;
 4: as they are, with each caster of one frame in 200 in the log */
 static int lamp_debug_step(void)

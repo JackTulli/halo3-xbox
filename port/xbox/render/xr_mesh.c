@@ -281,6 +281,8 @@ static struct normal_entry
 	unsigned long vertex_count, stride, position_offset, check, offset, bytes, used_frame, fence, serial;
 	unsigned long base;   /* (build 98) a part of the level's buffer: the vertices from this one on */
 	short level, floats;  /* outward as wound; three floats a position */
+	unsigned long texcoord_offset;
+	int skin;             /* a face: its seams joined whatever the angle (a nose's two sides face apart) */
 	float scale[3];
 	short part_count, next; /* next: the entry after this one in its hash chain, -1 none */
 	struct
@@ -397,11 +399,71 @@ static void normal_triangle(const struct normal_entry *entry, const float *middl
 	}
 }
 
+/* (after build 108) The vertices of one place whose texture coordinates differ are one point of the surface on both sides of
+its texture's seam: they get one normal, or the seam shows as an edge of light and dark. Those with the same coordinates
+are two for a hard edge, or for the middle of a thing whose two halves share one picture, mirrored: they are joined up to
+about 36 degrees apart, the others up to 80. On skin all are: a nose's two halves face well apart.
+joined: the sums with their neighbours', or NULL where there is no memory for it. */
+static float *normals_join(const struct normal_entry *entry, const float *sum)
+{
+	const unsigned long n = entry->vertex_count;
+	const unsigned char *base = (const unsigned char *)entry->vertices + entry->position_offset;
+	const long texcoord = (long)entry->texcoord_offset - (long)entry->position_offset;
+	unsigned short heads[256], *next;
+	float *joined;
+	unsigned long vertex, other;
+
+	if (entry->level || entry->floats || !entry->texcoord_offset || n > 20000UL)
+		return NULL;
+	joined = (float *)malloc(n * 3 * sizeof(float));
+	next = (unsigned short *)malloc(n * sizeof(unsigned short));
+	if (!joined || !next)
+	{
+		free(joined);
+		free(next);
+		return NULL;
+	}
+	memcpy(joined, sum, n * 3 * sizeof(float));
+	memset(heads, 0xFF, sizeof(heads));
+	for (vertex = 0; vertex < n; vertex++)
+	{
+		const unsigned short *p = (const unsigned short *)(base + vertex * entry->stride);
+		const unsigned long hash = ((p[0] * 31UL + p[1]) * 31UL + p[2]) * 2654435761UL >> 24;
+		const float *a = sum + vertex * 3;
+		const float one = a[0] * a[0] + a[1] * a[1] + a[2] * a[2];
+
+		for (other = heads[hash]; other != 0xFFFF; other = next[other])
+		{
+			const unsigned short *q = (const unsigned short *)(base + other * entry->stride);
+			const float *b = sum + other * 3;
+			float dot, two, nearest;
+			int axis;
+
+			if (p[0] != q[0] || p[1] != q[1] || p[2] != q[2])
+				continue;
+			nearest = memcmp((const unsigned char *)p + texcoord, (const unsigned char *)q + texcoord, 4) == 0 ? 0.65f : 0.03f;
+			dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+			two = b[0] * b[0] + b[1] * b[1] + b[2] * b[2];
+			if (entry->skin ? dot < 0.0f && dot * dot > 0.5f * one * two : !(dot > 0.0f) || dot * dot < nearest * one * two)
+				continue;
+			for (axis = 0; axis < 3; axis++)
+			{
+				joined[vertex * 3 + axis] += b[axis];
+				joined[other * 3 + axis] += a[axis];
+			}
+		}
+		next[vertex] = heads[hash];
+		heads[hash] = (unsigned short)vertex;
+	}
+	free(next);
+	return joined;
+}
+
 static int normals_build(struct normal_entry *entry)
 {
 	const unsigned long n = entry->vertex_count;
 	unsigned char *out = normals.pool + entry->offset;
-	float *sum;
+	float *sum, *joined;
 	float volume, side, middle[3];
 	unsigned long vertex;
 	int part, first, axis;
@@ -468,9 +530,10 @@ static int normals_build(struct normal_entry *entry)
 		}
 	}
 	side = volume < 0.0f && !entry->level ? -1.0f : 1.0f;
+	joined = normals_join(entry, sum);
 	for (vertex = 0; vertex < n; vertex++)
 	{
-		const float *s = sum + vertex * 3;
+		const float *s = (joined ? joined : sum) + vertex * 3;
 		const float length = s[0] * s[0] + s[1] * s[1] + s[2] * s[2];
 		unsigned char *bytes = out + vertex * 4;
 
@@ -494,6 +557,7 @@ static int normals_build(struct normal_entry *entry)
 		}
 		bytes[3] = 255;
 	}
+	free(joined);
 	if (n <= NORMAL_KEEP_VERTICES && !entry->level)
 	{
 		normals.kept = sum;
@@ -821,6 +885,8 @@ static unsigned long normals_for(const struct xr_mesh *mesh)
 		entry->vertex_count = mesh->vertex_count;
 		entry->stride = mesh->vertex_stride;
 		entry->position_offset = mesh->position_offset;
+		entry->texcoord_offset = mesh->texcoord_offset;
+		entry->skin = mesh->skin;
 		entry->check = check;
 		entry->scale[0] = scale[0];
 		entry->scale[1] = scale[1];
@@ -1184,7 +1250,7 @@ static const unsigned long program_mesh_skinned_shaded[] =
 /* (build 105) A skinned part with more nodes than the table holds (Lord Hood's uniform on the Epilogue: 58): its triangles
 as two lists, those whose nodes are all among the first ones and those whose are all among the last ones, each drawn with
 that window of the nodes in the table. The lists are worked out once and kept while the same few parts are drawn. */
-#define MANY_NODES_PARTS 4
+#define MANY_NODES_PARTS (NORMAL_LARGE_ENTRIES < 256 ? 32 : 64)
 static struct many_nodes
 {
 	const void *vertices;
@@ -1269,6 +1335,10 @@ static int draw_many_nodes(const struct xr_mesh *mesh)
 	struct xr_mesh part;
 	int index, drawn = 0;
 
+	/* (build 110) half of a part split already: its triangles' nodes count from the whole part's first one, so it is not split
+	again (Truth's 68 nodes in two windows of 57, each of them in two of 53 more: triangles across the whole screen) */
+	if (mesh->whole)
+		return 0;
 	if (!mesh->nodes || !mesh->vertices || !mesh->indices || mesh->index_count < 3 || mesh->index_count > 30000 ||
 		mesh->node_count > 2 * XR_MESH_NODE_MAXIMUM)
 		return 0;
@@ -1276,7 +1346,7 @@ static int draw_many_nodes(const struct xr_mesh *mesh)
 	{
 		struct many_nodes *const each = &many_nodes[index];
 
-		if (each->list && each->vertices == mesh->vertices && each->indices == mesh->indices &&
+		if (each->window && each->vertices == mesh->vertices && each->indices == mesh->indices &&
 			each->index_count == mesh->index_count && each->node_count == mesh->node_count && each->generation == generation)
 			entry = each;
 		if (each->used < oldest->used)
@@ -1306,16 +1376,32 @@ static int draw_many_nodes(const struct xr_mesh *mesh)
 		if (!whole)
 		{
 			entry->window = XR_MESH_NODE_MAXIMUM;
-			whole = many_nodes_lists(entry, mesh, entry->window);
+			whole = mesh->node_count <= XR_MESH_NODE_MAXIMUM || many_nodes_lists(entry, mesh, entry->window);
 		}
-		xr_log("mesh: a part of %lu nodes is drawn in two passes of %lu: %lu and %lu indices%s", mesh->node_count, entry->window,
+		/* (all of it in the first window: its own indices serve) */
+		if (whole && !entry->count[1] && entry->count[0])
+		{
+			free(entry->list);
+			entry->list = NULL;
+		}
+		else
+			xr_log("mesh: a part of %lu nodes is drawn in two passes of %lu: %lu and %lu indices%s", mesh->node_count, entry->window,
 			entry->count[0], entry->count[1], whole ? "" : ", AND SOME OF ITS TRIANGLES ARE LEFT OUT");
 	}
 	entry->used = xr_frame_count() + 1;
+	/* (after build 108: more nodes than the shaded programs hold, but no more than the others: only in two whole windows) */
+	if (mesh->node_count <= XR_MESH_NODE_MAXIMUM && entry->window > XR_MESH_SHADE_NODE_MAXIMUM)
+		return 0;
 	part = *mesh;
-	part.primitive = XR_TRIANGLES;
 	part.node_count = entry->window;
-	for (index = 0; index < 2; index++)
+	/* (the normals are the whole part's, and so is the shadow) */
+	part.whole = mesh;
+	part.caster = 0;
+	if (!entry->list)
+		drawn = xr_mesh_draw(&part);
+	else
+		part.primitive = XR_TRIANGLES;
+	for (index = 0; entry->list && index < 2; index++)
 	{
 		part.indices = entry->list + (index ? entry->count[0] : 0);
 		part.index_count = entry->count[index];
@@ -1324,6 +1410,8 @@ static int draw_many_nodes(const struct xr_mesh *mesh)
 		if (part.index_count)
 			drawn |= xr_mesh_draw(&part);
 	}
+	if (drawn && mesh->caster && xr_shadow_marking)
+		xr_shadows_note(mesh);
 	return drawn;
 }
 
@@ -1349,6 +1437,11 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 		return 0;
 	if (mesh->kind == XR_MESH_SKINNED && mesh->node_count > XR_MESH_NODE_MAXIMUM)
 		return draw_many_nodes(mesh);
+	/* (after build 108) the shaded programs have room for fewer nodes: people with more of them stood unshaded, flat
+	beside their own shaded parts */
+	if (mesh->kind == XR_MESH_SKINNED && mesh->node_count > XR_MESH_SHADE_NODE_MAXIMUM && (mesh->shade || mesh->receive || mesh->lamp_close > 0.0f) &&
+		draw_many_nodes(mesh))
+		return 1;
 	stride = mesh->vertex_stride;
 	/* (the stride has eight bits of an array's format) */
 	if (!stride || stride > 255)
@@ -1417,8 +1510,16 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	shaded programs' constants */
 	shade = mesh->shade && packed && !lit && !colored && (mesh->kind == XR_MESH_RIGID ||
 		(mesh->kind == XR_MESH_SKINNED && mesh->node_count <= XR_MESH_SHADE_NODE_MAXIMUM));
+	if (mesh->receive)
+	{
+		if (!packed || (mesh->kind == XR_MESH_SKINNED && mesh->node_count > XR_MESH_SHADE_NODE_MAXIMUM))
+			return 0;
+		normal_physical = normals_for(mesh->whole ? mesh->whole : mesh);
+		if (!normal_physical)
+			return 0;
+	}
 	if (shade)
-		normal_physical = normals_for(mesh);
+		normal_physical = normals_for(mesh->whole ? mesh->whole : mesh);
 	if (mesh->shade && !normal_physical && !xr_sun.on && !mesh->lamp)
 	{
 		normals.refused++;
@@ -1527,6 +1628,12 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 		set4(CONSTANT(XR_MESH_CONSTANT_SCREEN_OFFSET), (float)viewport->left + half_width + PIXEL_CENTER,
 			(float)viewport->top + half_height + PIXEL_CENTER, depth_low, 0.0f);
 	}
+	if (mesh->farthest)
+	{
+		set4(CONSTANT(XR_MESH_CONSTANT_SCREEN_SCALE), half_width, -half_height, 0.0f, 0.0f);
+		set4(CONSTANT(XR_MESH_CONSTANT_SCREEN_OFFSET), (float)viewport->left + half_width + PIXEL_CENTER,
+			(float)viewport->top + half_height + PIXEL_CENTER, depth_low + depth_range * 0.999999f, 0.0f);
+	}
 	/* a linear texture is addressed in texels (and cannot repeat: xr_core.c) */
 	if (mesh->texture && mesh->texture->linear)
 	{
@@ -1562,6 +1669,13 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 			mesh->texture_shift[1] * texture_height, 0.0f, 1.0f);
 	}
 	memcpy(CONSTANT(XR_MESH_CONSTANT_COLOR), mesh->color, 4 * sizeof(float));
+	if (mesh->shade && !shade && mesh->flat_share > 0.0f)
+	{
+		float *color = CONSTANT(XR_MESH_CONSTANT_COLOR);
+
+		for (slot = 0; slot < 3; slot++)
+			color[slot] = color[slot] * mesh->flat_share > 1.0f ? 1.0f : color[slot] * mesh->flat_share;
+	}
 	if (xr_sun.on && mesh->kind == XR_MESH_SKINNED && !sun_skinned)
 		sun_flat_color(mesh, solid, CONSTANT(XR_MESH_CONSTANT_COLOR));
 	xr_state_constants(XR_MESH_CONSTANT_FIRST, &constants[0][0], XR_MESH_CONSTANT_NODE - XR_MESH_CONSTANT_FIRST);
@@ -1569,8 +1683,9 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	/* ---------- the nodes */
 	if (mesh->kind == XR_MESH_SKINNED)
 	{
-		/* (z: the one the weights' sum is taken with; y: a window of the nodes begins at node_first's three rows) */
-		const float skinning[4] = { 765.0f, -31.5f - 3.0f * (float)mesh->node_first, 1.0f, 0.0f };
+		/* (z: the one the weights' sum is taken with; y: a window of the nodes begins at node_first's three rows;
+		w: the table's first entry, which no corner's unused slot goes below) */
+		const float skinning[4] = { 765.0f, -31.5f - 3.0f * (float)mesh->node_first, 1.0f, -31.5f };
 
 		xr_state_constants(XR_MESH_CONSTANT_SKINNING, skinning, 1);
 		if (!meshes.nodes_loaded || meshes.frame != xr_frame_count() + 1 || meshes.nodes != mesh->nodes ||
@@ -1623,11 +1738,11 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 
 	/* (h3_fpshade) the light's spherical harmonics, in the entries just under the mesh programs' constants: above
 	the nodes of any mesh that is shaded, so the nodes loaded need not be sent again for them */
-	if (shade)
+	if (shade || mesh->receive)
 	{
 		const unsigned long before = xr_state_node_table_writes();
 
-		xr_state_constants(XR_MESH_CONSTANT_SHADE, &mesh->shade_constants[0][0], XR_MESH_SHADE_CONSTANTS);
+		xr_state_constants(XR_MESH_CONSTANT_SHADE, &mesh->shade_constants[0][0], mesh->receive ? 3 : XR_MESH_SHADE_CONSTANTS);
 		if (meshes.nodes_loaded && meshes.table_writes == before && meshes.node_count <= XR_MESH_SHADE_NODE_MAXIMUM)
 			meshes.table_writes = xr_state_node_table_writes();
 	}
@@ -1640,6 +1755,15 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 			xr_state_overlay_program(program_mesh_skinned_lamp, sizeof(program_mesh_skinned_lamp) / sizeof(program_mesh_skinned_lamp[0]));
 		else
 			xr_state_overlay_program(program_mesh_lamp, sizeof(program_mesh_lamp) / sizeof(program_mesh_lamp[0]));
+	}
+	else if (mesh->receive)
+	{
+		if (mesh->kind == XR_MESH_SKINNED)
+			xr_state_overlay_program(program_mesh_skinned_receive,
+				sizeof(program_mesh_skinned_receive) / sizeof(program_mesh_skinned_receive[0]));
+		else
+			xr_state_overlay_program(program_mesh_object_receive,
+				sizeof(program_mesh_object_receive) / sizeof(program_mesh_object_receive[0]));
 	}
 	else if (shade)
 	{
@@ -1820,10 +1944,14 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	/* (build 98) polished metal's mirror, and the dynamic lights that reach the part */
 	if (mesh->gloss_set && mesh->texture && !mesh->texture->linear && mesh->kind != XR_MESH_SKINNED && !shade)
 		gloss_pass(mesh, formats, offsets, lit, fog != XR_FOG_NONE);
+	if (mesh->shine_set && shade && !(mesh->texture && mesh->texture->linear) && mesh->blend == XR_BLEND_OPAQUE)
+		object_gloss_pass(mesh, formats, offsets, fog != XR_FOG_NONE);
 	if (mesh->caster && xr_shadow_marking)
 		xr_shadows_note(mesh);
 	/* (with shadows: once the view's other shadows are done) */
-	if (mesh->lamps && xr_lamp_level_count && !(xr_lamp_shadows && xr_shadow_marking && mesh->blend == XR_BLEND_OPAQUE &&
+	if (mesh->lamps == 3 ? xr_lamp_count && mesh->texture && !mesh->texture->linear && !shade : 0)
+		lamp_passes(mesh, formats, offsets);
+	else if (mesh->lamps && xr_lamp_level_count && !(xr_lamp_shadows && xr_shadow_marking && mesh->blend == XR_BLEND_OPAQUE &&
 		sun_note_part(mesh)) && mesh->lamps == 1 && !xr_sun.on && mesh->texture && !mesh->texture->linear &&
 		mesh->kind != XR_MESH_SKINNED && !shade)
 		lamp_passes(mesh, formats, offsets);
@@ -1837,6 +1965,8 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	meshes.indices += mesh->index_count;
 	/* (h3_vbcopy.py) */
 	copy_draw_done();
+	if (mesh->lamp_close > 0.0f && xr_lamp_count && !mesh->lamp && !mesh->receive && !xr_sun.on)
+		lamp_close_passes(mesh);
 	return 1;
 }
 

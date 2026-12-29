@@ -350,7 +350,8 @@ stand, added to it (or taken from it), the depth tested and not written.
 - Dynamic lights (`HALO3_XBOX_DYNAMIC_LIGHTS`, 3 unless told, 0 none, 4 at most): the game's own list of lights (muzzle flashes, plasma,
   explosions, flares), the brightest at the eye first; each adds to the level's and the objects' surfaces in its reach,
   by the angle to the surface and its falling off. Of a level's part only the triangles in the light's box are drawn.
-- Stencil shadows (`HALO3_XBOX_SHADOWS=stencil`, off without it): the objects within 20 world units throw closed
+- Stencil shadows (the menu's Settings > Screen Settings > STENCIL SHADOWS, `src/xbox_shadows.c`; until somebody chooses there,
+  the disc's `HALO3_XBOX_SHADOWS=stencil`, off without it): the objects within 20 world units throw closed
   volumes a short way along the light of where they stand; the stencil counts them on the level's surfaces and one
   rectangle darkens those. The player's own body is not submitted in first person, so it throws none.
 
@@ -379,6 +380,35 @@ bright on, and the polish, for all eleven multiplayer levels, fitted against pic
 - Under the painted sky's lower edge, 8 degrees below the horizon (`xr_game_sky_panorama`), its last row was stretched
   downwards into stripes wherever a camera high up looked down past the land (Floodgate's cutscene). The picture is
   mirrored there now and gives way to the horizon's colour over 12 degrees.
+
+## Builds 109 and 110: the cutscenes
+
+A cutscene of Halo 3 has its own lamps, its own exposure for nearly every shot, and a film's curve over a picture of far more
+steps than 8 bits. This renderer draws the display's picture at once, so all of that is brought in at other places. Every
+cutscene was drawn at two or three moments of each shot and compared with the same moments of the original.
+
+- Lamps (`port_xbox_object_cut_lit` in `render_objects.cpp`, `render_objects_static_lighting.cpp`): the shot's lamps light
+  people and ships from where they stand; small ones, and those many times over white, are added over the part they reach.
+  `HALO3_XBOX_CUTSCENE_LAMPS`, `HALO3_XBOX_UNLIT_LOG=1` (what lights whom).
+- The exposure a script holds the camera at goes to the light, against the level's own (`xr_stops.h`).
+- Grades (`xr_grade.h`, the numbers in `xr_grades.h`): each shot's share of the level's light, of the air's glow and of the
+  people's light, a floor to take off and a gain a channel: two blended rectangles at most. `HALO3_XBOX_GRADES=0`: none.
+- Skies (`xr_moods.h`): a cutscene's own gradient, air, clouds and glow round the sun. The night's gradient is dithered and has
+  the stars drawn one by one (`HALO3_XBOX_STARS`).
+- The glow round what is bright (`xr_ao.h`, `HALO3_XBOX_BLOOM=0`: none), in cutscenes.
+- Shine (`HALO3_XBOX_SHINE=0`: none): visors and armour mirror a small cube the renderer makes for the place they are in: a wood,
+  a room or open land.
+- The second camera (`xr_screen.h`): Lord Hood, Truth and the laptop's Chief on the screens of a scene.
+- Trails, beams and light volumes (`xr_trails.h`, `contrails.cpp`), in play too: the game says where each is, a strip that
+  faces the eye is drawn. `HALO3_XBOX_STRIPS=0`: none.
+- Cortana's material and the glows of holograms and screens that have no picture of their colour (`render_mesh.cpp`).
+- A 16:9 cutscene keeps its whole width on a 4:3 screen (`HALO3_XBOX_CUTSCENE_WIDE`).
+- With stencil shadows on, a person is shadowed from the cutscene's lamps, and shades on round shapes are soft
+  (`HALO3_XBOX_SHADOWS`, a value with an "h" in it: hard edges).
+
+Test aids: `HALO3_PROBE_MAP`, `HALO3_PROBE_CUTSCENE=<script>,<zone set>/...` plays cutscenes one after another, and
+`HALO3_PROBE_HOLD=shots` stands still in every shot, once for each word of `HALO3_PROBE_PHASES` (n the picture, v without the
+grade, m those the cutscene lights in green).
 
 ## Textures: what `xr_bitmap.c` does with each Xbox 360 format
 

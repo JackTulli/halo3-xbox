@@ -127,6 +127,7 @@ struct xr_game_mesh
 	unsigned long nodes_serial;    /* changes with every submission of nodes */
 	/* the material (s_render_method_postprocess_definition) */
 	const void *texture_header;    /* its diffuse map's texture header; NULL for none */
+	long screen;                   /* (build 110) that map is the second camera's picture (xr_screen.h) */
 	float texture_transform[4];    /* that map's scale (u, v) and offset (u, v) */
 	long address_mode;             /* s_render_method_texture's: u in the low four bits, v in the next four */
 	long filter_mode;              /* its e_sampler_filter_mode */
@@ -206,6 +207,8 @@ struct xr_game_mesh
 	float object_sh[3][9];
 	float object_light_boost;
 	long first_person;
+	/* (build 110) 1: a cutscene lights this object itself (a person, a ship): the shot's own share for those (xr_grade.h) */
+	long cut_lit;
 	/* (build 85) a common shader's detail map (its default albedo is the base map times the detail map, four and a
 	half times over in linear light: twice over in the display's terms): its texture header (NULL: none), its
 	transform and its addressing; and its specular, added under the same light as the albedo (red, green, blue in
@@ -230,11 +233,21 @@ struct xr_game_mesh
 	green and blue each add, in the display's terms */
 	long channel_set;
 	float channel_colors[3][3];
+	/* (after build 108) an object's polish (a common shader with a cube map: armour, visors, guns): what it mirrors, in the
+	display's terms, seen from straight ahead and along it; what it gives back of a light at its highlight's middle; its
+	roughness; shine_mask 1: times the base map's alpha; shine_visor 1: it mirrors its surroundings as they are (a visor),
+	2 (build 110): dimly and as bright as the place it is in (the Monitor's shell, the Elites' armour) */
+	long shine_set, shine_mask, shine_visor;
+	long skin;                    /* (after build 108) a face or an arm: no hard edge anywhere on it */
+	float shine_mirror[2][3], shine_light[3], shine_rough;
 };
 
 void xr_game_draw_mesh(const struct xr_game_mesh *mesh);
 /* (build 87) the map now loaded (its header's name: deadlock, guardian, ...), for the sky dome's colours */
 void xr_game_set_map(const char *name);
+/* (build 110) the zone set the level is in: what visors mirror goes by it */
+void xr_game_set_zone(long zone);
+int xr_game_is_campaign(void);
 float xr_game_level_fog_light(int channel);
 float xr_game_level_fog_density(void);
 int xr_game_level_fog_toward_sun(void);
@@ -393,6 +406,7 @@ long xr_game_particle_limit(void);
 /* nonzero: one of the last frame's views could see a sprite of that half size there. xr_game_particle_spawn asks
 itself; the hook asks first, with a size no sprite exceeds, before it works anything out for a particle. */
 int xr_game_particle_in_view(const float *position, float size);
+int xr_game_particle_seen(const float *position, float size);
 /* a point and a direction of the camera's own space (forward, left, up) into the world, with the last frame's first
 view's camera: for a first person effect's particles. 0: no view has been drawn yet. */
 int xr_game_particle_from_camera(float *position, float *velocity);
@@ -403,6 +417,52 @@ void xr_game_particle_spawn(const struct xr_game_particle *particle, const struc
 game's clock in seconds. After the view's transparents; the window as the meshes' (xr_game_set_window). */
 void xr_game_particles_draw(const float *eye, const float *forward, const float *left, const float *up, float seconds);
 
+/* ---------- (build 110) trails, beams and light volumes (xr_trails.h), which the Xbox 360 kept on its GPU too */
+
+#define XR_GAME_STRIP_PLACES 13
+
+struct xr_game_strip_look
+{
+	const void *texture_header, *alpha_header, *palette_header;    /* as a particle's look */
+	long tag, kind, blend_mode, fogged;   /* kind: 0 a trail, 1 a beam, 2 a light volume */
+	int linear_base, linear_palette;
+	float tiling[2], scroll[2];           /* the texture's repeats a unit along and over the width; turns a second */
+	float fade_range, fade_cutoff;        /* world units from its start: nothing up to the second, all past both */
+	float acceleration[3];                /* a trail's points' */
+	/* a trail's point over its life, at XR_GAME_PARTICLE_SAMPLES ages */
+	float size[XR_GAME_PARTICLE_SAMPLES], alpha[XR_GAME_PARTICLE_SAMPLES], color[3][XR_GAME_PARTICLE_SAMPLES];
+	float row[XR_GAME_PARTICLE_SAMPLES], black[XR_GAME_PARTICLE_SAMPLES];
+};
+
+struct xr_game_trail_point
+{
+	unsigned long trail, look;            /* which trail it lengthens; its look's key */
+	float position[3], velocity[3];
+	float inverse_lifespan, length, size, start;   /* length: from the trail's start; start: added to the texture's place */
+	float color[4];
+	float alpha, intensity;               /* the whole trail's, as they are now */
+	long temporary;                       /* nonzero: the next one takes its place */
+};
+
+struct xr_game_strip
+{
+	unsigned long look;
+	long camera, reversed;                /* camera: in the camera's space (forward, left, up) */
+	float origin[3], way[3];
+	float offset, length, start;
+	float profiles, profile_length, brightness_ratio;   /* a light volume's: how many sprites it was made of, how long
+	                                      each is, and how bright they are seen from an end against from the side */
+	long count;                           /* places along it, evenly */
+	float width[XR_GAME_STRIP_PLACES], color[XR_GAME_STRIP_PLACES][4], row[XR_GAME_STRIP_PLACES], black[XR_GAME_STRIP_PLACES];
+};
+
+int xr_game_strip_wants_look(unsigned long key);
+void xr_game_trail_point(const struct xr_game_trail_point *point, const struct xr_game_strip_look *look);
+/* nonzero between a view's xr_game_particles_draw and its xr_game_strips_draw: the beams and light volumes are given then */
+int xr_game_strips_open(void);
+void xr_game_strip(const struct xr_game_strip *strip, const struct xr_game_strip_look *look);
+void xr_game_strips_draw(void);
+
 /* The view's screen effect, over what has been drawn of the view so far and before its interface: the game's
 render_objects_screen_effect_settings (eight channels: light intensity, primary and secondary hue, saturation,
 desaturation, brightness, exposure offset and bias; then the colour filter and the colour floor, three floats
@@ -411,6 +471,8 @@ each). The Xbox 360 applied them in its last full-screen pass as one colour matr
 brightness scales) and takes the floor off it, as two blended rectangles over the window last given to
 xr_game_set_window. Saturation and hue are not applied. */
 void xr_game_screen_filter(const float *channels, const float *filter, const float *floor);
+/* (build 110) the glow round what is bright, over the finished view */
+void xr_game_bloom(void);
 
 /* A level's sky as a gradient (HALO3_XBOX_SKY=gradient, the console's default; "model" draws the map's sky object,
 which the converted maps no longer carry): from the horizon's colour up to the zenith's, behind everything else of
@@ -424,10 +486,22 @@ HALO3_XBOX_SKY_HAZE: how much of the air lies before it (1: all of it) */
 void xr_game_sky_panorama(const void *texture_header);
 /* (build 108) the level's sun: its disc behind everything, after the sky; its lens flare over the finished view */
 void xr_game_sky_sun(void);
+/* (build 110) a cutscene's shot's share of the sky, after the sun (xr_grade.h) */
+void xr_game_sky_share(void);
 void xr_game_sun_flare(void);
+/* the glow of what burns thousands of units away */
+void xr_game_far_fire(const float *place);
+/* how bright smoke nobody gave a light is in the cutscene that plays (1: as it is) */
+float xr_game_cut_smoke(void);
 /* the gradient's colours for the sky object in view, before xr_game_sky_gradient: the zenith's in the high 16 bits, the
 horizon's in the low (5, 6 and 5 bits), 0 for the level's (the converter's --sky-dome: a level's skies differ) */
 void xr_game_sky_object_colors(unsigned long colors);
+
+/* (build 110) the second camera's view, for a screen in the scene (xr_screen.h): between the two calls everything drawn goes
+into its picture; begin 0: it is not to be drawn */
+int xr_game_screen_begin(void);
+void xr_game_screen_end(void);
+int xr_game_screen_ready(void);
 
 /* (build 84) The view's atmosphere (xr_fog.c), before its sky and meshes: the game's weighted atmosphere
 (populate_atmosphere_parameters) as 24 floats: the sun's colour (3), the sun light's direction (3), the distance's
@@ -460,7 +534,7 @@ float xr_game_lightmap_level(void);
 shots darken the level, its unlit surfaces, its sky and fog by a number of stops and turn their own lamps and the light
 they put on people up by as much (camera_fx_set_exposure). exposure: linear light
 (display: the same as the display shows it, exposure ^ (1 / 2.2)) */
-void xr_game_set_world_exposure(float exposure, float display);
+void xr_game_set_world_exposure(float exposure, float display, float glow);
 float xr_game_world_exposure(void);
 
 /* The view and projection for the meshes that follow (render_setup_window):

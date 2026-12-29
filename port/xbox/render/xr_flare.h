@@ -339,6 +339,46 @@ void xr_game_sky_sun(void)
 	flare_draw(flare.disc, flare.x, flare.y, sun->disc * 4.0f, flare_color(sun->color, through));
 }
 
+/* (build 110) what falls burning thousands of units away (xr_trails.h: the head of its trail) shines far over white on the
+Xbox 360, with a glow round it: here a white-hot point and that glow */
+void xr_game_far_fire(const float *place)
+{
+	const struct xr_viewport *viewport = xr_viewport();
+	const float *eye = xr_view_eye();
+	float way[3], ahead = 0.0f, across = 0.0f, up = 0.0f, distance, size;
+	int axis;
+
+	if (!xr_in_frame() || !sky_camera.set || !flare_ready() || viewport->right <= viewport->left || viewport->bottom <= viewport->top)
+		return;
+	for (axis = 0; axis < 3; axis++)
+	{
+		way[axis] = place[axis] - eye[axis];
+		ahead += way[axis] * sky_camera.forward[axis];
+		across += way[axis] * sky_camera.right[axis];
+		up += way[axis] * sky_camera.up[axis];
+	}
+	distance = (float)sqrt((double)(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]));
+	if (distance < 900.0f || ahead < 0.2f * distance)
+		return;
+	size = 1500.0f / distance;
+	size = size > 1.6f ? 1.6f : size < 0.5f ? 0.5f : size;
+	flare.pixels_x = (float)(viewport->right - viewport->left) * 0.5f * 0.0174532925f / sky_camera.tan_x;
+	flare.pixels_y = (float)(viewport->bottom - viewport->top) * 0.5f * 0.0174532925f / sky_camera.tan_y;
+	across /= ahead * sky_camera.tan_x;
+	up /= ahead * sky_camera.tan_y;
+	if (port_xbox_getenv("HALO3_XBOX_STRIPS_DEBUG"))
+	{
+		static int told;
+
+		if (told++ < 80)
+			xr_log("a far fire %ld units away at %ld %ld/100, a degree is %ld/100 pixels", (long)distance, (long)(across * 100.0f), (long)(up * 100.0f),
+				(long)(flare.pixels_x * 100.0f));
+	}
+	flare_draw(flare.glow, across, up, 3.4f * size, 0xFF9A3C10UL);
+	flare_draw(flare.glow, across, up, 1.1f * size, 0xFFFF8A38UL);
+	flare_draw(flare.disc, across, up, 0.55f * size, 0xFFFFF0D0UL);
+}
+
 void xr_game_sun_flare(void)
 {
 	/* the ghosts: how far along the way from the sun through the picture's middle (1 there), radius (degrees), strength */

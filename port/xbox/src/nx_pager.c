@@ -2078,6 +2078,12 @@ unsigned long xbox_pager_tags_converted(void)
 			pager_map, (xbox_demand_pool_growth() & ~0xFFFFUL) / 1024, memory_bytes / 1024);
 		nx_print(text);
 	}
+	/* (build 110) The Storm between its factories (zone set 3): its pictures and geometry are 0.9 MB more than the page cache's
+	memory had, and three pictures (937 KB) stayed out. 832 KB of what is given back here lie next to that memory and join it:
+	one of 254 KB is still out. (2 MB in place of 1.5 joined no more.) The memory build 98 gave the frames is more than this
+	level reads. */
+	if (large_paging && strstr(pager_map, "040_voi") && memory_bytes > 0x01600000UL)
+		memory_bytes -= 0x180000UL;
 	if (memory_bytes < (block_frames << 12) + 0x10000UL)
 		memory_bytes = (block_frames << 12) + 0x10000UL;
 	/* (with the split the hole starts at most the frames' most below the extra addresses: the swap file's ids) */

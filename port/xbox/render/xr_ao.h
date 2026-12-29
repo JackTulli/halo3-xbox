@@ -99,10 +99,46 @@ static void ao_wrap(struct xr_texture *texture, unsigned long physical, unsigned
 	texture->in_use = 1;
 }
 
-static int ao_ready(void)
+/* the three half-size pictures, for the occlusion and the shadows' smoothing */
+static int ao_pictures(void)
 {
+	static int tried;
 	unsigned long width, height, pitch, bytes, physical, index, total = 0, left = 0;
 	unsigned char *memory;
+
+	if (tried)
+		return tried > 0;
+	tried = -1;
+	xr_screen_size(&width, &height, &pitch);
+	ao.width = width / 2;
+	ao.height = height / 2;
+	ao.pitch = (ao.width * 4 + 63UL) & ~63UL;
+	bytes = (ao.pitch * ao.height + 4095UL) & ~4095UL;
+	/* (the rest of the game's memory comes first) */
+	xbox_memory_numbers(&total, &left);
+	if (left < 3 * bytes + (xr_sun.on ? AO_MEMORY_LEFT / 4 : AO_MEMORY_LEFT))
+	{
+		xr_log("half-size pictures: too little memory (%lu KB free, %lu KB for them)", left / 1024, 3 * bytes / 1024);
+		return 0;
+	}
+	memory = nx_physical_alloc(3 * bytes, 0xffffffffUL, 4096, PAGE_READWRITE);
+	physical = memory ? xr_physical_run(memory, 3 * bytes) : 0;
+	if (!physical)
+	{
+		if (memory)
+			nx_physical_free(memory);
+		xr_log("half-size pictures: no room for them (%lu KB)", 3 * bytes / 1024);
+		return 0;
+	}
+	for (index = 0; index < 3; index++)
+		ao_wrap(&ao.picture[index], physical + index * bytes, ao.width, ao.height, ao.pitch, 0x12UL);
+	tried = 1;
+	return 1;
+}
+
+static int ao_ready(void)
+{
+	unsigned long width, height, pitch, index;
 
 	if (ao.setting < 0)
 	{
@@ -113,39 +149,26 @@ static int ao_ready(void)
 	if (!ao.setting || ao.tried)
 		return ao.setting && ao.tried > 0;
 	ao.tried = -1;
-	xr_screen_size(&width, &height, &pitch);
-	ao.width = width / 2;
-	ao.height = height / 2;
-	ao.pitch = (ao.width * 4 + 63UL) & ~63UL;
-	bytes = (ao.pitch * ao.height + 4095UL) & ~4095UL;
-	/* (a compressed depth buffer cannot be read as a picture; and the rest of the game's memory comes first) */
-	xbox_memory_numbers(&total, &left);
-	if (nx_gpu_depth_tiled() || left < 3 * bytes + (xr_sun.on ? AO_MEMORY_LEFT / 4 : AO_MEMORY_LEFT))
+	if (nx_gpu_depth_tiled() || !ao_pictures())
 	{
-		xr_log("ambient occlusion: off: %s (%lu KB free, %lu KB for it)", nx_gpu_depth_tiled() ? "the depth buffer is compressed" :
-			"too little memory", left / 1024, 3 * bytes / 1024);
+		xr_log("ambient occlusion: off%s", nx_gpu_depth_tiled() ? ": the depth buffer is compressed" : "");
 		return 0;
 	}
-	memory = nx_physical_alloc(3 * bytes, 0xffffffffUL, 4096, PAGE_READWRITE);
-	physical = memory ? xr_physical_run(memory, 3 * bytes) : 0;
-	for (index = 0; physical && index < 4; index++)
+	for (index = 0; index < 4; index++)
+	{
 		if (!(ao.table[index >> 1][index & 1] = ao_table((int)(index >> 1), (int)(index & 1))))
-			physical = 0;
-	if (!physical)
-	{
-		if (memory)
-			nx_physical_free(memory);
-		xr_log("ambient occlusion: no room for it (%lu KB and its tables)", 3 * bytes / 1024);
-		return 0;
+		{
+			xr_log("ambient occlusion: no room for its tables");
+			return 0;
+		}
 	}
-	for (index = 0; index < 3; index++)
-		ao_wrap(&ao.picture[index], physical + index * bytes, ao.width, ao.height, ao.pitch, 0x12UL);
+	xr_screen_size(&width, &height, &pitch);
 	/* red, green, blue, alpha from the word's top down: green and blue are the depth's middle and low bytes; and alpha, red
 	from the top: its high and middle ones */
 	ao_wrap(&ao.depth[0], xr_depth_buffer(), width, height, pitch, 0x12UL);
 	ao_wrap(&ao.depth[1], xr_depth_buffer(), width, height, pitch, 0x41UL);
 	ao.tried = 1;
-	xr_log("ambient occlusion: %lu by %lu, %lu KB (HALO3_XBOX_AO)", ao.width, ao.height, (3 * bytes + 384UL * 1024UL) / 1024);
+	xr_log("ambient occlusion: %lu by %lu, %lu KB (HALO3_XBOX_AO)", ao.width, ao.height, (3 * ao.pitch * ao.height + 384UL * 1024UL) / 1024);
 	return 1;
 }
 
@@ -282,6 +305,191 @@ static void ao_draw(void)
 		0.5f * (float)viewport->top, 0.5f);
 	for (which = 1; which < 4; which++)
 		xr_state_texture((unsigned long)which, NULL, 0, 0, 0);
+}
+
+/* (after build 108) The shadows' edges. The stencil's are as hard as knives, which on a face looked like shards of
+something broken. The shadows are drawn into the frame's alpha instead, how much of the light they leave, and that is
+taken down to half the size, smoothed with a cross that is turned a little, and multiplies the picture. */
+static int soft_ready(void)
+{
+	static int wanted = -1;
+
+	if (wanted < 0)
+	{
+		const char *text = port_xbox_getenv("HALO3_XBOX_SHADOWS");
+
+		wanted = !(text && (text[0] == 'h' || text[0] == 'H'));
+	}
+	return wanted && !xr_sun.on && !xbox_probe('h') && ao_pictures();
+}
+
+static void soft_draw(void)
+{
+	/* four readings' middle: of their alpha, and of their colour */
+	static const unsigned long middle[2][3][4] =
+	{
+		{
+			{ 0x18201920UL, 0x00000000UL, 0x00030C00UL, 0x00000000UL },
+			{ 0x1A201B20UL, 0x00000000UL, 0x00030D00UL, 0x00000000UL },
+			{ 0x0C200D20UL, 0x30300000UL, 0x00030C00UL, 0x000000C0UL },
+		},
+		{
+			{ 0x08200920UL, 0x00000000UL, 0x00030C00UL, 0x00000000UL },
+			{ 0x0A200B20UL, 0x00000000UL, 0x00030D00UL, 0x00000000UL },
+			{ 0x0C200D20UL, 0x30300000UL, 0x00030C00UL, 0x000000C0UL },
+		},
+	};
+	const struct xr_viewport *viewport = xr_viewport();
+	const long left = viewport->left / 2, top = viewport->top / 2, right = viewport->right / 2, bottom = viewport->bottom / 2;
+	struct xr_texture frame;
+	unsigned long width, height, pitch;
+	int which;
+
+	if (right - left < 16 || bottom - top < 16)
+		return;
+	xr_screen_size(&width, &height, &pitch);
+	ao_wrap(&frame, nx_gpu_back_buffer(), width, height, pitch, 0x12UL);
+	xr_state_immediate_vertices();
+	xr_state_stencil(XR_STENCIL_OFF);
+	xr_state_depth(XR_DEPTH_OFF);
+	xr_state_cull(XR_CULL_NONE);
+	xr_state_alpha_test(-1);
+	xr_state_fog(XR_FOG_NONE, 0);
+	xr_state_blend(XR_BLEND_OPAQUE);
+	/* half the size: the middle of sixteen */
+	xr_state_render_target(ao.picture[0].physical, ao.width, ao.height, ao.pitch);
+	ao_program(-1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f);
+	for (which = 0; which < 4; which++)
+		xr_state_texture((unsigned long)which, &frame, XR_FILTER_LINEAR, XR_ADDRESS_CLAMP, XR_ADDRESS_CLAMP);
+	xr_state_combiners(0xA24UL, 3, middle[0], 0x0000000CUL, 0x00001C80UL);
+	ao_quad(left, top, right, bottom, 2.0f * (float)left + 1.0f, 2.0f * (float)top + 1.0f, 2.0f);
+	/* smoothed */
+	xr_state_render_target(ao.picture[1].physical, ao.width, ao.height, ao.pitch);
+	ao_program(1.5f, 0.5f, -0.5f, 1.5f, -1.5f, -0.5f, 0.5f, -1.5f);
+	for (which = 0; which < 4; which++)
+		xr_state_texture((unsigned long)which, &ao.picture[0], XR_FILTER_LINEAR, XR_ADDRESS_CLAMP, XR_ADDRESS_CLAMP);
+	xr_state_combiners(0xA25UL, 3, middle[1], 0x0000000CUL, 0x00001C80UL);
+	ao_quad(left, top, right, bottom, (float)left + 0.5f, (float)top + 0.5f, 1.0f);
+	/* over the frame */
+	xr_state_render_target(0, 0, 0, 0);
+	xr_state_blend(XR_BLEND_MULTIPLY);
+	ao_program(-0.75f, -0.75f, 0.75f, -0.75f, -0.75f, 0.75f, 0.75f, 0.75f);
+	for (which = 0; which < 4; which++)
+		xr_state_texture((unsigned long)which, &ao.picture[1], XR_FILTER_LINEAR, XR_ADDRESS_CLAMP, XR_ADDRESS_CLAMP);
+	xr_state_combiners(0xA25UL, 3, middle[1], 0x0000000CUL, 0x00001C80UL);
+	ao_quad(viewport->left, viewport->top, viewport->right, viewport->bottom, 0.5f * (float)viewport->left + 0.25f,
+		0.5f * (float)viewport->top + 0.25f, 0.5f);
+	for (which = 1; which < 4; which++)
+		xr_state_texture((unsigned long)which, NULL, 0, 0, 0);
+}
+
+/* ---------- (build 110) the glow round what is bright. The Xbox 360 took what was brighter than a level out of its picture,
+smoothed it far out and added it back: every lamp, screen, hologram and white uniform of its cutscenes stands in a haze of
+its own light. The same here from the finished frame, at a quarter of its size: what is over a level (C0) times four, four
+smoothings, added over the view. */
+#define BLOOM_PASSES 4
+
+static struct
+{
+	int tried;
+	unsigned long width, height;
+	struct xr_texture picture[2];
+} bloom;
+
+static int bloom_ready(void)
+{
+	unsigned long width, height, pitch, bytes, physical;
+	unsigned char *memory;
+
+	if (bloom.tried)
+		return bloom.tried > 0;
+	bloom.tried = -1;
+	xr_screen_size(&width, &height, &pitch);
+	bloom.width = width / 4;
+	bloom.height = height / 4;
+	pitch = (bloom.width * 4 + 63UL) & ~63UL;
+	bytes = (pitch * bloom.height + 4095UL) & ~4095UL;
+	memory = nx_physical_alloc(2 * bytes, 0xffffffffUL, 4096, PAGE_READWRITE);
+	physical = memory ? xr_physical_run(memory, 2 * bytes) : 0;
+	if (!physical)
+	{
+		if (memory)
+			nx_physical_free(memory);
+		xr_log("glow: no room for its pictures (%lu KB)", 2 * bytes / 1024);
+		return 0;
+	}
+	ao_wrap(&bloom.picture[0], physical, bloom.width, bloom.height, pitch, 0x12UL);
+	ao_wrap(&bloom.picture[1], physical + bytes, bloom.width, bloom.height, pitch, 0x12UL);
+	bloom.tried = 1;
+	xr_log("glow: %lu by %lu, %lu KB (HALO3_XBOX_BLOOM)", bloom.width, bloom.height, 2 * bytes / 1024);
+	return 1;
+}
+
+/* level: what is darker does not glow; strength: how much of the glow is added (each 0xRRGGBB) */
+void xr_bloom_draw(unsigned long level, unsigned long strength)
+{
+	static const unsigned long bright[4][4] =
+	{
+		{ 0x08200920UL, 0x00000000UL, 0x00030C00UL, 0x00000000UL },
+		{ 0x0A200B20UL, 0x00000000UL, 0x00030D00UL, 0x00000000UL },
+		{ 0x0C200D20UL, 0x00000000UL, 0x00030C00UL, 0x00000000UL },
+		{ 0x0C20E120UL, 0x30300000UL, 0x00020C00UL, 0x000000C0UL },
+	};
+	static const unsigned long middle[3][4] =
+	{
+		{ 0x08200920UL, 0x00000000UL, 0x00030C00UL, 0x00000000UL },
+		{ 0x0A200B20UL, 0x00000000UL, 0x00030D00UL, 0x00000000UL },
+		{ 0x0C200D20UL, 0x30300000UL, 0x00030C00UL, 0x000000C0UL },
+	};
+	static const unsigned long added[1][4] = { { 0x08010000UL, 0x30300000UL, 0x00000C00UL, 0x000000C0UL } };
+	const struct xr_viewport *viewport = xr_viewport();
+	const long left = viewport->left / 4, top = viewport->top / 4, right = viewport->right / 4, bottom = viewport->bottom / 4;
+	struct xr_texture frame;
+	unsigned long width, height, pitch;
+	int which, pass;
+
+	if (!xr_in_frame() || right - left < 16 || bottom - top < 16 || !bloom_ready())
+		return;
+	xr_screen_size(&width, &height, &pitch);
+	ao_wrap(&frame, nx_gpu_back_buffer(), width, height, pitch, 0x12UL);
+	xr_state_immediate_vertices();
+	xr_state_stencil(XR_STENCIL_OFF);
+	xr_state_depth(XR_DEPTH_OFF);
+	xr_state_cull(XR_CULL_NONE);
+	xr_state_alpha_test(-1);
+	xr_state_fog(XR_FOG_NONE, 0);
+	xr_state_blend(XR_BLEND_OPAQUE);
+	/* a quarter of the size: the middle of sixteen, what is over the level */
+	xr_state_render_target(bloom.picture[0].physical, bloom.width, bloom.height, bloom.picture[0].pitch);
+	ao_program(-1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f);
+	for (which = 0; which < 4; which++)
+		xr_state_texture((unsigned long)which, &frame, XR_FILTER_LINEAR, XR_ADDRESS_CLAMP, XR_ADDRESS_CLAMP);
+	xr_state_combiners(0xA44UL, 4, bright, 0x0000000CUL, 0x00001C80UL);
+	xr_state_combiner_factors(level, 0UL);
+	ao_quad(left, top, right, bottom, 4.0f * (float)left + 2.0f, 4.0f * (float)top + 2.0f, 4.0f);
+	/* wider and wider crosses */
+	for (pass = 0; pass < BLOOM_PASSES; pass++)
+	{
+		const float way = (float)pass + 0.5f;
+
+		xr_state_render_target(bloom.picture[~pass & 1].physical, bloom.width, bloom.height, bloom.picture[0].pitch);
+		ao_program(-way, -way, way, -way, -way, way, way, way);
+		for (which = 0; which < 4; which++)
+			xr_state_texture((unsigned long)which, &bloom.picture[pass & 1], XR_FILTER_LINEAR, XR_ADDRESS_CLAMP, XR_ADDRESS_CLAMP);
+		xr_state_combiners(0xA46UL, 3, middle, 0x0000000CUL, 0x00001C80UL);
+		ao_quad(left, top, right, bottom, (float)left + 0.5f, (float)top + 0.5f, 1.0f);
+	}
+	/* over the view */
+	for (which = 1; which < 4; which++)
+		xr_state_texture((unsigned long)which, NULL, 0, 0, 0);
+	xr_state_render_target(0, 0, 0, 0);
+	xr_state_blend(XR_BLEND_ADDITIVE);
+	ao_program(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+	xr_state_texture(0, &bloom.picture[BLOOM_PASSES & 1], XR_FILTER_LINEAR, XR_ADDRESS_CLAMP, XR_ADDRESS_CLAMP);
+	xr_state_combiners(0xA45UL, 1, added, 0x0000000CUL, 0x00001C80UL);
+	xr_state_combiner_factors(strength, 0UL);
+	ao_quad(viewport->left, viewport->top, viewport->right, viewport->bottom, 0.25f * (float)viewport->left + 0.125f,
+		0.25f * (float)viewport->top + 0.125f, 0.25f);
 }
 
 /* a view with a level in it begins */

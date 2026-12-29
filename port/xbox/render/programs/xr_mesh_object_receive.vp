@@ -1,0 +1,45 @@
+!!VP1.1
+# XR_MESH_OBJECT_RECEIVE.VP
+#
+# (after build 108) An object's part drawn again over itself where a shadow falls on it (xr_shadows.h, shadow_receive): how much
+# of its light is left without the light the shadow comes from. Up to the normal it is xr_mesh_shaded.vp, instruction for
+# instruction, so the depths are equal.
+#
+# c[65]            the light's strength facing it over all the other light there, and a one
+# c[66]            2, -1, 1 (the normal's bytes as 0 to 1 to -1 to 1; a one)
+# c[67]            toward the light, one long
+SLT R1, v[OPOS], c[80].w;
+MAD R0, R1, c[82], v[OPOS];
+MUL R0, R0, c[83];
+ADD R0, R0, c[84];
+DP4 R2.x, R0, c[89];
+DP4 R2.y, R0, c[90];
+DP4 R2.z, R0, c[91];
+MOV R2.w, R0.w;
+DP4 R3.x, R2, c[76];
+DP4 R3.y, R2, c[77];
+DP4 R3.z, R2, c[78];
+DP4 R3.w, R2, c[79];
+MUL R3.xyz, R3, c[80];
+RCC R1.x, R3.w;
+MAD o[HPOS].xyz, R3, R1.x, c[81];
+MOV o[HPOS].w, R3.w;
+SLT R1, v[TEX0], c[80].w;
+MAD R0, R1, c[85], v[TEX0];
+MUL R0, R0, c[86];
+ADD o[TEX0], R0, c[87];
+MAD R4, v[TEX2], c[66].x, c[66].y;
+DP3 R5.x, R4, c[89];
+DP3 R5.y, R4, c[90];
+DP3 R5.z, R4, c[91];
+DP3 R5.w, R5, R5;
+RSQ R5.w, R5.w;
+MUL R5.xyz, R5, R5.w;
+# the light that is left over the light there is: 1 / (1 + c[65].x * the normal along the light), and its square root for the
+# display's terms, the one step RSQ makes of it
+DP3 R8.x, R5, c[67];
+MAX R8.x, R8.x, c[80].w;
+MAD R8.x, R8.x, c[65].x, c[65].y;
+RSQ R9.x, R8.x;
+MOV o[COL0], R9.x;
+END

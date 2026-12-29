@@ -8,6 +8,9 @@
 #include "cutscene/cinematic_globals_types.h"
 #include <string.h>
 #include "objects/objects.h"
+#include "camera/observer.h"
+#include "camera/observer_globals_types.h"
+#include <math.h>
 #include "objects/object_material_types.h"
 #include "units/units.h"
 #include "cseries/cseries.h"
@@ -379,6 +382,95 @@ int visibility_render_objects_compute_lod(long object_index, int view_index, con
 }
 
 
+// (build 110; a test setting) HALO3_PROBE_OBJECT=894,...: the objects of these definitions (their tags' numbers): where
+// they stand and whether they may be seen
+static long port_xbox_object_wanted[8], port_xbox_object_wanted_count;
+extern "C" void port_xbox_object_log()
+{
+    static long read;
+    long *wanted = port_xbox_object_wanted;
+    long &count = port_xbox_object_wanted_count;
+    if (!read)
+    {
+        read = 1;
+        const char *text = port_xbox_getenv("HALO3_PROBE_OBJECT");
+        for (count = 0; text && *text && count < 8;)
+        {
+            char *end;
+            wanted[count] = (long)strtoul(text, &end, 16);
+            if (end == text)
+                break;
+            count++;
+            text = *end == ',' ? end + 1 : end;
+        }
+    }
+    if (count == 0 || !object_header_data)
+        return;
+    for (long index = data_next_index(object_header_data, NONE); index != NONE; index = data_next_index(object_header_data, index))
+    {
+        const s_object_header *header = datum_get<s_object_header>(object_header_data, index);
+        const object_datum *object = header ? (const object_datum *)header->datum : 0;
+        for (long which = 0; object && which < count; which++)
+            if ((*(const long *)&object->definition_index & 0xFFFF) == wanted[which])
+            {
+                xr_log("object %lx of %lx: header flags %lx, cluster %ld, flags %08lx, %s, at (%ld %ld %ld), sphere (%ld %ld %ld) %ld, scale %ld/1000",
+                    index & 0xFFFF, wanted[which], (long)header->flags, (long)header->cluster_index, object->flags,
+                    object_is_hidden(index) ? "hidden" : "shown", (long)object->position.x, (long)object->position.y, (long)object->position.z,
+                    (long)object->bounding_sphere_center.x, (long)object->bounding_sphere_center.y, (long)object->bounding_sphere_center.z,
+                    (long)object->bounding_sphere_radius, (long)(object->scale * 1000.0f));
+                {
+                    const s_observer_result *camera = observer_try_and_get_camera(0);
+                    if (camera)
+                    {
+                        const float x = object->bounding_sphere_center.x - camera->position.x, y = object->bounding_sphere_center.y - camera->position.y,
+                            z = object->bounding_sphere_center.z - camera->position.z;
+                        const float distance = sqrtf(x * x + y * y + z * z);
+                        unsigned char fade[4] = { 0, 0, 0, 0 };
+                        render_object_compute_fade(index, distance, fade);
+                        xr_log("object   seen from (%ld %ld %ld), %ld hundredths away: fades %d %d %d, sphere %ld hundredths", (long)camera->position.x,
+                            (long)camera->position.y, (long)camera->position.z, (long)(distance * 100.0f), fade[0], fade[1], fade[2],
+                            (long)(object->bounding_sphere_radius * 100.0f));
+                    }
+                }
+                for (long parent = object->parent; parent != NONE;)
+                {
+                    const s_object_header *above = datum_get<s_object_header>(object_header_data, parent);
+                    const object_datum *holder = above ? (const object_datum *)above->datum : 0;
+                    if (!holder)
+                        break;
+                    xr_log("object   hangs on %lx, a %lx: header flags %lx, cluster %ld, flags %08lx, %s, at (%ld %ld %ld)", parent & 0xFFFF,
+                        *(const long *)&holder->definition_index & 0xFFFF, (long)above->flags, (long)above->cluster_index, holder->flags,
+                        object_is_hidden(parent) ? "hidden" : "shown", (long)holder->position.x, (long)holder->position.y, (long)holder->position.z);
+                    parent = holder->parent;
+                }
+            }
+    }
+}
+
+// (the first time and then now and again that one of them is asked for its drawing)
+static void port_xbox_object_reached(long object_index, float distance)
+{
+    static long told;
+    if (!port_xbox_object_wanted_count)
+        return;
+    const object_datum *object = (const object_datum *)datum_get<s_object_header>(object_header_data, object_index)->datum;
+    for (long which = 0; which < port_xbox_object_wanted_count; which++)
+        if ((*(const long *)&object->definition_index & 0xFFFF) == port_xbox_object_wanted[which] && told++ % 97 == 0)
+            xr_log("object   %lx is asked for its drawing, %ld hundredths away", object_index & 0xFFFF, (long)(distance * 100.0f));
+}
+
+extern "C" void port_xbox_object_submitted(long object_index, long setup, long camouflage, long instance, long parts, long meshes, long first)
+{
+    static long told;
+    if (!port_xbox_object_wanted_count)
+        return;
+    const object_datum *object = (const object_datum *)datum_get<s_object_header>(object_header_data, object_index)->datum;
+    for (long which = 0; which < port_xbox_object_wanted_count; which++)
+        if ((*(const long *)&object->definition_index & 0xFFFF) == port_xbox_object_wanted[which] && told++ % 61 == 0)
+            xr_log("object   %lx submitted: setup flags %lx, camouflage %ld, instance %ld, its parts %ld, meshes %ld, first %ld", object_index & 0xFFFF,
+                setup, camouflage, instance, parts, meshes, first);
+}
+
 // @address 0x2ffbb8 visibility_render_objects_compute_lod_and_zsort
 extern "C" bool visibility_render_objects_compute_lod_and_zsort(long object_index, float distance, long view_index,
     s_render_object_info *info, signed char previous_lod, signed char *lod)
@@ -387,6 +479,7 @@ extern "C" bool visibility_render_objects_compute_lod_and_zsort(long object_inde
     bool visible = false;
     if (!object_is_hidden(object_index))
         visible = true;
+    port_xbox_object_reached(object_index, distance);
     if (visible)
     {
         const object_datum *object = (const object_datum *)datum_get<s_object_header>(object_header_data, object_index)->datum;

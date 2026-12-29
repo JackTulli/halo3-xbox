@@ -1786,6 +1786,9 @@ struct xr_game_particle
 };
 extern "C" long xr_game_particle_limit(void);
 extern "C" int xr_game_particle_in_view(const float *position, float size);
+extern "C" int xr_game_particle_seen(const float *position, float size);
+extern "C" float xr_game_cut_smoke(void);
+extern "C" int xr_game_particle_seen(const float *position, float size);
 extern "C" int xr_game_particle_from_camera(float *position, float *velocity);
 extern "C" int xr_game_particle_wants_look(unsigned long key);
 extern "C" void xr_game_particle_spawn(const struct xr_game_particle *particle, const struct xr_game_particle_look *look);
@@ -2079,7 +2082,9 @@ static void port_xbox_particle_queue(const s_particle_emitter_gpu_block *referen
     }
     // (nothing more is worked out for a particle no view could see, whatever its size turns out to be: three world
     // units is more than any sprite's)
-    if (!xr_game_particle_in_view(spawn.position, 3.0f))
+    // (build 110) but for what is very far away, of which the size is asked below
+    const int seen = xr_game_particle_seen(spawn.position, 3.0f);
+    if (!seen)
         return;
     const c_particle_definition *definition = TAG_GET('prt3', c_particle_definition, definition_index);
     // (particle models, the 3D debris, are not sprites)
@@ -2098,12 +2103,15 @@ static void port_xbox_particle_queue(const s_particle_emitter_gpu_block *referen
     spawn.color[2] = particle->m_color.rgb.blue;
     // (the particle's own alpha is no opacity: c_particle_definition::initialize_particle starts it at nothing and adds
     // the lightmap tint's alpha to it, for the Xbox 360's shader; the opacity is all in the tags' alpha functions)
-    spawn.color[3] = 1.0f;
+    // (build 110) but for a fire thousands of units away, which the Xbox 360 drew many times over white, with a glow round it
+    spawn.color[3] = seen < 0 ? 3.0f : 1.0f;
     // (a tint from the lightmap where the game has no light probe to give, as on this console so far, is black: the
     // particle is drawn untinted instead)
     if (spawn.color[0] + spawn.color[1] + spawn.color[2] < 0.01f)
-        spawn.color[0] = spawn.color[1] = spawn.color[2] = 1.0f;
-    else if (spawn.color[0] != 1.0f || spawn.color[1] != 1.0f || spawn.color[2] != 1.0f)
+        spawn.color[0] = spawn.color[1] = spawn.color[2] = seen < 0 ? 1.0f : xr_game_cut_smoke();
+    else if (spawn.color[0] == 1.0f && spawn.color[1] == 1.0f && spawn.color[2] == 1.0f)
+        spawn.color[0] = spawn.color[1] = spawn.color[2] = seen < 0 ? 1.0f : xr_game_cut_smoke();
+    else
     {
         // (build 105) the light where it was born: the game keeps what is over white as a power of two in the alpha
         const float power = particle->m_color.alpha;
@@ -2125,8 +2133,11 @@ static void port_xbox_particle_queue(const s_particle_emitter_gpu_block *referen
     spawn.size = port_xbox_particle_value(port_xbox_particle_property(emitter_definition, k_port_xbox_particle_size), &states);
     spawn.rotation = port_xbox_particle_value(port_xbox_particle_property(emitter_definition, k_port_xbox_particle_rotation), &states) * 6.2831853f;
     spawn.frame = definition->m_frame_index.is_constant_over_time() ? port_xbox_particle_value(&definition->m_frame_index, &states) : -1.0f;
-    if (!(spawn.size > 0.0f) || !(spawn.inverse_lifespan > 0.0f))
+    if (!(spawn.size > 0.0f) || !(spawn.inverse_lifespan > 0.0f) ||
+        (seen < 0 && !xr_game_particle_in_view(spawn.position, 2.0f * spawn.size)))
         return;
+    if (seen < 0)
+        spawn.size *= 1.7f;
     if (xr_game_particle_wants_look(spawn.key))
     {
         static xr_game_particle_look look;   // (large, and this runs on one thread: the emitters' update)

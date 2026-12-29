@@ -3,11 +3,13 @@
 //
 // xr_mesh_lamp.vp for a skinned mesh (the realtime light, xr_sun.h): the position and the normal are
 // xr_mesh_skinned_sun.vp's to the bit; the constants c[65] to c[69] are xr_mesh_lamp.vp's.
+// (build 110) a second window's nodes begin at node_first: a corner's unused slots name node 0, below the table
 0x00000000, 0x0176001b, 0x09fe186c, 0x2f1007f8,
 0x00000000, 0x0096401b, 0x1436186c, 0x2f0007f8,
 0x00000000, 0x0056601b, 0x0436186c, 0x2f0007f8,
 0x00000000, 0x0076801b, 0x0436106c, 0x3f0007f8,
 0x00000000, 0x0097841b, 0x08001954, 0x3f4007f8,
+0x00000000, 0x0157801b, 0x45fe186c, 0x2f4007f8,
 0x00000000, 0x0020021b, 0x0836106c, 0x2f5007f8,
 0x00000000, 0x00f7801b, 0x5554186c, 0x287007f8,
 0x00000000, 0x0400001b, 0x08361001, 0xd07807f8,

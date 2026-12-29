@@ -3187,6 +3187,103 @@ static long main_probe_tour_volume_for(long zone_set)
     return begin;
 }
 
+// cutscene probe (build 110, a test aid): HALO3_PROBE_CUTSCENE=<script>[,<zone set>][/<script>...] ends the level's own scripts and plays
+// these cutscenes one after the other; the holds of nx_pace.c count from each one's first tick
+#include "hs/hs.h"
+#include "hs/hs_runtime.h"
+extern "C" void xbox_probe_scene(long number, long tick);
+extern "C" void xbox_probe_shot(long tick, long length);
+#include "camera/cinematic_scene_types.h"
+bool cinematic_in_progress();
+#include "cutscene/cinematic_new_globals_types.h"
+extern "C" void port_xbox_object_log();
+static void main_probe_cutscene_update()
+{
+    static long state = -1, zone, script, number;
+    static long since;
+    static bool begun;
+    static const char *next;
+    static char name[40];
+    char text[160];
+    if (state == -1) {
+        next = getenv("HALO3_PROBE_CUTSCENE");
+        state = next != 0 && *next ? 0 : 9;
+        if (state == 0)
+            xbox_probe_scene(0, 0);
+    }
+    if (state == 9 || global_scenario == 0 || !game_in_progress())
+        return;
+    const long time = game_time_get();
+    if (state == 0) {
+        if (time < 3)
+            return;
+        long length = 0;
+        while (*next && *next != ',' && *next != '/' && length < 38)
+            name[length++] = *next++;
+        name[length] = 0;
+        zone = -1;
+        if (*next == ',') {
+            zone = atol(++next);
+            while (*next && *next != '/')
+                next++;
+        }
+        if (*next == '/')
+            next++;
+        const s_hs_script_definition *scripts = (const s_hs_script_definition *)global_scenario->scripts.address;
+        for (script = global_scenario->scripts.count - 1; script >= 0; script--)
+            if (strncmp(scripts[script].name, name, 32) == 0)
+                break;
+        number++;
+        hs_scripting_kill_all_threads();
+        if (zone >= 0 && zone != global_zone_set_index)
+            main_switch_zone_set(zone);
+        csnzprintf(text, sizeof(text), "halo3-xbox: probe: cutscene %ld: %s, script %ld, zone set %ld (now %ld)\n", number, name, script, zone, global_zone_set_index);
+        nx_log_quiet(text);
+        since = time;
+        state = script >= 0 ? 1 : *next ? 0 : 9;
+        return;
+    }
+    if (state == 1) {
+        if (time - since < 10 || zone >= 0 && zone != global_zone_set_index && time - since < 900)
+            return;
+        const long thread = hs_runtime_script_begin((short)script, _hs_script_static, _hs_thread_type_script);
+        csnzprintf(text, sizeof(text), "halo3-xbox: probe: cutscene %ld begins at tick %ld, zone set %ld, thread %lx\n", number, time, global_zone_set_index, thread);
+        nx_log_quiet(text);
+        xbox_probe_scene(number, time);
+        since = time;
+        begun = false;
+        state = 2;
+        return;
+    }
+    // (the levels' own _debug scripts play their scene over and over: once is enough)
+    if (cinematic_in_progress())
+        begun = true;
+    {
+        static long scene_logged = -1, shot_logged = -1;
+        if (cinematic_new_globals && (cinematic_new_globals->scene_tag_index != scene_logged || cinematic_new_globals->current_shot != shot_logged)) {
+            scene_logged = cinematic_new_globals->scene_tag_index;
+            shot_logged = cinematic_new_globals->current_shot;
+            csnzprintf(text, sizeof(text), "halo3-xbox: probe: shot %ld tick %ld scene %lx shot %ld\n", number, time - since, scene_logged & 0xFFFF, shot_logged);
+            nx_log_quiet(text);
+            port_xbox_object_log();
+            if (scene_logged != -1 && cinematic_in_progress()) {
+                const s_cinematic_scene *playing = (const s_cinematic_scene *)tag_get('cisc', scene_logged);
+                if (shot_logged >= 0 && shot_logged < playing->shots.count)
+                    xbox_probe_shot(time, ((const hs_cinematic_shot *)playing->shots.address)[shot_logged].duration);
+            }
+        }
+    }
+    if (hs_find_thread_by_script((short)script) != -1 && (cinematic_in_progress() || !begun && time - since < 300))
+        return;
+    csnzprintf(text, sizeof(text), "halo3-xbox: probe: cutscene %ld over after %ld ticks\n", number, time - since);
+    nx_log_quiet(text);
+    xbox_probe_scene(0, 0);
+    hs_scripting_kill_all_threads();
+    state = *next ? 0 : 9;
+    if (state == 9)
+        nx_log_quiet("halo3-xbox: probe: all cutscenes played\n");
+}
+
 // tour v2: one stop per zone set (teleport into its volume + switch, save, revert)
 #include "objects/object_iterator.h"
 #include "objects/object_header_access.h"
@@ -3559,6 +3656,7 @@ void main_loop_process_global_state_changes()
     bool finished_seek;
 
     main_probe_tour_update();
+    main_probe_cutscene_update(); // port (build 110)
     main_probe_face_update();
     main_probe_camera_update(); // port (build 84)
     main_probe_game_won_update(); // port (night camp 01)

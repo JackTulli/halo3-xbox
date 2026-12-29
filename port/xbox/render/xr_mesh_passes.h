@@ -30,11 +30,30 @@ static struct
 	unsigned long next_way;        /* (part_range_of) the place given up next */
 	/* since the statistics were last read */
 	unsigned long gloss_draws, gloss_refused, lamp_draws, lamp_indices;
+	unsigned long object_gloss_draws;
 } passes;
 
 struct xr_lamp xr_lamps[XR_LAMP_MAXIMUM];
 int xr_lamp_count, xr_lamp_level_count;
 
+#include "xr_maths.h"
+
+static const unsigned long program_mesh_object_receive[] =
+{
+#include "programs/xr_mesh_object_receive.inl"
+};
+static const unsigned long program_mesh_skinned_receive[] =
+{
+#include "programs/xr_mesh_skinned_receive.inl"
+};
+static const unsigned long program_mesh_object_gloss[] =
+{
+#include "programs/xr_mesh_object_gloss.inl"
+};
+static const unsigned long program_mesh_skinned_gloss[] =
+{
+#include "programs/xr_mesh_skinned_gloss.inl"
+};
 static const unsigned long program_mesh_gloss[] =
 {
 #include "programs/xr_mesh_gloss.inl"
@@ -411,6 +430,361 @@ static void gloss_pass(const struct xr_mesh *mesh, const unsigned long *base_for
 	passes.gloss_draws++;
 }
 
+/* What a visor and armour mirror: a sky, a ground, and between them what stands round about, made up here from a few
+numbers for each kind of place (the original's cube maps are pictures of each level, 128 and 256 texels a side, and are not
+on the console's discs). Linear waves of a few lengths and leanings, multiplied, are uneven enough for trunks and leaves.
+xr_game.c says which place it is (xr_surroundings): how much of the sky the trees leave, and the three colours. */
+struct xr_surroundings xr_surroundings = { 0, 0, 0.0f, { 0.42f, 0.52f, 0.66f }, { 0.68f, 0.72f, 0.74f }, { 0.20f, 0.17f, 0.13f } };
+
+static float surroundings_wave(float a, float b, float c)
+{
+	/* (0 to 1, without a table: a smooth triangle wave) */
+	float t = a * 0.159155f + b * 0.5f + c;
+
+	t -= (float)(long)t;
+	if (t < 0.0f)
+		t += 1.0f;
+	t = t < 0.5f ? 2.0f * t : 2.0f - 2.0f * t;
+	return t * t * (3.0f - 2.0f * t);
+}
+
+/* (0 to 1) a smooth noise in space: the trees' outline against the sky */
+static float surroundings_noise(const float *d, float scale, float offset)
+{
+	long cell[3];
+	float part[3], sum = 0.0f;
+	int corner, axis;
+
+	for (axis = 0; axis < 3; axis++)
+	{
+		const float at = d[axis] * scale + offset;
+
+		cell[axis] = (long)at - (at < (float)(long)at);
+		part[axis] = at - (float)cell[axis];
+		part[axis] = part[axis] * part[axis] * (3.0f - 2.0f * part[axis]);
+	}
+	for (corner = 0; corner < 8; corner++)
+	{
+		unsigned long hash = (unsigned long)(cell[0] + (corner & 1)) * 374761393UL + (unsigned long)(cell[1] + (corner >> 1 & 1)) * 668265263UL +
+			(unsigned long)(cell[2] + (corner >> 2 & 1)) * 1274126177UL;
+		float share = 1.0f;
+
+		for (axis = 0; axis < 3; axis++)
+			share *= corner >> axis & 1 ? part[axis] : 1.0f - part[axis];
+		hash = (hash ^ hash >> 13) * 1103515245UL;
+		sum += share * (float)((hash ^ hash >> 16) & 0xFFFFUL) * (1.0f / 65536.0f);
+	}
+	return sum;
+}
+
+/* (build 110) a room twice as long as wide, seen from its middle: lamps in strips along its ceiling, pillars and dark panels
+with small lights along its walls, a doorway's light at one end, the lamps again on a floor that is worn smooth */
+static void surroundings_room(const struct xr_surroundings *place, const float *d, int halved, float *color)
+{
+	const float ax = d[0] < 0.0f ? -d[0] : d[0], ay = d[1] < 0.0f ? -d[1] : d[1], az = d[2] < 0.0f ? -d[2] : d[2];
+	const float to_x = 1.0f / (ax + 0.0001f), to_y = 1.9f / (ay + 0.0001f), to_z = (d[2] > 0.0f ? 0.75f : 0.62f) / (az + 0.0001f);
+	const float far = to_x < to_y ? (to_x < to_z ? to_x : to_z) : to_y < to_z ? to_y : to_z;
+	const float x = d[0] * far, y = d[1] * far, z = d[2] * far;
+	const float grain = surroundings_noise(d, 11.0f, 5.0f);
+	float wall, lamp = 0.0f, part;
+	int i;
+
+	if (far == to_z)
+	{
+		/* (two strips along the room, broken by its beams) */
+		const float strip = (x < 0.0f ? -x : x) - 0.42f, beam = surroundings_wave(9.0f * y, 0.0f, 0.0f);
+
+		part = 1.0f - (strip < 0.0f ? -strip : strip) * 11.0f;
+		lamp = part < 0.0f ? 0.0f : part;
+		lamp = beam > 0.25f ? (lamp > 0.35f ? 1.0f : lamp) : 0.0f;
+		if (d[2] < 0.0f)
+			lamp *= 0.22f;
+		wall = d[2] > 0.0f ? 0.35f + 0.25f * beam : 0.75f + 0.4f * grain;
+	}
+	else
+	{
+		const float along = far == to_x ? y : x * 1.3f, pillar = surroundings_wave(7.0f * along, 0.0f, 0.3f);
+
+		wall = (0.45f + 0.65f * pillar) * (0.7f + 0.5f * (z + 0.62f)) * (0.8f + 0.4f * grain);
+		/* (small lights in a band along the panels, and the doorway) */
+		if (z > 0.02f && z < 0.10f && pillar > 0.55f)
+			lamp = 0.65f;
+		if (far == to_y && d[1] > 0.0f && (x < 0.0f ? -x : x) < 0.34f && z < 0.35f)
+			lamp = 0.8f;
+	}
+	if (halved)
+		lamp *= 1.3f;
+	for (i = 0; i < 3; i++)
+	{
+		const float base = (far == to_z && d[2] < 0.0f ? place->ground[i] : place->horizon[i]) * wall;
+
+		color[i] = base + lamp * place->zenith[i];
+	}
+}
+
+/* (build 110) open land: clouds, a hazy sun with its glow, hills and buildings dark against the sky, uneven ground */
+static void surroundings_land(const struct xr_surroundings *place, const float *d, int halved, float *color)
+{
+	const float up = d[2], high = up < 0.0f ? 0.0f : up;
+	const float flat = 1.0f / (0.22f + (up < 0.0f ? -up : up)), at[3] = { d[0] * flat, d[1] * flat, 0.0f };
+	const float level = xr_sqrtf(d[0] * d[0] + d[1] * d[1]) + 0.0001f, round[3] = { d[0] / level, d[1] / level, 0.0f };
+	const float cloud = 0.65f * surroundings_noise(at, 1.7f, 9.0f) + 0.35f * surroundings_noise(at, 4.6f, 2.0f);
+	/* (the outline: blocks over a rolling line) */
+	const float block = surroundings_noise(round, 7.0f, 21.0f), roll = surroundings_noise(round, 2.1f, 5.0f);
+	const float line = place->cover * (0.05f + 0.34f * roll * roll + (block > 0.55f ? 0.16f : 0.0f));
+	/* (a sun at some way round, a third up) */
+	const float sun = 0.62f * d[0] + 0.70f * d[1] + 0.355f * d[2];
+	float glow = sun < 0.0f ? 0.0f : sun * sun, lit, stands = (line - up) * (halved ? 8.0f : 40.0f), under = -up * 9.0f;
+	int i;
+
+	glow *= glow;
+	glow *= glow;
+	lit = 0.35f * glow + (sun > 0.985f ? 1.0f : 0.0f);
+	stands = stands < 0.0f ? 0.0f : stands > 1.0f ? 1.0f : stands;
+	under = under < 0.0f ? 0.0f : under > 1.0f ? 1.0f : under;
+	for (i = 0; i < 3; i++)
+	{
+		float sky = place->horizon[i] + (place->zenith[i] - place->horizon[i]) * (high < 0.6f ? high / 0.6f : 1.0f);
+		const float dark = 0.30f * place->ground[i] + 0.12f * place->horizon[i];
+		const float ground = place->ground[i] * (0.45f + 0.9f * surroundings_noise(at, 2.6f, 14.0f)) * (1.0f + 0.55f * up);
+
+		sky += (cloud - 0.45f) * 0.55f * (0.35f + place->horizon[i]) + lit;
+		sky = sky < 0.0f ? 0.0f : sky;
+		sky = stands * (dark * (0.7f + 0.6f * block)) + (1.0f - stands) * sky;
+		color[i] = under * ground + (1.0f - under) * sky;
+	}
+}
+
+/* halved: how many times the picture is halved before the texture's largest level (armour's is a blur of it) */
+static void surroundings_fill(struct xr_texture *texture, unsigned long side, unsigned long levels, unsigned long halved)
+{
+	static unsigned long texels[64 * 64];
+	const struct xr_surroundings *place = &xr_surroundings;
+	unsigned long face, level, now, x, y;
+	int i;
+
+	for (face = 0; face < 6; face++)
+	{
+		for (y = 0; y < side; y++)
+		{
+			for (x = 0; x < side; x++)
+			{
+				const float s = ((float)x + 0.5f) * (2.0f / (float)side) - 1.0f, t = ((float)y + 0.5f) * (2.0f / (float)side) - 1.0f;
+				float d[3], length, round, up, trunk, leaves, gap, stand, sun = 0.0f;
+				unsigned long word = 0xFF000000UL;
+
+				switch (face)
+				{
+				case 0: d[0] = 1.0f; d[1] = -t; d[2] = -s; break;
+				case 1: d[0] = -1.0f; d[1] = -t; d[2] = s; break;
+				case 2: d[0] = s; d[1] = 1.0f; d[2] = t; break;
+				case 3: d[0] = s; d[1] = -1.0f; d[2] = -t; break;
+				case 4: d[0] = s; d[1] = -t; d[2] = 1.0f; break;
+				default: d[0] = -s; d[1] = -t; d[2] = -1.0f; break;
+				}
+				length = 1.0f / xr_sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+				d[0] *= length;
+				d[1] *= length;
+				d[2] *= length;
+				if (place->kind)
+				{
+					float color[3];
+
+					if (place->kind == 1)
+						surroundings_room(place, d, halved != 0, color);
+					else
+						surroundings_land(place, d, halved != 0, color);
+					for (i = 0; i < 3; i++)
+						word |= (unsigned long)((color[i] > 1.0f ? 1.0f : color[i]) * 255.0f + 0.5f) << (16 - 8 * i);
+					texels[y * side + x] = word;
+					continue;
+				}
+				up = d[2];
+				round = (float)xr_atan2((double)d[1], (double)d[0]);
+				/* trunks lean a little, each its own way, and end in the leaves; the leaves are thickest overhead */
+				trunk = surroundings_wave(9.0f * round, 0.7f * up + 0.35f * surroundings_wave(3.0f * round, up, 0.2f), 0.1f) *
+					(0.45f + 0.55f * surroundings_wave(4.0f * round, 0.4f * up, 0.63f));
+				leaves = 0.6f * surroundings_noise(d, 9.0f, 3.0f) + 0.4f * surroundings_noise(d, 21.0f, 0.0f);
+				/* how much of the sky is seen this way: open overhead, round about the crowns' outline before it, with a
+				sharp edge (a visor shows it as it is; armour's own maps blur it) */
+				gap = 0.0f;
+				if (up > 0.0f)
+					gap = 5.0f * (0.34f + 0.45f * up - 1.05f * surroundings_noise(d, 4.3f, 8.1f) - 0.75f * (leaves - 0.5f) -
+						0.25f * trunk * (1.0f - up));
+				gap = gap < 0.0f ? 0.0f : gap > 1.0f ? 1.0f : gap;
+				gap = 1.0f - place->cover * (1.0f - gap);
+				/* where the sun comes through the leaves: patches of it on the ground and the bushes (a visor's map only) */
+				if (!halved && place->cover > 0.0f)
+				{
+					sun = 4.5f * (surroundings_noise(d, 3.3f, 17.0f) + 0.35f * (leaves - 0.5f) - 0.55f);
+					sun = sun < 0.0f ? 0.0f : sun > 1.0f ? 1.0f : sun;
+				}
+				/* the ground begins under the horizon, what stands on it hides where */
+				stand = (up + 0.10f) * 5.0f;
+				stand = stand < 0.0f ? 0.0f : stand > 1.0f ? 1.0f : stand;
+				for (i = 0; i < 3; i++)
+				{
+					const float high = up < 0.0f ? 0.0f : up;
+					const float sky = place->horizon[i] + (place->zenith[i] - place->horizon[i]) * (high < 0.7f ? high / 0.7f : 1.0f);
+					/* (leaves let some of the sky's light through, trunks none) */
+					const float tree = place->ground[i] * (0.22f + 0.15f * trunk) + (i == 1 ? 0.09f : i == 0 ? 0.06f : 0.04f) * leaves +
+						sun * (i == 1 ? 0.24f : i == 0 ? 0.20f : 0.10f);
+					const float over = gap * sky + (1.0f - gap) * tree;
+					const float under = place->ground[i] * (0.75f + 0.5f * leaves) * (0.6f + 0.4f * (1.0f + up)) * (halved || place->cover <= 0.0f ? 1.0f : 0.55f) +
+						sun * (i == 0 ? 0.60f : i == 1 ? 0.52f : 0.34f) * (up < 0.0f ? 1.0f + 0.55f * up : 1.0f);
+					const float value = stand * over + (1.0f - stand) * under;
+
+					word |= (unsigned long)((value > 1.0f ? 1.0f : value) * 255.0f + 0.5f) << (16 - 8 * i);
+				}
+				texels[y * side + x] = word;
+			}
+		}
+		for (level = 0, now = side; level < levels + halved; level++, now >>= 1)
+		{
+			unsigned long *destination = level < halved ? NULL : (unsigned long *)xr_texture_cube_level(texture, face, level - halved);
+			unsigned long mask_x, mask_y, at_y = 0;
+
+			if (!destination && level >= halved)
+				break;
+			xr_swizzle_masks(now, now, &mask_x, &mask_y);
+			for (y = 0; destination && y < now; y++)
+			{
+				unsigned long at_x = 0;
+
+				for (x = 0; x < now; x++)
+				{
+					destination[at_x | at_y] = texels[y * now + x];
+					at_x = (at_x - mask_x) & mask_x;
+				}
+				at_y = (at_y - mask_y) & mask_y;
+			}
+			for (y = 0; y < now / 2; y++)
+			{
+				for (x = 0; x < now / 2; x++)
+				{
+					const unsigned long a = texels[2 * y * now + 2 * x], b = texels[2 * y * now + 2 * x + 1];
+					const unsigned long c = texels[(2 * y + 1) * now + 2 * x], e = texels[(2 * y + 1) * now + 2 * x + 1];
+
+					/* (four bytes' averages at once: near enough) */
+					texels[y * (now / 2) + x] = ((a >> 2) & 0x3F3F3F3FUL) + ((b >> 2) & 0x3F3F3F3FUL) + ((c >> 2) & 0x3F3F3F3FUL) +
+						((e >> 2) & 0x3F3F3F3FUL);
+				}
+			}
+		}
+	}
+	xr_texture_cache_written = 1;
+}
+
+static struct xr_texture *surroundings_texture(int blurred)
+{
+	static struct xr_texture *textures[2];
+	static int all_tried[2], all_made[2];
+	const unsigned long side = NORMAL_LARGE_ENTRIES >= 256 ? 64 : 32, levels = blurred ? 1 : side == 64 ? 5 : 4;
+	const unsigned long halved = blurred ? (side == 64 ? 3 : 2) : 0;
+	struct xr_texture *texture = textures[blurred];
+	int tried = all_tried[blurred], made = all_made[blurred];
+
+	if (!tried)
+	{
+		all_tried[blurred] = 1;
+		made = -1;
+		textures[blurred] = texture = xr_texture_create_cube(side >> halved, levels, XR_FORMAT_A8R8G8B8);
+		if (!texture)
+			xr_log("shine: no room in the texture cache for what visors mirror: they stay matte");
+	}
+	if (texture && made != xr_surroundings.serial)
+	{
+		if (made >= 0)
+			xr_fence_wait(xr_fence_after_draws());
+		all_made[blurred] = xr_surroundings.serial;
+		surroundings_fill(texture, side, levels, halved);
+	}
+	return texture;
+}
+
+/* A shaded part's polish, over it: what it mirrors by the way it faces, and the highlight of the light it stands in. The
+Xbox 360's terms (cook_torrance and the like): the cube map times env_tint_color, the contribution and the specular colour,
+and the light's lobe, whose width is the roughness; here in the display's terms, added. */
+static void object_gloss_pass(const struct xr_mesh *mesh, const unsigned long *base_formats, const unsigned long *base_offsets,
+	int fogged)
+{
+	/* stage 0: R0 = T1 (the mirror) * V0, R1 = T2's alpha (the lobe) * V0's alpha, R0's alpha = T0's alpha a by 2a - a^2
+	(near its square root: the mask is meant for linear light); 1: R1 = R1 * C0 (the light); 2: R0 = (R0 + R1) * R0's alpha
+	(or one), a visor's twice over */
+	unsigned long stages[3][4] =
+	{
+		{ 0x09041A14UL, 0x18301838UL, 0x000000CDUL, 0x00000C00UL },
+		{ 0x0D010000UL, 0x00000000UL, 0x000000D0UL, 0x00000000UL },
+		{ 0x0C200D20UL, 0x30300000UL, 0x00000C00UL, 0x000000C0UL },
+	};
+	struct xr_texture *mirror = surroundings_texture(!mesh->shine_visor), *lobe = falloff_texture();
+	const float *eye = xr_view_eye(), *way = mesh->shine_way;
+	const float wide = 0.25f / (mesh->shine_rough > 0.05f ? mesh->shine_rough : 0.05f);
+	const unsigned long before = xr_state_node_table_writes();
+	float constants[8][4], across[3], other[3], length;
+	unsigned long light = 0xFF000000UL;
+	int i;
+
+	if (!mirror || !lobe)
+		return;
+	/* two axes across the light's way */
+	if (way[2] > 0.8f || way[2] < -0.8f)
+		across[0] = 0.0f, across[1] = way[2], across[2] = -way[1];
+	else
+		across[0] = way[1], across[1] = -way[0], across[2] = 0.0f;
+	length = across[0] * across[0] + across[1] * across[1] + across[2] * across[2];
+	length = length > 1.0e-6f ? 1.0f / xr_sqrtf(length) : 0.0f;
+	for (i = 0; i < 3; i++)
+		across[i] *= length;
+	other[0] = way[1] * across[2] - way[2] * across[1];
+	other[1] = way[2] * across[0] - way[0] * across[2];
+	other[2] = way[0] * across[1] - way[1] * across[0];
+	set4(constants[0], -eye[0], -eye[1], -eye[2], 0.0f);
+	set4(constants[1], 2.0f, -1.0f, 1.0f, 0.0f);
+	set4(constants[2], 1.0f, -1.0f, 1.0f, 0.0f);
+	set4(constants[3], mesh->shine_mirror[0][0], mesh->shine_mirror[0][1], mesh->shine_mirror[0][2], 0.0f);
+	set4(constants[4], mesh->shine_mirror[1][0] - mesh->shine_mirror[0][0], mesh->shine_mirror[1][1] - mesh->shine_mirror[0][1],
+		mesh->shine_mirror[1][2] - mesh->shine_mirror[0][2], 0.0f);
+	set4(constants[5], wide * across[0], wide * across[1], wide * across[2], 1.02f);
+	set4(constants[6], wide * other[0], wide * other[1], wide * other[2], 0.5f);
+	set4(constants[7], way[0], way[1], way[2], 0.0f);
+	xr_state_constants(XR_MESH_CONSTANT_SHADE, &constants[0][0], 8);
+	if (meshes.nodes_loaded && meshes.table_writes == before && meshes.node_count <= XR_MESH_SHADE_NODE_MAXIMUM)
+		meshes.table_writes = xr_state_node_table_writes();
+	if (mesh->kind == XR_MESH_SKINNED)
+		xr_state_overlay_program(program_mesh_skinned_gloss, sizeof(program_mesh_skinned_gloss) / sizeof(program_mesh_skinned_gloss[0]));
+	else
+		xr_state_overlay_program(program_mesh_object_gloss, sizeof(program_mesh_object_gloss) / sizeof(program_mesh_object_gloss[0]));
+	xr_state_depth(XR_DEPTH_READ);
+	xr_state_alpha_test(-1);
+	xr_state_blend(XR_BLEND_ADDITIVE);
+	xr_state_stage_modes_hold();
+	xr_state_texture(0, mesh->texture, mesh->filter, mesh->address_u, mesh->address_v);
+	xr_state_texture(1, mirror, XR_FILTER_LINEAR, XR_ADDRESS_CLAMP, XR_ADDRESS_CLAMP);
+	xr_state_texture(2, lobe, XR_FILTER_LINEAR, XR_ADDRESS_CLAMP, XR_ADDRESS_CLAMP);
+	xr_state_texture(3, NULL, 0, 0, 0);
+	/* (stage 0 and 2 projective, 1 a cube map) */
+	xr_state_stage_modes((mesh->texture ? 0x01UL : 0UL) | (0x03UL << 5) | (0x01UL << 10), 0UL, 0UL);
+	/* (a visor mirrors all over, whatever its map says of it) */
+	if (mesh->shine_mask && mesh->texture && !mesh->shine_visor)
+		stages[2][0] = 0x0C1C0D1CUL;
+	xr_state_combiners(0xA30UL + (mesh->shine_mask && mesh->texture && !mesh->shine_visor ? 1UL : 0UL), 3, (const unsigned long (*)[4])stages,
+		0x0000000CUL, 0x00001C80UL);
+	for (i = 0; i < 3; i++)
+	{
+		const float value = mesh->shine_light[i];
+
+		light |= (unsigned long)((value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value) * 255.0f + 0.5f) << (16 - 8 * i);
+	}
+	xr_state_combiner_factors(light, 0UL);
+	xr_state_fog(fogged ? XR_FOG_VERTEX_BLACK : XR_FOG_NONE, 0);
+	passes_flush();
+	xr_state_vertex_arrays(base_formats, base_offsets);
+	push_triangles(mesh);
+	xr_state_stage_modes_release();
+	passes.object_gloss_draws++;
+}
+
 /* the part's ball in the world */
 static void part_ball(const struct xr_mesh *mesh, const struct part_range *range, float centre[3], float *radius)
 {
@@ -430,6 +804,16 @@ static void part_ball(const struct xr_mesh *mesh, const struct part_range *range
 		largest = square > largest ? square : largest;
 	}
 	*radius *= xr_sqrtf(largest);
+}
+
+int xr_mesh_part_ball(const struct xr_mesh *mesh, float centre[3], float *radius)
+{
+	const struct part_range *range = mesh->kind == XR_MESH_SKINNED ? NULL : part_range_of(mesh);
+
+	if (!range)
+		return 0;
+	part_ball(mesh, range, centre, radius);
+	return 1;
 }
 
 /* The triangles of a part of the level that a light's box touches, so that a light redraws its corner of a room and not
@@ -508,12 +892,14 @@ static void lamp_passes(const struct xr_mesh *mesh, const unsigned long *base_fo
 	struct xr_texture *falloff;
 	float centre[3], radius;
 	unsigned long normals_at = 0;
-	int index, begun = 0;
+	int index, begun = 0, drawn = 0;
+	/* (build 110: 3) a large thing in a cutscene: whichever of its lamps reach it, four at most */
+	const int count = mesh->lamps == 3 ? xr_lamp_count : xr_lamp_level_count;
 
 	if (!range || !texture)
 		return;
 	part_ball(mesh, range, centre, &radius);
-	for (index = 0; index < xr_lamp_level_count; index++)
+	for (index = 0; index < count && drawn < 4; index++)
 	{
 		const struct xr_lamp *lamp = &xr_lamps[index];
 		const float x = lamp->position[0] - centre[0], y = lamp->position[1] - centre[1], z = lamp->position[2] - centre[2];
@@ -527,6 +913,7 @@ static void lamp_passes(const struct xr_mesh *mesh, const unsigned long *base_fo
 		which = lamp_triangles(mesh, range, lamp, &listed);
 		if (!which)
 			continue;
+		drawn++;
 		if (!begun)
 		{
 			unsigned long formats[XR_SLOT_COUNT], offsets[XR_SLOT_COUNT];
@@ -579,7 +966,12 @@ static void lamp_passes(const struct xr_mesh *mesh, const unsigned long *base_fo
 			set4(constants[3], 2.2f / lamp->reach, 0.45f, 0.0f, 0.0f);
 		else
 			set4(constants[3], 0.0f, 0.7f, 0.0f, 0.0f);
-		set4(constants[4], lamp->color[0], lamp->color[1], lamp->color[2], 0.0f);
+		{
+			const int own = mesh->share[1] > 0.0f;
+
+			set4(constants[4], lamp->color[0] * (own ? mesh->share[0] : 1.0f), lamp->color[1] * (own ? mesh->share[1] : 1.0f),
+				lamp->color[2] * (own ? mesh->share[2] : 1.0f), 0.0f);
+		}
 		xr_state_constants(XR_MESH_CONSTANT_DETAIL_SCALE, &constants[0][0], 5);
 		if (which > 0)
 			push_indices(XR_TRIANGLES, lamp_list, listed);

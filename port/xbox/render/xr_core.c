@@ -586,6 +586,16 @@ void xr_state_depth(int mode)
 #define XR_SET_OCCLUDE_ZSTENCIL_EN 0x1D84
 
 /* (build 98) */
+static int alpha_only;
+
+void xr_state_alpha_only(int on)
+{
+	if (alpha_only == on)
+		return;
+	alpha_only = on;
+	state.stencil = UNKNOWN;
+}
+
 void xr_state_stencil(int mode)
 {
 	/* the colour's mask, the stencil's, the function, its reference, its mask, and what a fail, a fail of the depth and
@@ -618,7 +628,7 @@ void xr_state_stencil(int mode)
 	if (nx_gpu_depth_cull())
 		p = xr_push1(p, XR_SET_OCCLUDE_ZSTENCIL_EN, mode == XR_STENCIL_OFF);
 	p = xr_push1(p, NV097_SET_STENCIL_TEST_ENABLE, mode != XR_STENCIL_OFF);
-	p = xr_push1(p, NV097_SET_COLOR_MASK, xr_sun.on ? color_mask() : now[0]);
+	p = xr_push1(p, NV097_SET_COLOR_MASK, xr_sun.on ? color_mask() : alpha_only ? now[0] & 0x01000000UL : now[0]);
 	p = xr_push1(p, NV097_SET_STENCIL_MASK, now[1]);
 	p = xr_push1(p, NV097_SET_STENCIL_FUNC, now[2]);
 	p = xr_push1(p, NV097_SET_STENCIL_FUNC_REF, now[3]);
