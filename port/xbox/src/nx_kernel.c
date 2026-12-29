@@ -499,7 +499,7 @@ static void exit_notice(void)
 	nx_gpu_show_console();
 	debugClearScreen();
 	nx_watchdog_quiet();
-	screen_print("halo3-xbox: the game has exited; the console restarts in 30 seconds\n");
+	screen_print("halo3-xbox: the game has exited; the console returns to the launcher in 30 seconds\n");
 	{
 		/* what most start-ups that end here ended on: a file the game could not make */
 		char text[300];
@@ -523,6 +523,8 @@ static void exit_notice(void)
 	nx_log_flush();
 	fflush(NULL);
 	Sleep(30000);
+	/* (what the C library does after its last handler left the console dark and off the network, seen 2026-12-29) */
+	nx_exit_to_launcher();
 }
 
 static void mount(char letter, const char *path)
