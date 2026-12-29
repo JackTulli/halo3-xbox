@@ -56,7 +56,7 @@ __asm__(
 	/* (the Waves modules are port/sdk/audio/waves_bypass.c's: the game halts when its sound starts without them) */
 	ZERO(_xhv_voicechat_mode)
 	/* (LIVE UI: guide_button, guide_controller, guide_controller_lost and guide_showing are nx_liveui.c's) */
-	ZERO(guide_ingame_ui_render) ZERO(guide_menu_update) ZERO(guide_toast_post_icon)
+	ZERO(guide_ingame_ui_render) ZERO(guide_toast_post_icon)
 	ZERO(tag_resource_cache_module_get_section) ZERO(tag_resource_cache_module_section_count)
 	ZERO(tag_resource_cache_next_readable_memory_range)
 	ZERO(xenon_minidump_enumerate_thread_handles) ZERO(xenon_minidump_get_loaded_module_count)

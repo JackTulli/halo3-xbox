@@ -1598,5 +1598,15 @@ emulator has the console's. The stop's report now gives what all the required pa
 - **Find a player.** The game's own routes have no search, so `port_live_find_players` (live.c) reads the links of the website's
   (`GET /players?q=`, which is refused with `Accept: application/json`), and the XUID from the player's page there when one is invited
   or added. It fails if the site changes its links; slopbox_server.py serves the same ones. 88 KB of the kernel's memory for a moment.
-  X adds a friend (`POST /xlive/v1/friends`): slopboxlive.com has the route, but what it wants in the body is **not known** (it gets
-  `xuid` and `gamertag`), nor whether the other player must agree; the screen and the log show its answer. Not tried there yet.
+  X adds a friend (`POST /xlive/v1/friends` with `xuid` and `gamertag`): works on slopboxlive.com (tried from the console).
+- **SlopBox Live is one of the game's menus.** Its pages are the game's own screens (`override/extra/guide_menu.cpp`): the start
+  menu with the settings menu's pane, the wide list of the controls page, the dialog, the "in progress" screen and the alert, from
+  tags every map has, so nothing is added to the maps. They have names of their own (0x5B000000 + page), which the window manager's
+  `load_screen` asks for first. `nx_liveui.c` holds what the pages say and do and draws nothing; `xr_liveui.c` draws the keyboard
+  alone, which the game has none of. What there is to know when it is changed:
+  - The string ids of a map's own strings differ from map to map (the pane's description group, the second header): those widgets are
+    found by where they stand, not by id.
+  - The game closes its start menu when the player is another one (a sign-in makes them that) or is not in use, which is the state it
+    puts them in when it asks for a sign-in (a lobby on Xbox LIVE). Ours stays as long as `nx_liveui.c` shows.
+  - The game's own network dialogs wait while ours shows (`last_request_time`), as they do for the Xbox 360's guide.
+  - A title of a dialog has room for some 20 letters (270 units), its text for five lines.

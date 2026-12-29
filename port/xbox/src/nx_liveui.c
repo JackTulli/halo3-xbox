@@ -3,7 +3,9 @@ NX_LIVEUI.C
 
 The console's SlopBox Live screen (nx_liveui.h): a controller's player signs
 in, creates an account, adds one copied from a PC, switches, signs out or
-removes one, all with the controller. The renderer draws it (xr_liveui.c).
+removes one, all with the controller. The game's own menus show its pages
+(port/xbox/override/extra/guide_menu.cpp), the renderer its keyboard
+(xr_liveui.c).
 
 Why it exists: upstream's PC port signs players in through its Guide, which
 the console does not build (port/xbox/build/xbox.cmake), so the console's
@@ -33,13 +35,15 @@ It is XAM's Guide as far as the game is concerned: guide_button (BACK and
 START together: xbox_runtime.c makes them the Guide button the console's
 controllers lack), guide_showing, guide_controller and
 guide_controller_lost are called by port/sdk/xam/xam.c XamInputGetState,
-which also hides the controllers from the game while it shows; opening and
-closing post XN_SYS_UI (port_xam_guide_begin / _end), sign-ins
-XN_SYS_SIGNINCHANGED. Its keyboard is the guide's too: XShowKeyboardUI, by
-which the game asks for a service tag or a name.
+which also hides the controllers from the game while the keyboard shows; that
+coming and going posts XN_SYS_UI (port_xam_guide_begin / _end), sign-ins
+XN_SYS_SIGNINCHANGED. The pages are screens of the game's, which hands on
+what the player does there (nx_liveui_press), so the game must not take them
+for the Guide. The keyboard is the guide's too: XShowKeyboardUI, by which the
+game asks for a service tag or a name.
 
-Threads: the main loop (the controllers), the Live worker (the server's
-answers: connect_done, the friends and invites), the render thread (the view, once a frame). One lock
+Threads: the main loop (the controllers, the game's menus), the Live worker (the server's
+answers: connect_done, the friends and invites), the render thread (the keyboard's view, once a frame). One lock
 over all of it, a kernel critical section (it waits asleep, so a thread of
 another priority holding it never starves the one waiting).
 */
@@ -85,10 +89,11 @@ unsigned long xbox_signin_controller(unsigned long controller);
 #define PATH_SIZE 128
 #define STICK_PRESS 20000               /* a stick this far over is a press of that direction */
 #define STICK_RELEASE 12000
-#define REPEAT_FIRST_US 380000ULL
-#define REPEAT_NEXT_US 95000ULL
+/* a held direction, as in the game's menus (the shared interface globals' hold_delay, repeat_delay, repeat_interval) */
+#define REPEAT_HOLD_US 325000ULL
+#define REPEAT_DELAY_US 500000ULL
+#define REPEAT_INTERVAL_US 100000ULL
 #define CLOSE_AFTER_SIGNIN_US 1600000ULL
-#define TOAST_US 6000000ULL
 
 /* what an item does */
 enum
@@ -141,16 +146,18 @@ static struct
 	RTL_CRITICAL_SECTION lock;
 
 	int showing;
+	int holding;                        /* the controllers are kept from the game: the keyboard is up */
 	unsigned long user;                 /* the controller it is for */
 	int for_signin;                     /* opened by the game's XShowSigninUI */
-	unsigned long long shown_us, page_us, close_at_us;
+	unsigned long long page_us, close_at_us;
 
 	int page;
-	int selection, first;
+	int selection;
 	int item_count;
-	struct nx_liveui_item items[FRIENDS_LISTED + 1];
-	int actions[FRIENDS_LISTED + 1], args[FRIENDS_LISTED + 1];
-	int selected_action, selected_arg; /* kept over a page's rebuild */
+	struct nx_liveui_item items[NX_LIVEUI_ITEMS];
+	int actions[NX_LIVEUI_ITEMS], args[NX_LIVEUI_ITEMS];
+	int selected_action, selected_arg;  /* kept over a page's rebuild */
+	int home_action, home_arg;          /* the first page's, chosen last: where B comes back to */
 	char notice[200];
 	int notice_kind;
 	int message_back;                   /* a message's OK: the page it returns to */
@@ -191,12 +198,10 @@ static struct
 	unsigned short last_buttons;
 	unsigned char last_trigger;
 	int held_dir;
-	unsigned long long dir_next_us;
+	unsigned long long dir_us, dir_next_us;
+	int sound;                          /* the keyboard's next, plus 1 */
 
-	/* the note in the corner */
-	char toast[96];
-	int toast_kind;
-	unsigned long long toast_us;
+	char toast[96];                     /* a note for the game to show */
 	int watched[PLAYERS];               /* what the view saw last: 0 out, 1 connecting, 2 in */
 	int quiet[PLAYERS];                 /* the screen itself signs this player in: no note */
 
@@ -225,8 +230,23 @@ static void lock(void)
 	RtlEnterCriticalSection(&ui.lock);
 }
 
+/* the controllers are the keyboard's while it is up, the game's otherwise */
+static void hold_input(void)
+{
+	const int hold = ui.showing && ui.page == NX_LIVEUI_PAGE_KEYBOARD;
+
+	if (hold == ui.holding)
+		return;
+	if (!hold)
+		port_xam_guide_end();
+	else if (!port_xam_guide_begin())
+		return;
+	ui.holding = hold;
+}
+
 static void unlock(void)
 {
+	hold_input();
 	RtlLeaveCriticalSection(&ui.lock);
 }
 
@@ -462,7 +482,7 @@ static void hint_set(struct nx_liveui_view *view, int button, const char *text)
 	}
 }
 
-static void item_add(const char *text, const char *value, int kind, int enabled, int action, int arg)
+static void item_add(const char *text, const char *value, int enabled, int action, int arg)
 {
 	int n = ui.item_count;
 
@@ -470,7 +490,6 @@ static void item_add(const char *text, const char *value, int kind, int enabled,
 		return;
 	copy(ui.items[n].text, sizeof(ui.items[n].text), text);
 	copy(ui.items[n].value, sizeof(ui.items[n].value), value);
-	ui.items[n].kind = (unsigned char)kind;
 	ui.items[n].enabled = (unsigned char)enabled;
 	ui.actions[n] = action;
 	ui.args[n] = arg;
@@ -521,7 +540,7 @@ static void build_items(void)
 			saved += ui.accounts[i].used_by < 0 || ui.accounts[i].used_by == (int)ui.user;
 		if (status == NX_LIVEUI_STATUS_OFF)
 		{
-			item_add("Close", "", NX_LIVEUI_ITEM_ACTION, 1, ACT_CLOSE, 0);
+			item_add("Close", "", 1, ACT_CLOSE, 0);
 			break;
 		}
 		if (status == NX_LIVEUI_STATUS_SIGNED_IN)
@@ -534,31 +553,26 @@ static void build_items(void)
 					snprintf(value, sizeof(value), "Join %s's party", ui.invites[i].inviter[0] ? ui.invites[i].inviter :
 						"a friend");
 					/* (counted from the oldest: another that comes in does not take this one's place) */
-					item_add(value, "invited you", NX_LIVEUI_ITEM_PRIMARY, 1, ACT_JOIN, ui.invite_count - 1 - i);
+					item_add(value, "", 1, ACT_JOIN, ui.invite_count - 1 - i);
 				}
-				item_add("Friends", port_invite_current_lobby(NULL, NULL) ? "invite to your party" : "",
-					NX_LIVEUI_ITEM_ACTION, 1, ACT_FRIENDS, NX_LIVEUI_PAGE_FRIENDS);
-				item_add("Recent players", "", NX_LIVEUI_ITEM_ACTION, 1, ACT_FRIENDS, NX_LIVEUI_PAGE_RECENT);
-				item_add("Find a player", "", NX_LIVEUI_ITEM_ACTION, 1, ACT_FIND, 0);
+				item_add("Friends", "", 1, ACT_FRIENDS, NX_LIVEUI_PAGE_FRIENDS);
+				item_add("Recent Players", "", 1, ACT_FRIENDS, NX_LIVEUI_PAGE_RECENT);
+				item_add("Find a Player", "", 1, ACT_FIND, 0);
 			}
-			item_add("Switch account", "", NX_LIVEUI_ITEM_ACTION, saved > 1, ACT_ACCOUNTS, 0);
-			item_add("Create a new account", "", NX_LIVEUI_ITEM_ACTION, 1, ACT_CREATE, 0);
-			item_add("Sign out", "", NX_LIVEUI_ITEM_DANGER, 1, ACT_SIGN_OUT, 0);
+			item_add("Switch Account", "", saved > 1, ACT_ACCOUNTS, 0);
+			item_add("Create a New Account", "", 1, ACT_CREATE, 0);
+			item_add("Sign Out", "", 1, ACT_SIGN_OUT, 0);
 		}
 		else if (status == NX_LIVEUI_STATUS_CONNECTING)
 		{
-			item_add("Stop signing in", "", NX_LIVEUI_ITEM_DANGER, !ui.pending, ACT_SIGN_OUT, 0);
+			item_add("Stop Signing In", "", !ui.pending, ACT_SIGN_OUT, 0);
 		}
 		else
 		{
-			snprintf(value, sizeof(value), saved == 1 ? "1 account" : saved ? "%d accounts" : "none yet", saved);
-			item_add("Sign in", value, saved ? NX_LIVEUI_ITEM_PRIMARY : NX_LIVEUI_ITEM_ACTION, saved > 0,
-				ACT_ACCOUNTS, 0);
-			item_add("Create a new account", "", saved ? NX_LIVEUI_ITEM_ACTION : NX_LIVEUI_ITEM_PRIMARY, 1,
-				ACT_CREATE, 0);
-			item_add("Add an account from a PC", "", NX_LIVEUI_ITEM_ACTION, 1, ACT_IMPORT, 0);
+			item_add("Sign In", "", saved > 0, ACT_ACCOUNTS, 0);
+			item_add("Create a New Account", "", 1, ACT_CREATE, 0);
+			item_add("Add an Account from a PC", "", 1, ACT_IMPORT, 0);
 		}
-		item_add("Close", "", NX_LIVEUI_ITEM_ACTION, 1, ACT_CLOSE, 0);
 		break;
 	case NX_LIVEUI_PAGE_ACCOUNTS:
 		for (i = 0; i < ui.account_count; i++)
@@ -574,30 +588,30 @@ static void build_items(void)
 				copy(value, sizeof(value), "from an older build");
 			else
 				value[0] = 0;
-			item_add(account->gamertag, value, NX_LIVEUI_ITEM_ACCOUNT, account->used_by < 0, ACT_SIGN_IN, i);
+			item_add(account->gamertag, value, account->used_by < 0, ACT_SIGN_IN, i);
 		}
-		item_add("Create a new account", "", NX_LIVEUI_ITEM_ACTION, 1, ACT_CREATE, 0);
+		item_add("Create a New Account", "", 1, ACT_CREATE, 0);
 		break;
 	case NX_LIVEUI_PAGE_CONFIRM:
 		snprintf(value, sizeof(value), "Create %s", ui.entry);
-		item_add(value, "", NX_LIVEUI_ITEM_PRIMARY, 1, ACT_CONFIRM_CREATE, 0);
-		item_add("Change the name", "", NX_LIVEUI_ITEM_ACTION, 1, ACT_CHANGE_NAME, 0);
+		item_add(value, "", 1, ACT_CONFIRM_CREATE, 0);
+		item_add("Change the Name", "", 1, ACT_CHANGE_NAME, 0);
 		break;
 	case NX_LIVEUI_PAGE_IMPORT:
 		for (i = 0; i < ui.import_count; i++)
-			item_add(ui.imports[i].gamertag, ui.imports[i].where, NX_LIVEUI_ITEM_ACCOUNT, 1, ACT_IMPORT_FILE, i);
-		item_add("Look again", "", NX_LIVEUI_ITEM_ACTION, 1, ACT_LOOK_AGAIN, 0);
+			item_add(ui.imports[i].gamertag, ui.imports[i].where, 1, ACT_IMPORT_FILE, i);
+		item_add("Look Again", "", 1, ACT_LOOK_AGAIN, 0);
 		break;
 	case NX_LIVEUI_PAGE_REMOVE:
 		if (ui.remove_index >= 0 && ui.remove_index < ui.account_count)
 		{
 			snprintf(value, sizeof(value), "Remove %s", ui.accounts[ui.remove_index].gamertag);
-			item_add(value, "", NX_LIVEUI_ITEM_DANGER, 1, ACT_CONFIRM_REMOVE, ui.remove_index);
+			item_add(value, "", 1, ACT_CONFIRM_REMOVE, ui.remove_index);
 		}
-		item_add("Keep it", "", NX_LIVEUI_ITEM_ACTION, 1, ACT_KEEP, 0);
+		item_add("Keep It", "", 1, ACT_KEEP, 0);
 		break;
 	case NX_LIVEUI_PAGE_MESSAGE:
-		item_add("OK", "", NX_LIVEUI_ITEM_PRIMARY, 1, ACT_OK, 0);
+		item_add("OK", "", 1, ACT_OK, 0);
 		break;
 	case NX_LIVEUI_PAGE_FRIENDS:
 	case NX_LIVEUI_PAGE_RECENT:
@@ -608,21 +622,21 @@ static void build_items(void)
 			const int here = in_lobby(f->xuid);
 
 			item_add(f->gamertag, here ? "in your party" : f->reserved ? "invited" : f->online > 0 ? "online" :
-				f->online ? "" : "offline", NX_LIVEUI_ITEM_ACCOUNT, ui.page != NX_LIVEUI_PAGE_FRIENDS ||
+				f->online ? "" : "offline", ui.page != NX_LIVEUI_PAGE_FRIENDS ||
 				(!here && f->online && port_invite_current_lobby(NULL, NULL)), ACT_INVITE, i);
 		}
 		if (ui.page == NX_LIVEUI_PAGE_FOUND)
-			item_add("Find another player", "", NX_LIVEUI_ITEM_ACTION, 1, ACT_FIND, 0);
+			item_add("Find Another Player", "", 1, ACT_FIND, 0);
 		else
-			item_add("Look again", "", NX_LIVEUI_ITEM_ACTION, !ui.friends_reading, ACT_FRIENDS, ui.page);
+			item_add("Look Again", "", !ui.friends_reading, ACT_FRIENDS, ui.page);
 		break;
 	default:
 		break;
 	}
-	/* the chosen item again, else the nearest enabled one */
+	/* the chosen item again (one that cannot be used just now too), else the nearest enabled one */
 	for (i = 0; i < ui.item_count; i++)
 	{
-		if (ui.actions[i] == ui.selected_action && ui.args[i] == ui.selected_arg && ui.items[i].enabled)
+		if (ui.actions[i] == ui.selected_action && ui.args[i] == ui.selected_arg)
 		{
 			ui.selection = i;
 			break;
@@ -642,21 +656,15 @@ static void build_items(void)
 		ui.selected_action = ui.actions[ui.selection];
 		ui.selected_arg = ui.args[ui.selection];
 	}
-	if (ui.selection < ui.first)
-		ui.first = ui.selection;
-	if (ui.selection >= ui.first + NX_LIVEUI_ITEMS)
-		ui.first = ui.selection - NX_LIVEUI_ITEMS + 1;
-	if (ui.first > ui.item_count - NX_LIVEUI_ITEMS)
-		ui.first = ui.item_count > NX_LIVEUI_ITEMS ? ui.item_count - NX_LIVEUI_ITEMS : 0;
 }
 
 static void go(int page)
 {
 	ui.page = page;
 	ui.page_us = now_us();
-	ui.selection = ui.first = 0;
-	ui.selected_action = ACT_NONE;
-	ui.selected_arg = 0;
+	ui.selection = 0;
+	ui.selected_action = page == NX_LIVEUI_PAGE_HOME ? ui.home_action : ACT_NONE;
+	ui.selected_arg = page == NX_LIVEUI_PAGE_HOME ? ui.home_arg : 0;
 	build_items();
 }
 
@@ -681,7 +689,7 @@ static void show_locked(unsigned long user)
 	ui.user = user;
 	ui.for_signin = 0;
 	ui.close_at_us = 0;
-	ui.shown_us = now_us();
+	ui.home_action = ACT_NONE;
 	ui.last_buttons = 0xFFFF;           /* what is held now (the BACK and START that opened it) is not a press */
 	ui.last_trigger = 0xFF;
 	ui.held_dir = DIR_NONE;
@@ -691,6 +699,7 @@ static void show_locked(unsigned long user)
 static void close_with(int accepted)
 {
 	struct xoverlapped *asked = ui.asked;
+	const int signin = ui.for_signin;
 
 	if (!ui.showing)
 		return;
@@ -706,7 +715,10 @@ static void close_with(int accepted)
 			ui.asked_result[i] = (unsigned char)ui.entry[i];
 		ui.asked_result[i] = 0;
 	}
-	port_xam_guide_end();
+	hold_input();
+	/* (the game waits for the Guide it asked for to come and go: only now, or it asks again over the screen) */
+	if (signin)
+		port_xam_guide_pulse();
 	if (asked)
 	{
 		/* (its event first read: the game may take the XOVERLAPPED back as soon as the result is there) */
@@ -739,9 +751,12 @@ static int open_screen(unsigned long user, int for_signin)
 
 	if (user >= PLAYERS)
 		return 0;
+	/* (the game's start menu, where the screen is, belongs to a player with a profile) */
+	if (!port_profile_signed_in(user) && xbox_signin_controller(user))
+		nx_liveui_player_signed_in(user);
 	scan_accounts(list, &count);
 	lock();
-	if (!ui.showing && port_xam_guide_begin())
+	if (!ui.showing)
 	{
 		char text[96];
 
@@ -773,12 +788,24 @@ int nx_liveui_open_for_signin(unsigned long controller)
 
 int guide_button(unsigned long user)
 {
-	return open_screen(user, 0);
+	int closed = 0;
+
+	/* (BACK and START, held now, are not the game's) */
+	if (port_xam_guide_begin())
+		port_xam_guide_end();
+	lock();
+	if (ui.showing && ui.user == user)
+	{
+		close_locked();
+		closed = 1;
+	}
+	unlock();
+	return closed || open_screen(user, 0);
 }
 
 int guide_showing(void)
 {
-	return ui.showing;
+	return ui.holding;
 }
 
 void guide_controller_lost(unsigned long user)
@@ -839,11 +866,9 @@ static const char *failure_text(const port_live_auth_result *result, const char 
 	return out;
 }
 
-static void toast_locked(int kind, const char *text)
+static void toast_locked(const char *text)
 {
 	copy(ui.toast, sizeof(ui.toast), text);
-	ui.toast_kind = kind;
-	ui.toast_us = now_us();
 }
 
 /* ---------- the recent players (T:\sbl_recent.txt: the server, then a line each: XUID, space, gamertag) */
@@ -981,7 +1006,7 @@ static void friends_job(const void *data)
 	{
 		ui.friend_count = result == 0 ? (int)count : 0;
 		memcpy(ui.friends, answer, sizeof(answer[0]) * ui.friend_count);
-		ui.selection = 0;               /* the first friend, not "Look again" */
+		ui.selection = 0;               /* the first friend, not "Look Again" */
 		ui.selected_action = ACT_NONE;
 		friends_note(result ? NX_LIVEUI_NOTE_ERROR : NX_LIVEUI_NOTE_INFO,
 			result == PORT_LIVE_UNSUPPORTED ? "This server keeps no friends list." :
@@ -1112,7 +1137,7 @@ static void join_job(const void *data)
 	if (error != PORT_INVITE_OK)
 	{
 		lock();
-		toast_locked(NX_LIVEUI_NOTE_ERROR, port_invite_error_message(error));
+		toast_locked(port_invite_error_message(error));
 		unlock();
 	}
 }
@@ -1123,8 +1148,6 @@ int guide_toast_post(int kind, const char *title, const char *text, const char *
 	(void)kind, (void)title, (void)detail, (void)hint;
 	lock();
 	snprintf(ui.toast, sizeof(ui.toast), "%s. Hold BACK, press START.", text);
-	ui.toast_kind = NX_LIVEUI_NOTE_GOOD;
-	ui.toast_us = now_us();
 	unlock();
 	return 1;
 }
@@ -1214,7 +1237,7 @@ static void connect_done(unsigned int user, unsigned int generation, void *conte
 				port_live_user_gamertag(user));
 		else
 			snprintf(text, sizeof(text), "Player %u: SlopBox Live sign-in failed. Hold BACK, press START.", user + 1);
-		toast_locked(ok ? NX_LIVEUI_NOTE_GOOD : NX_LIVEUI_NOTE_ERROR, text);
+		toast_locked(text);
 	}
 	unlock();
 }
@@ -1309,27 +1332,9 @@ void nx_liveui_player_signed_in(unsigned long controller)
 
 /* ---------- the controller (the main loop's thread) */
 
-static int press_direction(int dir)
+static void sound(int which)
 {
-	int i, n = ui.item_count;
-
-	if (!n)
-		return 0;
-	if (dir != DIR_UP && dir != DIR_DOWN)
-		return 0;
-	for (i = 0; i < n; i++)
-	{
-		ui.selection = (ui.selection + (dir == DIR_DOWN ? 1 : n - 1)) % n;
-		if (ui.items[ui.selection].enabled)
-			break;
-	}
-	ui.selected_action = ui.actions[ui.selection];
-	ui.selected_arg = ui.args[ui.selection];
-	if (ui.selection < ui.first)
-		ui.first = ui.selection;
-	if (ui.selection >= ui.first + NX_LIVEUI_ITEMS)
-		ui.first = ui.selection - NX_LIVEUI_ITEMS + 1;
-	return 1;
+	ui.sound = which + 1;
 }
 
 static int key_at(int row, int column)
@@ -1376,6 +1381,7 @@ static void keyboard_move(int dir)
 	}
 	if (next >= 0)
 		ui.key = next;
+	sound(dir == DIR_LEFT || dir == DIR_RIGHT ? NX_LIVEUI_SOUND_HORIZONTAL : NX_LIVEUI_SOUND_VERTICAL);
 }
 
 static void entry_add(char c)
@@ -1430,6 +1436,12 @@ struct work
 	struct join join;
 };
 
+static void keyboard_refuse(const char *why)
+{
+	notice(NX_LIVEUI_NOTE_ERROR, why);
+	sound(NX_LIVEUI_SOUND_ERROR);
+}
+
 /* what pressing A on the keyboard's DONE does: trims the name and asks to confirm, or looks for the player */
 static void keyboard_done(struct work *work)
 {
@@ -1442,14 +1454,14 @@ static void keyboard_done(struct work *work)
 		/* (c_player_profile_interface::is_service_tag_validly_formatted; the game itself refuses the reserved ones) */
 		if (ui.asked_tag && !(n == 3 && ui.entry[0] >= 'A' && ui.entry[0] <= 'Z' && ui.entry[1] >= '0' &&
 			ui.entry[1] <= '9' && ui.entry[2] >= '0' && ui.entry[2] <= '9'))
-			notice(NX_LIVEUI_NOTE_ERROR, "It must be a letter and two digits, for example A73.");
+			keyboard_refuse("It must be a letter and two digits, for example A73.");
 		else
 			close_with(1);
 		return;
 	}
 	if (!n)
 	{
-		notice(NX_LIVEUI_NOTE_ERROR, "Type a gamertag first.");
+		keyboard_refuse("Type a gamertag first.");
 		return;
 	}
 	if (ui.finding)
@@ -1504,6 +1516,7 @@ unsigned long XShowKeyboardUI(unsigned long user, unsigned long flags, const uns
 		unlock();
 		return ERROR_ACCESS_DENIED;
 	}
+	ui.holding = 1;
 	show_locked(user);
 	keyboard_start();
 	ui.limit = capacity - 1 < NX_LIVEUI_TEXT_MAX ? (int)capacity - 1 : NX_LIVEUI_TEXT_MAX;
@@ -1639,6 +1652,11 @@ static void choose(struct work *work)
 		return;
 	action = ui.actions[ui.selection];
 	arg = ui.args[ui.selection];
+	if (ui.page == NX_LIVEUI_PAGE_HOME)
+	{
+		ui.home_action = action;
+		ui.home_arg = arg;
+	}
 	switch (action)
 	{
 	case ACT_CLOSE:
@@ -1931,7 +1949,7 @@ void guide_controller(unsigned long user, unsigned short buttons, unsigned char 
 {
 	struct work work;
 	unsigned short pressed;
-	unsigned long long now;
+	unsigned long long now, since;
 	int dir = DIR_NONE, fire = 0, trigger_pressed;
 
 	(void)right_trigger;
@@ -1942,12 +1960,6 @@ void guide_controller(unsigned long user, unsigned short buttons, unsigned char 
 	lock();
 	if (!ui.showing || user != ui.user)
 	{
-		unlock();
-		return;
-	}
-	if (ui.close_at_us && now >= ui.close_at_us)
-	{
-		close_locked();
 		unlock();
 		return;
 	}
@@ -1973,12 +1985,15 @@ void guide_controller(unsigned long user, unsigned short buttons, unsigned char 
 	{
 		ui.held_dir = dir;
 		fire = dir != DIR_NONE;
-		ui.dir_next_us = now + REPEAT_FIRST_US;
+		ui.dir_us = now;
+		ui.dir_next_us = now + REPEAT_HOLD_US;
 	}
 	else if (dir != DIR_NONE && now >= ui.dir_next_us)
 	{
 		fire = 1;
-		ui.dir_next_us = now + REPEAT_NEXT_US;
+		since = now - ui.dir_us;
+		ui.dir_next_us = since + REPEAT_INTERVAL_US > REPEAT_DELAY_US ? now + REPEAT_INTERVAL_US :
+			ui.dir_us + REPEAT_DELAY_US;
 	}
 
 	if (pressed & PORT_XINPUT_GUIDE)
@@ -1991,6 +2006,12 @@ void guide_controller(unsigned long user, unsigned short buttons, unsigned char 
 	{
 		if (fire)
 			keyboard_move(dir);
+		if (pressed & (PORT_XINPUT_A | PORT_XINPUT_START))
+			sound(NX_LIVEUI_SOUND_A);
+		else if (pressed & PORT_XINPUT_B)
+			sound(NX_LIVEUI_SOUND_B);
+		else if ((pressed & (PORT_XINPUT_X | 0x8000u)) || trigger_pressed)
+			sound(NX_LIVEUI_SOUND_X);
 		if (pressed & PORT_XINPUT_A)
 			keyboard_press(&work);
 		else if (pressed & PORT_XINPUT_B)
@@ -2004,27 +2025,65 @@ void guide_controller(unsigned long user, unsigned short buttons, unsigned char 
 		if (trigger_pressed)
 			ui.caps = !ui.caps;
 	}
-	else if (ui.page != NX_LIVEUI_PAGE_WORKING)
+	unlock();
+	if (work.kind != WORK_NONE)
+		do_work(&work);
+}
+
+/* ---------- the game's menus (the main loop's thread: guide_menu.cpp) */
+
+static void select_locked(int index)
+{
+	if (index < 0 || index >= ui.item_count)
+		return;
+	/* (what the last choice came to has been read: the page says what the new item is) */
+	if (index != ui.selection && ui.page == NX_LIVEUI_PAGE_HOME)
+		ui.notice[0] = 0;
+	ui.selection = index;
+	ui.selected_action = ui.actions[index];
+	ui.selected_arg = ui.args[index];
+}
+
+void nx_liveui_select(int page, int index)
+{
+	lock();
+	if (ui.showing && ui.page == page)
+		select_locked(index);
+	unlock();
+}
+
+/* what X does with the chosen item: its hint, NULL when it does nothing */
+static const char *x_hint(void)
+{
+	return ui.selected_action == ACT_JOIN ? "Decline" :
+		ui.selected_action == ACT_INVITE && ui.page != NX_LIVEUI_PAGE_FRIENDS ? "Add Friend" :
+		ui.selected_action == ACT_SIGN_IN ? "Remove" : NULL;
+}
+
+void nx_liveui_press(int page, int index, int button)
+{
+	struct work work;
+
+	memset(&work, 0, sizeof(work));
+	lock();
+	if (ui.showing && ui.page == page && page != NX_LIVEUI_PAGE_KEYBOARD && page != NX_LIVEUI_PAGE_WORKING)
 	{
-		build_items();
-		if (fire)
-			press_direction(dir);
-		if (pressed & (PORT_XINPUT_A | PORT_XINPUT_START))
+		select_locked(index);
+		if (button == NX_LIVEUI_BUTTON_A)
 			choose(&work);
-		else if (pressed & PORT_XINPUT_B)
+		else if (button == NX_LIVEUI_BUTTON_B)
 			back();
-		else if ((pressed & PORT_XINPUT_X) && ui.selected_action == ACT_JOIN)
-			answer_invite(&work, ui.selected_arg, 0);
-		else if ((pressed & PORT_XINPUT_X) && ui.selected_action == ACT_INVITE && ui.page != NX_LIVEUI_PAGE_FRIENDS)
-			about_player(&work, WORK_ADD, ui.selected_arg);
-		else if ((pressed & PORT_XINPUT_X) && ui.page == NX_LIVEUI_PAGE_ACCOUNTS && ui.item_count &&
-			ui.actions[ui.selection] == ACT_SIGN_IN)
+		else if (button == NX_LIVEUI_BUTTON_X && x_hint())
 		{
-			ui.remove_index = ui.args[ui.selection];
-			if (ui.remove_index >= 0 && ui.remove_index < ui.account_count)
+			if (ui.selected_action == ACT_JOIN)
+				answer_invite(&work, ui.selected_arg, 0);
+			else if (ui.selected_action == ACT_INVITE)
+				about_player(&work, WORK_ADD, ui.selected_arg);
+			else if (ui.selected_arg >= 0 && ui.selected_arg < ui.account_count)
 			{
 				char text[200];
 
+				ui.remove_index = ui.selected_arg;
 				snprintf(text, sizeof(text), "%s stays on SlopBox Live, but this console forgets it. To use it here "
 					"again you need its file (from a PC that has it).", ui.accounts[ui.remove_index].gamertag);
 				notice(NX_LIVEUI_NOTE_INFO, text);
@@ -2035,6 +2094,32 @@ void guide_controller(unsigned long user, unsigned short buttons, unsigned char 
 	unlock();
 	if (work.kind != WORK_NONE)
 		do_work(&work);
+}
+
+void nx_liveui_closed(void)
+{
+	lock();
+	if (ui.showing && !ui.asked)
+		close_locked();
+	unlock();
+}
+
+int nx_liveui_take_toast(char *text, unsigned long size)
+{
+	int some;
+
+	lock();
+	some = ui.toast[0] && !ui.showing;
+	if (some)
+		copy(text, size, ui.toast);
+	ui.toast[0] = 0;
+	unlock();
+	return some;
+}
+
+int nx_liveui_take_sound(void)
+{
+	return InterlockedExchange((volatile LONG *)&ui.sound, 0) - 1;
 }
 
 /* The Guide's friends page, which the game opens for a player who wants to invite somebody. */
@@ -2053,20 +2138,72 @@ unsigned long XShowFriendsUI(unsigned long user)
 	return ERROR_SUCCESS;
 }
 
-/* ---------- the view (the render thread, once a frame) */
+/* ---------- the view (the game's menus once a UI update; the renderer once a frame while the keyboard is up) */
+
+/* the first page: who the player is, and what the chosen item does */
+static void view_home(struct nx_liveui_view *view)
+{
+	const int status = player_status(ui.user);
+	const char *text = "", *gamertag = status == NX_LIVEUI_STATUS_SIGNED_IN ?
+		port_live_user_gamertag((unsigned int)ui.user) :
+		ui.pending && ui.pending_user == ui.user ? ui.pending_name : "";
+	char invite[96];
+
+	copy(view->title, sizeof(view->title), status == NX_LIVEUI_STATUS_SIGNED_IN ? gamertag :
+		status == NX_LIVEUI_STATUS_CONNECTING ? "Signing In" : status == NX_LIVEUI_STATUS_OFF ? "Turned Off" :
+		"Not Signed In");
+	if (status == NX_LIVEUI_STATUS_SIGNED_IN)
+		snprintf(view->subtitle, sizeof(view->subtitle), "Player %lu is signed in as %s.", ui.user + 1, gamertag);
+	else if (status == NX_LIVEUI_STATUS_CONNECTING)
+		snprintf(view->subtitle, sizeof(view->subtitle), "Player %lu is signing in%s%s.", ui.user + 1,
+			gamertag[0] ? " as " : "", gamertag);
+	else if (status == NX_LIVEUI_STATUS_SIGNED_OUT)
+		snprintf(view->subtitle, sizeof(view->subtitle), "Player %lu is not signed in.", ui.user + 1);
+	if (view->notice[0])
+		return;
+	if (status == NX_LIVEUI_STATUS_OFF)
+		text = "SlopBox Live is turned off on this console: halo3-xbox.txt has HALO3_LIVE_SERVER= with nothing after it. "
+			"Delete that line to turn it on.";
+	else
+	{
+		switch (ui.selected_action)
+		{
+		case ACT_JOIN:
+			if (ui.selected_arg < ui.invite_count)
+			{
+				snprintf(invite, sizeof(invite), "%s invited you to a party.",
+					ui.invites[ui.invite_count - 1 - ui.selected_arg].inviter);
+				text = invite;
+			}
+			break;
+		case ACT_FRIENDS:
+			text = ui.selected_arg == NX_LIVEUI_PAGE_FRIENDS ?
+				"See which of your friends are online, and invite them to your party." :
+				"The players you met in a lobby or a game. Invite them, or add them to your friends.";
+			break;
+		case ACT_FIND: text = "Look up a player by name, to invite them or add them to your friends."; break;
+		case ACT_ACCOUNTS: text = "Sign in with one of the accounts kept on this console."; break;
+		case ACT_CREATE: text = "Make a new SlopBox Live account. You choose its gamertag."; break;
+		case ACT_IMPORT: text = "Use an account that was made on a PC."; break;
+		case ACT_SIGN_OUT: text = status == NX_LIVEUI_STATUS_SIGNED_IN ?
+			"This controller stays signed out of SlopBox Live until you sign in again." :
+			"Stay off SlopBox Live for now."; break;
+		default: break;
+		}
+	}
+	copy(view->notice, sizeof(view->notice), text);
+	view->notice_kind = NX_LIVEUI_NOTE_INFO;
+}
 
 int nx_liveui_view(struct nx_liveui_view *view)
 {
 	unsigned long long now = now_us();
 	unsigned long user;
-	int showing, any;
 
 	memset(view, 0, sizeof(*view));
-	if (ui.lock_state != 2 && !ui.toast[0])
-	{
-		/* (nothing has used the screen yet: only the start-up's own sign-in to watch, below) */
-	}
 	lock();
+	if (ui.close_at_us && now >= ui.close_at_us)
+		close_locked();
 	/* the start-up's sign-in (live.c's own, for the controllers that chose an account before): a note when it ends */
 	if (port_live_enabled())
 	{
@@ -2085,111 +2222,74 @@ int nx_liveui_view(struct nx_liveui_view *view)
 					{
 						snprintf(text, sizeof(text), "Signed in to SlopBox Live as %s",
 							port_live_user_gamertag((unsigned int)user));
-						toast_locked(NX_LIVEUI_NOTE_GOOD, text);
+						toast_locked(text);
 					}
 					else if (state == 0 && ui.watched[user] == 1)
 					{
 						snprintf(text, sizeof(text), "Player %lu could not sign in to SlopBox Live. Hold BACK, press "
 							"START.", user + 1);
-						toast_locked(NX_LIVEUI_NOTE_ERROR, text);
+						toast_locked(text);
 					}
 				}
 				ui.watched[user] = state;
 			}
 		}
 	}
-	showing = ui.showing;
-	view->showing = showing;
-	view->now_ms = (unsigned long)(now / 1000ULL);
-	if (ui.toast[0] && now - ui.toast_us < TOAST_US && !showing)
+	view->showing = ui.showing;
+	if (view->showing)
 	{
-		copy(view->toast, sizeof(view->toast), ui.toast);
-		view->toast_kind = ui.toast_kind;
-		view->toast_ms = (unsigned long)((now - ui.toast_us) / 1000ULL);
-	}
-	else if (ui.toast[0] && now - ui.toast_us >= TOAST_US)
-		ui.toast[0] = 0;
-	if (showing)
-	{
-		port_profile_user_info profile;
-		const char *gamertag;
+		const char *hint = NULL;
 		int i;
 
 		if (ui.page != NX_LIVEUI_PAGE_KEYBOARD && ui.page != NX_LIVEUI_PAGE_WORKING)
 			build_items();
-		view->shown_ms = (unsigned long)((now - ui.shown_us) / 1000ULL);
-		view->page_ms = (unsigned long)((now - ui.page_us) / 1000ULL);
-		view->player = ui.user + 1;
+		view->asked = ui.asked != NULL;
+		view->now_ms = (unsigned long)(now / 1000ULL);
+		view->shown_ms = (unsigned long)((now - ui.page_us) / 1000ULL);
+		view->user = ui.user;
 		view->page = ui.page;
-		view->status = player_status(ui.user);
-		gamertag = view->status == NX_LIVEUI_STATUS_SIGNED_IN ? port_live_user_gamertag((unsigned int)ui.user) :
-			ui.pending && ui.pending_user == ui.user ? ui.pending_name : "";
-		copy(view->gamertag, sizeof(view->gamertag), gamertag);
-		copy(view->server, sizeof(view->server), server_name());
 		copy(view->notice, sizeof(view->notice), ui.notice);
 		view->notice_kind = ui.notice[0] ? ui.notice_kind : NX_LIVEUI_NOTE_NONE;
 		switch (ui.page)
 		{
 		case NX_LIVEUI_PAGE_HOME:
-			copy(view->title, sizeof(view->title), "SlopBox Live");
-			if (view->status == NX_LIVEUI_STATUS_SIGNED_IN)
-				snprintf(view->subtitle, sizeof(view->subtitle), "Player %lu is signed in as %s", ui.user + 1,
-					view->gamertag);
-			else if (view->status == NX_LIVEUI_STATUS_CONNECTING)
-				snprintf(view->subtitle, sizeof(view->subtitle), "Player %lu is signing in%s%s", ui.user + 1,
-					view->gamertag[0] ? " as " : "", view->gamertag);
-			else if (view->status == NX_LIVEUI_STATUS_SIGNED_OUT)
-			{
-				if (port_profile_user(ui.user, &profile) && profile.kind == PORT_SIGNIN_PROFILE)
-					snprintf(view->subtitle, sizeof(view->subtitle), "Player %lu (profile %s) is not signed in",
-						ui.user + 1, profile.name);
-				else
-					snprintf(view->subtitle, sizeof(view->subtitle), "Player %lu is not signed in", ui.user + 1);
-			}
-			else
-				snprintf(view->subtitle, sizeof(view->subtitle), "Player %lu", ui.user + 1);
-			if (view->status == NX_LIVEUI_STATUS_OFF && !view->notice[0])
-			{
-				copy(view->notice, sizeof(view->notice), "SlopBox Live is turned off on this console: halo3-xbox.txt "
-					"has HALO3_LIVE_SERVER= with nothing after it. Delete that line to turn it on.");
-				view->notice_kind = NX_LIVEUI_NOTE_INFO;
-			}
+			view_home(view);
 			break;
 		case NX_LIVEUI_PAGE_ACCOUNTS:
-			copy(view->title, sizeof(view->title), "Choose an account");
-			copy(view->subtitle, sizeof(view->subtitle), "The SlopBox Live accounts kept on this console");
+			copy(view->title, sizeof(view->title), "Accounts");
+			copy(view->subtitle, sizeof(view->subtitle), "The SlopBox Live accounts kept on this console.");
+			hint = "Sign In";
 			break;
 		case NX_LIVEUI_PAGE_KEYBOARD:
-			copy(view->title, sizeof(view->title), ui.asked ? ui.asked_title : ui.finding ? "Find a player" :
-				"Create an account");
+			copy(view->title, sizeof(view->title), ui.asked ? ui.asked_title : ui.finding ? "Find a Player" :
+				"Create an Account");
 			copy(view->subtitle, sizeof(view->subtitle), ui.asked ? ui.asked_text : ui.finding ?
 				"Type a gamertag, or a part of one" :
 				"Choose a gamertag: 1 to 15 letters, digits or spaces");
+			hint_set(view, NX_LIVEUI_BUTTON_A, "Type");
+			hint_set(view, NX_LIVEUI_BUTTON_X, "Delete");
+			hint_set(view, NX_LIVEUI_BUTTON_Y, "Space");
+			hint_set(view, NX_LIVEUI_BUTTON_LT, ui.caps ? "abc" : "ABC");
+			hint_set(view, NX_LIVEUI_BUTTON_START, "Done");
 			break;
 		case NX_LIVEUI_PAGE_CONFIRM:
-			copy(view->title, sizeof(view->title), "Create this account?");
-			snprintf(view->subtitle, sizeof(view->subtitle), "%s", ui.entry);
+			copy(view->title, sizeof(view->title), "Create Account?");
 			if (!view->notice[0])
-			{
-				snprintf(view->notice, sizeof(view->notice), "This makes the account %s on %s and signs Player %lu in "
-					"with it. Its key is kept on this console's hard disk.", ui.entry,
-					view->server[0] ? view->server : "SlopBox Live", ui.user + 1);
-				view->notice_kind = NX_LIVEUI_NOTE_INFO;
-			}
+				snprintf(view->notice, sizeof(view->notice), "This makes the account %s on %s and signs player %lu "
+					"in with it. Its key is kept on this console's hard disk.", ui.entry,
+					server_name()[0] ? server_name() : "SlopBox Live", ui.user + 1);
 			break;
 		case NX_LIVEUI_PAGE_WORKING:
-			copy(view->title, sizeof(view->title), ui.pending_create ? "Creating your account" : "Signing in");
-			copy(view->subtitle, sizeof(view->subtitle), view->server);
-			copy(view->working, sizeof(view->working), ui.working);
+			copy(view->title, sizeof(view->title), ui.pending_create ? "Creating Account" : "Signing In");
+			snprintf(view->notice, sizeof(view->notice), "%s.%s", ui.working, view->shown_ms > 8000 ?
+				" Still waiting for the server..." : "");
 			break;
 		case NX_LIVEUI_PAGE_IMPORT:
-			copy(view->title, sizeof(view->title), "Add an account from a PC");
-			copy(view->subtitle, sizeof(view->subtitle), "Account files on E:\\ and in the game's folder");
+			copy(view->title, sizeof(view->title), "Accounts from a PC");
+			copy(view->subtitle, sizeof(view->subtitle), "Account files on E:\\ and in the game's folder.");
 			break;
 		case NX_LIVEUI_PAGE_REMOVE:
-			copy(view->title, sizeof(view->title), "Remove this account?");
-			if (ui.remove_index >= 0 && ui.remove_index < ui.account_count)
-				copy(view->subtitle, sizeof(view->subtitle), ui.accounts[ui.remove_index].gamertag);
+			copy(view->title, sizeof(view->title), "Remove Account?");
 			break;
 		case NX_LIVEUI_PAGE_FRIENDS:
 		case NX_LIVEUI_PAGE_RECENT:
@@ -2198,65 +2298,42 @@ int nx_liveui_view(struct nx_liveui_view *view)
 			const char *why;
 
 			copy(view->title, sizeof(view->title), ui.page == NX_LIVEUI_PAGE_FRIENDS ? "Friends" :
-				ui.page == NX_LIVEUI_PAGE_RECENT ? "Recent players" : "Find a player");
+				ui.page == NX_LIVEUI_PAGE_RECENT ? "Recent Players" : "Players Found");
 			copy(view->subtitle, sizeof(view->subtitle), port_invite_current_lobby(NULL, &why) ?
-				"Choose who to invite to your party" : why);
+				"Choose who to invite to your party." : why);
 			break;
 		}
 		case NX_LIVEUI_PAGE_MESSAGE:
-			copy(view->title, sizeof(view->title), ui.notice_kind == NX_LIVEUI_NOTE_ERROR ? "Something went wrong" :
+			copy(view->title, sizeof(view->title), ui.notice_kind == NX_LIVEUI_NOTE_ERROR ? "SlopBox Live Error" :
 				"SlopBox Live");
 			break;
 		default:
 			break;
 		}
-		view->selection = ui.selection - ui.first;
-		view->first_item = ui.first;
-		view->more_above = ui.first > 0;
-		view->more_below = ui.first + NX_LIVEUI_ITEMS < ui.item_count;
-		for (i = 0; i < NX_LIVEUI_ITEMS && ui.first + i < ui.item_count; i++)
-			view->items[i] = ui.items[ui.first + i];
-		view->item_count = i;
+		if (ui.page != NX_LIVEUI_PAGE_KEYBOARD && ui.page != NX_LIVEUI_PAGE_WORKING)
+		{
+			const int ask = ui.page == NX_LIVEUI_PAGE_CONFIRM || ui.page == NX_LIVEUI_PAGE_REMOVE;
+
+			hint_set(view, NX_LIVEUI_BUTTON_A, ui.page == NX_LIVEUI_PAGE_MESSAGE ? "OK" : ask ? "Confirm" :
+				ui.selected_action == ACT_INVITE ? "Invite" : hint && ui.selected_action == ACT_SIGN_IN ? hint :
+				"Select");
+			if (ui.page != NX_LIVEUI_PAGE_MESSAGE)
+				hint_set(view, NX_LIVEUI_BUTTON_B, ask ? "Cancel" : "Back");
+			if (x_hint())
+				hint_set(view, NX_LIVEUI_BUTTON_X, x_hint());
+			view->selection = ui.selection;
+			view->item_count = ui.item_count;
+			for (i = 0; i < ui.item_count; i++)
+				view->items[i] = ui.items[i];
+		}
 		copy(view->entry, sizeof(view->entry), ui.entry);
 		view->limit = ui.limit;
-		view->asked = ui.asked != NULL;
 		view->marked = ui.marked;
 		view->caps = ui.caps;
 		view->key = ui.key;
-		/* the buttons' hints */
-		switch (ui.page)
-		{
-		case NX_LIVEUI_PAGE_KEYBOARD:
-			hint_set(view, NX_LIVEUI_BUTTON_A, "Type");
-			hint_set(view, NX_LIVEUI_BUTTON_X, "Delete");
-			hint_set(view, NX_LIVEUI_BUTTON_Y, "Space");
-			hint_set(view, NX_LIVEUI_BUTTON_LT, ui.caps ? "abc" : "ABC");
-			hint_set(view, NX_LIVEUI_BUTTON_START, "Done");
-			break;
-		case NX_LIVEUI_PAGE_ACCOUNTS:
-			hint_set(view, NX_LIVEUI_BUTTON_A, "Sign in");
-			hint_set(view, NX_LIVEUI_BUTTON_X, "Remove");
-			hint_set(view, NX_LIVEUI_BUTTON_B, "Back");
-			break;
-		case NX_LIVEUI_PAGE_WORKING:
-			break;
-		case NX_LIVEUI_PAGE_HOME:
-			hint_set(view, NX_LIVEUI_BUTTON_A, "Select");
-			if (ui.selected_action == ACT_JOIN)
-				hint_set(view, NX_LIVEUI_BUTTON_X, "Decline");
-			hint_set(view, NX_LIVEUI_BUTTON_B, "Close");
-			break;
-		default:
-			hint_set(view, NX_LIVEUI_BUTTON_A, ui.selected_action == ACT_INVITE ? "Invite" : "Select");
-			if (ui.selected_action == ACT_INVITE && ui.page != NX_LIVEUI_PAGE_FRIENDS)
-				hint_set(view, NX_LIVEUI_BUTTON_X, "Add friend");
-			hint_set(view, NX_LIVEUI_BUTTON_B, "Back");
-			break;
-		}
 	}
-	any = showing || view->toast[0];
 	unlock();
-	return any;
+	return view->showing;
 }
 
 /* ---------- the last network problem (any thread) */
