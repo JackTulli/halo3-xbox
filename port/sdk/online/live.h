@@ -222,6 +222,7 @@ PORT_MS_ABI int port_live_on_worker(void);
 // received are polled for on the heartbeat thread once signed in (every 5 s), into invite.h's inbox.
 
 #define PORT_LIVE_UNSUPPORTED (-2)
+#define PORT_LIVE_REFUSED (-3)
 
 typedef struct port_live_friend {
     unsigned long long xuid;
@@ -233,6 +234,8 @@ typedef char port_live_friend_size_check[sizeof(port_live_friend) == 48 ? 1 : -1
 
 int port_live_friends(port_live_friend *out, unsigned int capacity, unsigned int *count_out);
 // Sends a game invite for `session` (an XSESSION_INFO, 60 bytes, of class `session_class`: invite.h) to `to_xuid`.
+// PORT_LIVE_REFUSED when the server answered and did not take it (404 too: that may be the player, not the route,
+// which the poll finds out about).
 PORT_MS_ABI int port_live_invite_send(unsigned long long to_xuid, const unsigned char session[60], int session_class);
 // An invite received was accepted or declined: the server stops delivering it.
 int port_live_invite_ack(const char *id, int accepted);

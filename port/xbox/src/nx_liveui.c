@@ -23,6 +23,11 @@ invites received head the first page, and joining one is what accepting it in
 the Xbox 360's Guide is (port/sdk/online/invite.c): the game then joins the
 party's host. The server knows the console by player 1's account.
 
+The recent players are the Xbox 360 Guide's: whoever was in a lobby with this
+console's players, the last one first, to be invited without being a friend.
+The game names them (port/probe/extra/invite_lobby.cpp, port_recent_player);
+they are kept on the hard disk (T:\sbl_recent.txt).
+
 It is XAM's Guide as far as the game is concerned: guide_button (BACK and
 START together: xbox_runtime.c makes them the Guide button the console's
 controllers lack), guide_showing, guide_controller and
@@ -73,7 +78,9 @@ unsigned long xbox_signin_controller(unsigned long controller);
 #define ACCOUNT_SLOTS 8                 /* the accounts the screen keeps: T:\sbl_acct_0.json to _7 */
 #define ACCOUNTS_LISTED 12              /* and older builds' files: one a built-in profile, upstream's default */
 #define IMPORTS_LISTED 8
-#define FRIENDS_LISTED 32               /* those online come first */
+#define FRIENDS_LISTED 32               /* those online come first; the recent players kept too */
+#define HERE_US 5000000ULL              /* a player the game named this lately is in the lobby */
+#define MET_AGAIN_US 600000000ULL       /* ... and after this long is met again (a map's load is no parting) */
 #define PATH_SIZE 128
 #define STICK_PRESS 20000               /* a stick this far over is a press of that direction */
 #define STICK_RELEASE 12000
@@ -99,7 +106,7 @@ enum
 	ACT_CONFIRM_REMOVE,
 	ACT_KEEP,
 	ACT_OK,                /* a message's button */
-	ACT_FRIENDS,           /* the friends page, the list read again */
+	ACT_FRIENDS,           /* arg: the friends page or the recent players', the list read again */
 	ACT_INVITE,            /* arg: the friend */
 	ACT_JOIN               /* arg: the invite, counted from the oldest */
 };
@@ -169,10 +176,13 @@ static struct
 	struct account imports[IMPORTS_LISTED];
 	int import_count;
 	int remove_index;
-	port_live_friend friends[FRIENDS_LISTED];  /* (reserved: invited from here) */
+	port_live_friend friends[FRIENDS_LISTED];  /* the friends page's or the recent players' (online: -1 not known;
+	                                              reserved: invited from here) */
 	int friend_count, friends_reading;
 	port_invite invites[PORT_INVITE_INBOX];    /* newest first, as of build_items */
 	int invite_count;
+	struct { unsigned long long xuid, seen_us; char gamertag[16]; } recent[FRIENDS_LISTED];    /* the last met first */
+	int recent_count, recent_loaded;
 
 	/* the controller */
 	unsigned short last_buttons;
@@ -228,6 +238,15 @@ static void copy(char *to, unsigned long size, const char *from)
 {
 	if (size)
 		snprintf(to, size, "%s", from ? from : "");
+}
+
+static void narrow(char *to, unsigned long size, const unsigned short *from)
+{
+	unsigned long i = 0;
+
+	for (; from && from[i] && i + 1 < size; i++)
+		to[i] = from[i] >= ' ' && from[i] < 127 ? (char)from[i] : from[i] < ' ' ? ' ' : '?';
+	to[i] = 0;
 }
 
 static int same_name(const char *a, const char *b)
@@ -473,6 +492,18 @@ static int has_friends(void)
 	return port_live_signed_in() && player_status(ui.user) == NX_LIVEUI_STATUS_SIGNED_IN;
 }
 
+static int in_lobby(unsigned long long xuid)
+{
+	int i;
+
+	for (i = 0; i < ui.recent_count; i++)
+	{
+		if (ui.recent[i].xuid == xuid)
+			return ui.recent[i].seen_us && now_us() - ui.recent[i].seen_us < HERE_US;
+	}
+	return 0;
+}
+
 /* the page's items again (the status changes under it), the chosen one kept */
 static void build_items(void)
 {
@@ -503,7 +534,8 @@ static void build_items(void)
 					item_add(value, "invited you", NX_LIVEUI_ITEM_PRIMARY, 1, ACT_JOIN, ui.invite_count - 1 - i);
 				}
 				item_add("Friends", port_invite_current_lobby(NULL, NULL) ? "invite to your party" : "",
-					NX_LIVEUI_ITEM_ACTION, 1, ACT_FRIENDS, 0);
+					NX_LIVEUI_ITEM_ACTION, 1, ACT_FRIENDS, NX_LIVEUI_PAGE_FRIENDS);
+				item_add("Recent players", "", NX_LIVEUI_ITEM_ACTION, 1, ACT_FRIENDS, NX_LIVEUI_PAGE_RECENT);
 			}
 			item_add("Switch account", "", NX_LIVEUI_ITEM_ACTION, saved > 1, ACT_ACCOUNTS, 0);
 			item_add("Create a new account", "", NX_LIVEUI_ITEM_ACTION, 1, ACT_CREATE, 0);
@@ -564,11 +596,17 @@ static void build_items(void)
 		item_add("OK", "", NX_LIVEUI_ITEM_PRIMARY, 1, ACT_OK, 0);
 		break;
 	case NX_LIVEUI_PAGE_FRIENDS:
+	case NX_LIVEUI_PAGE_RECENT:
 		for (i = 0; i < ui.friend_count; i++)
-			item_add(ui.friends[i].gamertag, ui.friends[i].reserved ? "invited" : ui.friends[i].online ? "online" :
-				"offline", NX_LIVEUI_ITEM_ACCOUNT, ui.friends[i].online && port_invite_current_lobby(NULL, NULL),
-				ACT_INVITE, i);
-		item_add("Look again", "", NX_LIVEUI_ITEM_ACTION, !ui.friends_reading, ACT_FRIENDS, 0);
+		{
+			const port_live_friend *f = &ui.friends[i];
+			const int here = in_lobby(f->xuid);
+
+			item_add(f->gamertag, here ? "in your party" : f->reserved ? "invited" : f->online > 0 ? "online" :
+				f->online ? "" : "offline", NX_LIVEUI_ITEM_ACCOUNT, !here && f->online &&
+				port_invite_current_lobby(NULL, NULL), ACT_INVITE, i);
+		}
+		item_add("Look again", "", NX_LIVEUI_ITEM_ACTION, !ui.friends_reading, ACT_FRIENDS, ui.page);
 		break;
 	default:
 		break;
@@ -800,12 +838,104 @@ static void toast_locked(int kind, const char *text)
 	ui.toast_us = now_us();
 }
 
+/* ---------- the recent players (T:\sbl_recent.txt: the server, then a line each: XUID, space, gamertag) */
+
+static void recent_load(void)
+{
+	char file[PATH_SIZE], text[FRIENDS_LISTED * 40 + 64], *line, *next;
+	const char *server = server_name();
+	int got, n = 0;
+
+	if (ui.recent_loaded)
+		return;
+	ui.recent_loaded = 1;
+	data_file("sbl_recent.txt", file);
+	if (!file[0] || (got = live_host_read_file(file, text, sizeof(text) - 1)) <= 0)
+		return;
+	text[got] = 0;
+	for (line = text; line && *line && n < FRIENDS_LISTED; line = next)
+	{
+		unsigned long long xuid = 0;
+		char *p = line;
+
+		if ((next = strchr(line, '\n')) != NULL)
+			*next++ = 0;
+		if (line == text)
+		{
+			if (strcmp(line, server) != 0)
+				return;                 /* (another server's accounts) */
+			continue;
+		}
+		for (; (*p >= '0' && *p <= '9') || (*p >= 'A' && *p <= 'F'); p++)
+			xuid = xuid << 4 | (unsigned long long)(*p <= '9' ? *p - '0' : *p - 'A' + 10);
+		if (p != line + 16 || *p != ' ' || !p[1])
+			continue;
+		ui.recent[n].xuid = xuid;
+		copy(ui.recent[n++].gamertag, sizeof(ui.recent[0].gamertag), p + 1);
+	}
+	ui.recent_count = n;
+}
+
+/* (the Live worker) */
+static void recent_save_job(const void *data)
+{
+	char file[PATH_SIZE], text[FRIENDS_LISTED * 40 + 64];
+	int i, n;
+
+	(void)data;
+	data_file("sbl_recent.txt", file);
+	lock();
+	n = snprintf(text, sizeof(text), "%s\n", server_name());
+	for (i = 0; i < ui.recent_count; i++)
+		n += snprintf(text + n, sizeof(text) - n, "%08lX%08lX %s\n", (unsigned long)(ui.recent[i].xuid >> 32),
+			(unsigned long)ui.recent[i].xuid, ui.recent[i].gamertag);
+	unlock();
+	if (file[0])
+		live_host_write_file(file, text, (unsigned int)n);
+}
+
+/* The game, once a UI update for each player of another console in the lobby who has an account. */
+void port_recent_player(unsigned long long xuid, const unsigned short *name)
+{
+	char gamertag[16], text[64];
+	const unsigned long long now = now_us();
+	int i, met;
+
+	if (!port_live_signed_in() || !xuid || !name || !name[0])
+		return;
+	narrow(gamertag, sizeof(gamertag), name);
+	lock();
+	recent_load();
+	for (i = 0; i < ui.recent_count && ui.recent[i].xuid != xuid; i++)
+		;
+	met = i == ui.recent_count || !ui.recent[i].seen_us || now - ui.recent[i].seen_us > MET_AGAIN_US;
+	if (met)
+	{
+		if (i == ui.recent_count && ui.recent_count < FRIENDS_LISTED)
+			ui.recent_count++;
+		if (i == FRIENDS_LISTED)
+			i--;                        /* (the one met longest ago goes) */
+		memmove(&ui.recent[1], &ui.recent[0], i * sizeof(ui.recent[0]));
+		i = 0;
+		ui.recent[0].xuid = xuid;
+		copy(ui.recent[0].gamertag, sizeof(ui.recent[0].gamertag), gamertag);
+	}
+	ui.recent[i].seen_us = now;
+	unlock();
+	if (met)
+	{
+		snprintf(text, sizeof(text), "met %s", gamertag);
+		log_line(text);
+		port_live_post(recent_save_job, NULL, 0);
+	}
+}
+
 /* ---------- friends and invites (HTTP: on the Live worker) */
 
-/* a note of the friends page's, while it is still there */
+/* a note of the friends page's or the recent players', while it is still there */
 static void friends_note(int kind, const char *text)
 {
-	if (ui.showing && ui.page == NX_LIVEUI_PAGE_FRIENDS)
+	if (ui.showing && (ui.page == NX_LIVEUI_PAGE_FRIENDS || ui.page == NX_LIVEUI_PAGE_RECENT))
 		notice(kind, text);
 }
 
@@ -815,23 +945,43 @@ static void friends_job(const void *data)
 	unsigned int count = 0;
 	const int result = port_live_friends(list, FRIENDS_LISTED, &count);
 	char text[64];
+	int i, j;
 
 	(void)data;
 	lock();
 	ui.friends_reading = 0;
-	ui.friend_count = result == 0 ? (int)count : 0;
-	memcpy(ui.friends, list, sizeof(list[0]) * ui.friend_count);
+	if (ui.page == NX_LIVEUI_PAGE_RECENT)
+	{
+		/* those who are friends too: whether they are online */
+		for (i = 0; i < ui.friend_count; i++)
+		{
+			for (j = 0; result == 0 && j < (int)count; j++)
+			{
+				if (list[j].xuid == ui.friends[i].xuid)
+					ui.friends[i].online = list[j].online;
+			}
+		}
+	}
+	else
+	{
+		ui.friend_count = result == 0 ? (int)count : 0;
+		memcpy(ui.friends, list, sizeof(list[0]) * ui.friend_count);
+	}
 	if (ui.page == NX_LIVEUI_PAGE_FRIENDS)
 	{
 		ui.selection = 0;               /* the first friend, not "Look again" */
 		ui.selected_action = ACT_NONE;
+		friends_note(result ? NX_LIVEUI_NOTE_ERROR : NX_LIVEUI_NOTE_INFO,
+			result == PORT_LIVE_UNSUPPORTED ? "This server keeps no friends list." :
+			result ? "The friends list could not be read: SlopBox Live did not answer." :
+			count ? "" : "No friends yet.");
 	}
-	friends_note(result ? NX_LIVEUI_NOTE_ERROR : NX_LIVEUI_NOTE_INFO,
-		result == PORT_LIVE_UNSUPPORTED ? "This server keeps no friends list." :
-		result ? "The friends list could not be read: SlopBox Live did not answer." :
-		count ? "" : "No friends yet.");
+	i = ui.page == NX_LIVEUI_PAGE_RECENT ? ui.friend_count : -1;
 	unlock();
-	snprintf(text, sizeof(text), "friends: %u (result %d)", count, result);
+	if (i >= 0)
+		snprintf(text, sizeof(text), "recent players: %d; friends: %u (result %d)", i, count, result);
+	else
+		snprintf(text, sizeof(text), "friends: %u (result %d)", count, result);
 	log_line(text);
 }
 
@@ -842,11 +992,14 @@ static void invite_job(const void *data)
 	const char *why = "";
 	const int lobby_there = port_invite_current_lobby(&lobby, &why);
 	const int result = lobby_there ? port_live_invite_send(to->xuid, lobby.session, lobby.session_class) : -1;
-	char text[96];
+	char text[160];
 	int i;
 
 	if (result == 0)
 		snprintf(text, sizeof(text), "Invited %s to your party.", to->gamertag);
+	else if (result == PORT_LIVE_REFUSED)
+		snprintf(text, sizeof(text), "SlopBox Live did not take the invite to %s. It may want you to be friends first.",
+			to->gamertag);
 	else
 		copy(text, sizeof(text), !lobby_there ? why : result == PORT_LIVE_UNSUPPORTED ?
 			"This server delivers no invites." : "The invite was not sent: SlopBox Live did not answer.");
@@ -1228,15 +1381,6 @@ static void keyboard_start(void)
 
 #define VKBD_HIGHLIGHT_TEXT 0x20000000UL
 
-static void narrow(char *to, unsigned long size, const unsigned short *from)
-{
-	unsigned long i = 0;
-
-	for (; from && from[i] && i + 1 < size; i++)
-		to[i] = from[i] >= ' ' && from[i] < 127 ? (char)from[i] : from[i] < ' ' ? ' ' : '?';
-	to[i] = 0;
-}
-
 /* The guide's keyboard, for a text the game asks for: the same keyboard. As on the Xbox 360 it answers "pending" at
 once, and the text comes through the XOVERLAPPED when the player is done (ERROR_CANCELLED if they back out). */
 unsigned long XShowKeyboardUI(unsigned long user, unsigned long flags, const unsigned short *text,
@@ -1335,12 +1479,27 @@ struct work
 	struct join join;
 };
 
-/* the friends page, its list being read */
-static void friends_start(struct work *work)
+/* the friends page, its list being read; or the recent players', who is online being asked */
+static void friends_start(struct work *work, int page)
 {
+	int i;
+
 	ui.friend_count = 0;
-	go(NX_LIVEUI_PAGE_FRIENDS);
-	notice(NX_LIVEUI_NOTE_INFO, "Reading the friends list...");
+	if (page == NX_LIVEUI_PAGE_RECENT)
+	{
+		recent_load();
+		for (i = 0; i < ui.recent_count; i++)
+		{
+			ui.friends[i].xuid = ui.recent[i].xuid;
+			copy(ui.friends[i].gamertag, sizeof(ui.friends[i].gamertag), ui.recent[i].gamertag);
+			ui.friends[i].online = -1;
+			ui.friends[i].reserved = 0;
+		}
+		ui.friend_count = ui.recent_count;
+	}
+	go(page);
+	notice(NX_LIVEUI_NOTE_INFO, page == NX_LIVEUI_PAGE_FRIENDS ? "Reading the friends list..." :
+		ui.recent_count ? "" : "Nobody yet. The players you meet in a lobby or a game are kept here.");
 	if (!ui.friends_reading)
 	{
 		ui.friends_reading = 1;
@@ -1437,7 +1596,7 @@ static void choose(struct work *work)
 		back();
 		break;
 	case ACT_FRIENDS:
-		friends_start(work);
+		friends_start(work, arg);
 		break;
 	case ACT_INVITE:
 		if (arg >= 0 && arg < ui.friend_count)
@@ -1769,7 +1928,7 @@ unsigned long XShowFriendsUI(unsigned long user)
 	memset(&work, 0, sizeof(work));
 	lock();
 	if (has_friends())
-		friends_start(&work);
+		friends_start(&work, NX_LIVEUI_PAGE_FRIENDS);
 	unlock();
 	do_work(&work);
 	return ERROR_SUCCESS;
@@ -1912,10 +2071,11 @@ int nx_liveui_view(struct nx_liveui_view *view)
 				copy(view->subtitle, sizeof(view->subtitle), ui.accounts[ui.remove_index].gamertag);
 			break;
 		case NX_LIVEUI_PAGE_FRIENDS:
+		case NX_LIVEUI_PAGE_RECENT:
 		{
 			const char *why;
 
-			copy(view->title, sizeof(view->title), "Friends");
+			copy(view->title, sizeof(view->title), ui.page == NX_LIVEUI_PAGE_FRIENDS ? "Friends" : "Recent players");
 			copy(view->subtitle, sizeof(view->subtitle), port_invite_current_lobby(NULL, &why) ?
 				"Choose who to invite to your party" : why);
 			break;

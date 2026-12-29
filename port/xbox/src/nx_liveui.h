@@ -3,8 +3,8 @@ NX_LIVEUI.H
 
 The console's SlopBox Live screen (nx_liveui.c works it, the renderer's
 xr_liveui.c draws it): signing in, creating an account, adding one from a
-PC, signing out, for each controller; the friends list, inviting a friend to
-the party the player is in, and joining a friend's by their invite. The
+PC, signing out, for each controller; the friends list and the players met
+lately, inviting one to the party the player is in, and joining theirs by an invite. The
 console has no Guide, so this is its sign-in screen: a controller opens it by holding BACK and pressing START,
 and the game opens it when it asks a player to sign in to Xbox Live
 (XShowSigninUI). Its keyboard is also the game's own (XShowKeyboardUI): a
@@ -33,6 +33,7 @@ enum
 	NX_LIVEUI_PAGE_IMPORT,     /* account files copied from a PC */
 	NX_LIVEUI_PAGE_REMOVE,     /* forgetting an account: yes or no */
 	NX_LIVEUI_PAGE_FRIENDS,    /* the friends, to invite one to the party */
+	NX_LIVEUI_PAGE_RECENT,     /* the players met lately, for the same */
 	NX_LIVEUI_PAGE_MESSAGE     /* a result with one button */
 };
 

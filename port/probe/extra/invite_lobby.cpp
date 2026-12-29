@@ -10,6 +10,9 @@
 // address and the key exchange key, an XSESSION_INFO's layout). A member's is the host's
 // (managed_session_create_client keeps the description it joined), so any player in the lobby can share it. Offline
 // (session class 0), between sessions or before the life cycle starts there is no lobby another console could join.
+//
+// The Xbox build is told of the lobby's players too: those of other consoles with a Live account are its Guide's
+// recent players (port/xbox/src/nx_liveui.c).
 #include <xtl.h>
 #include <string.h>
 #include "cseries/cseries.h"
@@ -24,6 +27,10 @@
 
 typedef char invite_lobby_description_size[
     sizeof(s_transport_session_description) == PORT_INVITE_SESSION_SIZE ? 1 : -1];
+
+#if defined(PORT_XBOX)
+extern "C" void port_recent_player(unsigned __int64 xuid, const wchar_t *name);
+#endif
 
 extern "C" void invite_lobby_update(void)
 {
@@ -43,6 +50,21 @@ extern "C" void invite_lobby_update(void)
                                       : PORT_INVITE_CLASS_SYSTEM_LINK;
             lobby.host = squad->is_host();
         }
+#if defined(PORT_XBOX)
+        if (lobby.session_class != PORT_INVITE_CLASS_NONE) {
+            const c_network_session_membership *members = squad->get_session_membership();
+            for (long index = 0; index < 16; index++) {
+                if (!members->is_player_valid(index) ||
+                    members->get_player(index)->peer_index == members->local_peer_index())
+                    continue;
+                const s_player_configuration *player = members->get_player_data(index);
+                // An account's XUID has 9 in bits 48-51; a guest's its number in bits 54-55 too. (client.guest is not
+                // that: c_controller.cpp sets it from the right to use the file share.)
+                if ((player->client.xuid >> 48 & 0xCF) == 9)
+                    port_recent_player(player->client.xuid, player->host.name);
+            }
+        }
+#endif
     }
     port_invite_set_squad(&lobby);
 }

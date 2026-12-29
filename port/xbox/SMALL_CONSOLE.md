@@ -1591,3 +1591,7 @@ emulator has the console's. The stop's report now gives what all the required pa
   code needed nothing: a party stays together after a game, and "Bring Party" takes it along. The poll (every 5 s on the kept
   connection) uses 64 KB for a moment instead of the PC's 256: The Covenant has some 220 KB of the kernel's memory free. To test it:
   `HALO3_PROBE_NET=live` or `=party` hosts, `=wait` is the one invited, and `HALO3_XBOX_INPUT_SCRIPT` presses the buttons.
+- **Recent players**, as in the Xbox 360's Guide: `invite_lobby.cpp` names the lobby's players of other consoles once a UI update
+  (`port_recent_player`), and the SlopBox Live screen lists the last 32 for an invite, also those who are nobody's friend; kept in
+  `T:\sbl_recent.txt`, for one server. A guest is told by the XUID (the headers' `client.guest` is the right to use the file share).
+  An invite the server refuses, a 404 too, no longer turns the invites off: that may be the player, not the route.

@@ -4191,11 +4191,7 @@ PORT_MS_ABI int port_live_invite_send(unsigned long long to_xuid, const unsigned
     sb_char(&b, '}');
     char resp[256];
     const int status = live_http_request("POST", "/xlive/v1/invites/send", body, resp, sizeof(resp));
-    if (status == 404) {
-        live_unsupported(&g_live.invites_unsupported, "game invites");
-        return PORT_LIVE_UNSUPPORTED;
-    }
-    return status >= 200 && status < 300 ? 0 : -1;
+    return status >= 200 && status < 300 ? 0 : status > 0 ? PORT_LIVE_REFUSED : -1;
 }
 
 int port_live_invite_ack(const char *id, int accepted)

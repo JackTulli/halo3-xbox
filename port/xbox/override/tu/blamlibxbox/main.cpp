@@ -3711,6 +3711,15 @@ static void main_probe_net_update()
                     &details->session_id, &details->secure_address, &details->session_key);
             }
         }
+    } else if (shell && *setting == 'j' && g_network_search_globals.slots != 0) {
+        // (joined: the search gives the menus' memory back before a game starts, as the game browser's screen does)
+        char line[120];
+        csnzprintf(line, sizeof(line), "halo3-xbox: probe: net: the search ended; its sessions were at %08lx, %lu bytes\n",
+            (unsigned long)g_network_search_globals.slots, g_network_search_globals.maximum * sizeof(s_available_session));
+        nx_log_quiet(line);
+        network_search_end();
+        g_network_search_globals.maximum = 0;
+        g_network_search_globals.allocator = 0;
     }
     char text[200];
     e_session_game_start_error start_error = (e_session_game_start_error)0;
