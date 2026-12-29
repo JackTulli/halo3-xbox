@@ -153,7 +153,7 @@ def add_arguments(parser):
 class Buffer:
     """A vertex or index buffer of a geometry resource."""
     __slots__ = ("kind", "index", "descriptor_at", "count", "declaration", "stride", "size", "location", "value_at",
-                 "offset", "uses")
+                 "offset", "uses", "fresh")      # fresh: (h3x_people.py) its bytes, made anew; else None
 
     def describe(self):
         if self.kind == "index":
@@ -238,7 +238,7 @@ def _read(m, index, record, info_at, info_size):
             if d is None:
                 return problem(f"{kind} buffer {i} has no descriptor")
             b = Buffer()
-            b.kind, b.index, b.descriptor_at, b.uses = kind, i, control + d, set()
+            b.kind, b.index, b.descriptor_at, b.uses, b.fresh = kind, i, control + d, set(), None
             if kind == "vertex":
                 b.count, b.declaration, b.stride, b.size = struct.unpack_from(">ihhi", m.tags, control + d)
             else:
@@ -516,9 +516,9 @@ def build(strip, primary):
         b = shape.buffer
         if b.size == 0 or shape.action == "empty":
             continue
-        if b.offset + b.size > len(primary):
+        if b.fresh is None and b.offset + b.size > len(primary):
             raise MapError(f"resource {strip.resource} ({strip.geometry.name}): {b.describe()} runs past its part")
-        data = bytes(primary[b.offset:b.offset + b.size])
+        data = bytes(primary[b.offset:b.offset + b.size]) if b.fresh is None else b.fresh
         if shape.action == "strip":
             data = _take_words(data, b.stride // 4, shape.words)
         if len(data) != shape.size:
@@ -537,11 +537,15 @@ def patches(m, strip):
     for shape in strip.shapes:
         b = shape.buffer
         if shape.action != "whole":
-            if shape.count != b.count:
+            if shape.count != b.count or b.fresh is not None:
                 out.append((b.descriptor_at, struct.pack(">i", shape.count)))
             if shape.stride != b.stride:
                 out.append((b.descriptor_at + 6, struct.pack(">h", shape.stride)))
             out.append((b.descriptor_at + 8, struct.pack(">i", shape.size)))
+        elif b.fresh is not None:
+            out.append((b.descriptor_at + (4 if b.kind == "index" else 8), struct.pack(">i", shape.size)))
+            if b.kind == "vertex":
+                out.append((b.descriptor_at, struct.pack(">i", shape.count)))
         if b.value_at is not None and shape.offset != b.offset:
             out.append((b.value_at, struct.pack(">I", 2 << 29 | shape.offset)))
     return out

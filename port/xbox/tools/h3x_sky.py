@@ -25,6 +25,9 @@ def add_arguments(parser):
     parser.add_argument("--sky-small", default="", metavar="WxH", help="the size for the skies --sky-small-for names (cinematics')")
     parser.add_argument("--sky-small-for", action="append", default=[], metavar="TEXT", help="a sky whose tag name holds TEXT is made at --sky-small")
     parser.add_argument("--sky-without", action="append", default=[], metavar="TEXT", help="no picture for a sky whose tag name holds TEXT")
+    parser.add_argument("--sky-elevation-for", action="append", default=[], metavar="TEXT=LOW,HIGH", help="(build 110) other angles for a sky whose tag "
+                        "name holds TEXT; the renderer knows it by its gradient (xr_game.c: panorama_low)")
+    parser.add_argument("--sky-more-for", action="append", default=[], metavar="TEXT=ARGS", help="(build 110) more arguments for that sky's painter")
     parser.add_argument("--sky-elevation", default="-8,56", metavar="LOW,HIGH", help="degrees (the renderer's own: xr_game.c)")
     parser.add_argument("--sky-eye", default="0,0,0", metavar="X,Y,Z", help="where the sky is seen from")
     parser.add_argument("--sky-skip", default="skydome,sky_dome,fx_", metavar="TEXT,...", help="materials left out (the dome is the gradient's)")
@@ -157,13 +160,14 @@ def make(m, textures, parts, retail, cuts, options, log, taken=()):
                 log(f"sky {name.split(chr(92))[-1]}: its gradient {dome}")
             else:
                 log(f"sky {name.split(chr(92))[-1]}: no room for its gradient's colours: the level's")
-        key = hashlib.md5(repr((size, options.sky_elevation, eye, options.sky_skip, light,
+        angles, more = of_sky(options.sky_elevation_for, name, options.sky_elevation), of_sky(options.sky_more_for, name, "")
+        key = hashlib.md5(repr((size, angles, eye, options.sky_skip, light, *([more] if more else []),
                                 os.path.getsize(path))).encode()).hexdigest()[:10]
         prefix = os.path.join(cache, f"{stem}.sky.{key}")
         rows.append((number, tag, name, size, f"{prefix}_{number}.png"))
         if not os.path.exists(rows[-1][4]):
             jobs.append(painter_command() + [
-                path, prefix, "--sky", str(number), "--size", size, f"--el={options.sky_elevation}", f"--eye={eye}",
+                path, prefix, "--sky", str(number), "--size", size, f"--el={angles}", f"--eye={eye}", *more.split(),
                 "--skip", options.sky_skip, "--light", light, "--maps-dir", options.maps_dir or os.path.dirname(path)])
     running = []
     while jobs or running:

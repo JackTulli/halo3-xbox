@@ -612,6 +612,8 @@ class Converter:
         env.update(environment or {})
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUNBUFFERED"] = "1"
+        # (h3x_people.py: painted pictures of the people, who stand in most levels of the campaign)
+        env.setdefault("H3X_PEOPLE_CACHE", os.path.join(self.work, "people"))
         library = sound_library()
         if library:
             env["H3X_SOUND_LIB"] = library

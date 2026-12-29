@@ -28,6 +28,7 @@ import struct
 from collections import Counter, defaultdict
 
 import h3x_native
+import h3x_people
 import h3x_relief
 import h3x_pixels as pixels
 import h3x_policy
@@ -565,7 +566,7 @@ def build(cut, primary, secondary):
                 part, address = source.level_source(level, t.split)
                 if parts[part] is None:
                     raise MapError(f"{t.tag_name}: level {level} is in a part the map does not have")
-                return h3x_relief.lit(t, level, read_level(source, level, 0, parts[part], address))     # (build 98)
+                return h3x_people.paint(t, level, h3x_relief.lit(t, level, read_level(source, level, 0, parts[part], address)))
             if shape.power2:
                 data, name, count, word = h3x_native.build_power2(t.d3d_format, t.width, t.height, t.levels, read,
                                                                   shape.width, shape.height, dxt1=shape.dxt1,

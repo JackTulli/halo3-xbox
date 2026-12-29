@@ -614,7 +614,12 @@ def make_material(ground, g, options, log, output, most=4):
             own = own * shade(slopes, sun, hollow=0.15, shadows=0)[..., None]
             notes.append(f"{'RGBA'[c]} relief {name} x{u:g},{v:g}")
         colour = colour + s[..., c:c + 1] * (own ** (1 / GAMMA))        # (the console's passes mix coded values)
-    colour = colour * float(wish.get("bright", 1.0)) * ground.bright(g.short)
+    # ("bright": one number, or one for each channel; "contrast": how far from its mean each place is, 1 as the original's)
+    contrast = float(wish.get("contrast", 1.0))
+    if contrast != 1.0:
+        middle = np.maximum(colour.mean((0, 1)), 1e-3)
+        colour = middle * (np.maximum(colour, 1e-4) / middle) ** contrast
+    colour = colour * np.array(wish.get("bright", 1.0), dtype=float) * ground.bright(g.short)
     # drawn as 4 * B * A * light, A one half on average: B = C / 2
     peaks = colour.max(-1)
     gain = next((k for k in (4, 2) if k <= most and (peaks * k / 2 > 1.0).mean() <= 0.005), 1)

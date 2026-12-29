@@ -47,6 +47,7 @@ import h3x_hash  # noqa: E402
 import h3x_lightmap  # noqa: E402
 import h3x_policy  # noqa: E402
 import h3x_terrain  # noqa: E402
+import h3x_people  # noqa: E402
 import h3x_relief  # noqa: E402
 import h3x_display  # noqa: E402
 import h3x_tint  # noqa: E402
@@ -385,6 +386,7 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
     h3x_display.mark(m, textures, options, log)
     h3x_display.mark_fades(textures, options, log)
     h3x_relief.prepare(m, textures, parts, retail, options, log)     # (build 98)
+    h3x_people.prepare(m, textures, parts, retail, options, log)     # (build 110)
     h3x_terrain.prepare(m, textures, parts, retail, options, log)
     h3x_albedo.prepare(m, textures, parts, retail, options, log)    # (mpvis: h3_albedo.py)
     cuts = h3x_cut.plan(m, textures, options, fixups)
@@ -707,9 +709,14 @@ def strip_geometry(m, parts, retail, options, log, dropped=()):
     """Stage 3 (h3x_geometry.py, which has the rules): vertex data the console never reads is taken out of the
     render geometry. As h3x_geometry.apply(), but for the resources --drop leaves without data: those keep only
     the changes to their tables (a fix-up list may be shared with a resource that stays)."""
-    strips = h3x_geometry.plan(m, h3x_geometry.collect(m), options)
+    geometries = h3x_geometry.collect(m)
     by_segment = {(part.segment, part.tier): part for part in parts}
-    tag_patches = []
+    # (build 110) rounder heads first: their buffers are then stripped as the others
+    def primary_of(g):
+        return retail.part(by_segment[(g.record["segment"], 0)]) if (g.record["segment"], 0) in by_segment and g.resource not in dropped else None
+    tag_patches = h3x_people.smooth(m, geometries, primary_of, options, log)
+    h3x_people.bones(m, geometries, primary_of, log)
+    strips = h3x_geometry.plan(m, geometries, options)
     for strip in strips:
         if not strip.method:
             continue
@@ -988,6 +995,7 @@ def main():
                              "map has them (default), or taken to the display's terms and marked xRGB (h3x_display.py)")
     h3x_terrain.add_arguments(parser)
     h3x_relief.add_arguments(parser)
+    h3x_people.add_arguments(parser)
     h3x_albedo.add_arguments(parser)    # (mpvis: h3_albedo.py)
     h3x_tint.add_arguments(parser)
     h3x_sky.add_arguments(parser)

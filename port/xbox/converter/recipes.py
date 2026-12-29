@@ -153,7 +153,7 @@ def _look98(console, name):
 # (build 102) the campaign's look: the lightmap at the camera's exposure with the colour maps in the display's terms, and
 # each sky's model painted into one picture round the point the level is seen from (h3x_sky.py)
 _SKY = ["--sky-panorama=2048x256", "--sky-small=1024x128", "--sky-small-for=cinematic", "--sky-small-for=halo_reveal",
-        "--sky-skip=skydome,sky_dome,fx_,lightning", "--drop-painted-skies"]
+        "--sky-skip=skydome,sky_dome,fx_,lightning,waterfall_mist", "--drop-painted-skies"]
 _SKY_EYES = {
     "005_intro": ["--sky-eye=-9,175,5", "--sky-night=sky_night"],
     "010_jungle": ["--sky-eye=-9,175,5"],
@@ -161,10 +161,14 @@ _SKY_EYES = {
     "030_outskirts": ["--sky-eye=81,24,10"],
     "040_voi": ["--sky-eye=29,-95,10"],
     "050_floodvoi": ["--sky-eye=-8,20,10"],
-    "070_waste": ["--sky-eye=98,393,15", "--sky-without=waterfall"],
+    # (the map room's: the sea and the falls round it, in the day's haze)
+    "070_waste": ["--sky-eye=98,393,15", "--sky-without=waterfall", "--sky-eye-for=sky_02=-27,-95,-25", "--sky-elevation-for=sky_02=-30,40",
+                  "--sky-more-for=sky_02=--with-model=waterfall@-27,-95,-272,70,9 --sea=ocean,78A0C4,1C4478,3.5 --haze=A0C8F0,EAF2FA,0.82"],
     "100_citadel": ["--sky-eye=-36,179,10"],
     "110_hc": ["--sky-eye=-86,-62,15"],
-    "120_halo": ["--sky-eye=-305,-371,0"],
+    # (build 110) the flight from the ring stands far from the level: its sky is painted from the ship, without the one shot's blank card
+    "120_halo": ["--sky-eye=-305,-371,0", "--sky-eye-for=sky_01=-123,-22,-232", "--sky-elevation-for=sky_01=-30,40",
+                 "--sky-skip=skydome,sky_dome,fx_,lightning,waterfall_mist,hunkered_down"],
     # (build 105) the ceremony at sunset, the ocean the ship falls into, space
     "130_epilogue": ["--sky-eye=2,0,200", "--sky-eye-for=sky_01=306,228,0", "--sky-eye-for=sky_02=0,0,0", "--sky-light-for=sky_02=0.2"],
 }
@@ -188,10 +192,10 @@ def needs_painter(console, name):
 _SKY_DOMES = {
     "005_intro": ["--sky-dome=sky_night=000000,14131A"],
     "070_waste": ["--sky-dome=cinematic=1C2438,3C4A66", "--sky-dome=sky_00=4A5C82,9CB0CC", "--sky-dome=sky_01=4A5C82,9CB0CC",
-                  "--sky-dome=sky_02=5A6C90,B4C4D8"],
+                  "--sky-dome=sky_02=7CA4D8,DCE8F4"],
     "100_citadel": ["--sky-dome=sky_00=64789E,8E9AAC", "--sky-dome=sky_02=64789E,8E9AAC", "--sky-dome=sky_01=5E5668,9C8C82",
                     "--sky-dome=sky_03=5E5668,9C8C82", "--sky-dome=high_charity=5E5668,9C8C82"],
-    "120_halo": ["--sky-dome=sky_03=5C3A34,A05A44"],
+    "120_halo": ["--sky-dome=sky_03=5C3A34,A05A44", "--sky-dome=sky_01=0A0618,2A1444"],
     "130_epilogue": ["--sky-dome=sky_00=8E6472,F0A458", "--sky-dome=sky_01=6E7898,B4B2C8", "--sky-dome=sky_02=000000,02060C"],
 }
 
@@ -269,8 +273,14 @@ def map_options(console, name):
     raises = [f"@look/raises/{name}.{console}.args"] if name in _RAISES.get(console, ()) else []
     # (build 99) the multiplayer Spartan's body on 64 MB
     spartan = ["@look/mb64/spartan99.args"] if console == 64 and name in dict(MULTIPLAYER) else []
-    return _vehicles104(console, name) + spartan + look + raises + _recipe(console, name) + _look98(console, name) + \
-        _look102(console, name) + _objects105(name) + _unused104(console, name) + _ground107(console, name)
+    # (after build 108) Arrival's people, larger than anything else it shows
+    arrival = [f"@look/b109/{name}.{console}.args"] if name == "005_intro" else []
+    # (build 110) and the other levels'
+    if name in dict(CAMPAIGN) and not arrival:
+        arrival = [f"@look/b110/people.{console}.args"]
+    return _vehicles104(console, name) + arrival + spartan + look + raises + _recipe(console, name) + _look98(console, name) + \
+        _look102(console, name) + _objects105(name) + _unused104(console, name) + _ground107(console, name) + \
+        ([f"@look/b110/glows.{console}.args"] if name in dict(CAMPAIGN) else [])
 
 
 def _recipe(console, name):

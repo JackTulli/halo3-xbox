@@ -94,6 +94,10 @@ For each map the converter runs the repository's own tools with the options the 
   masks only where they fit (Guardian, Epitaph). Since 1.6.0 they have dual wielding again (its animations page
   from the hard disk like the rest) and the crosshairs at the 128 MB game's sizes; Last Resort's decorators, which
   the 64 MB disc never draws, keep their tags but no data.
+- The campaign's people since 1.15.0: [h3x_people.py](../tools/h3x_people.py) lights the relief maps of faces, uniforms and
+  armour into their pictures (`--people-relief`), with the colour under the skin and its shine, since the console draws a
+  person with one picture; and it gives Sergeant Johnson's head and cap four triangles for one on a curved surface
+  (`--people-smooth`). The lists are in [look/b110](../tools/look/b110).
 - The campaign levels have the original's colours since 1.10.0 (the Epilogue since 1.13.0): the baked light at the exposure the
   camera has in each part of the level, the colour maps in the display's terms, and their skies.
   [h3x_sky.py](../tools/h3x_sky.py) has [h3x_skybake.py](../tools/h3x_skybake.py) paint each sky's own model (clouds,
@@ -142,14 +146,15 @@ certificate, as [xbe_flags.py](../tools/xbe_flags.py) writes it at link time), a
 
 The pages are compressed with zlib 1.3 ([port/xbox/tools/zlib](../tools/zlib), zlib licence) on every system,
 so every copy of the converter writes the same files; only the ten levels' painted skies may differ in a few texels with
-another version of numpy. The converted maps and banks are byte for byte those of the build 108 discs (build 88's main
-menu), except the 128 MB main menu, where a newer tool keeps one first-person plasma rifle texture a little larger (20 KB).
+another version of numpy. The converted maps and banks are byte for byte those of the build 110 discs (build 108's
+multiplayer maps, build 88's main menu), except the 128 MB main menu, where a newer tool keeps one first-person plasma rifle texture a little larger (20 KB).
 
 ## Building the packages
 
 The converter runs from this folder as it is: `python3 converter_main.py`. The packages add the console
-programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.14.0
-build 108's, which take the maps of 1.14.0: with older ones the new grounds and the round counters are missing; the 64 MB one goes with the 64 MB maps and the `halo3-xbox.txt` of 1.12.0 or later, and needs the 64 MB
+programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.15.0
+build 110's, which take the maps of 1.15.0: with 1.14.0's campaign maps the larger pictures of the people, the glows and the shine are missing,
+with older ones the new grounds and the round counters too; the 64 MB one goes with the 64 MB maps and the `halo3-xbox.txt` of 1.12.0 or later, and needs the 64 MB
 campaign maps of 1.13.0; the 128 MB ones need the campaign maps of 1.10.0 or later, older ones give the wrong light; since 1.5.0 the programs read the packed animations, older ones cannot; the multiplayer maps of 1.8.0 and
 the programs of 1.8.0 go together: either with an older one gives the wrong light and colours) and the two
 libraries (`port/xbox/lib`: `h3x_sound_dsp` from [h3x_sound_dsp.c](../tools/h3x_sound_dsp.c) with

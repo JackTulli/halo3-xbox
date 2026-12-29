@@ -63,8 +63,8 @@ All pictures are from the emulator, at the 640x480 pixels a console draws.
   data. It uses baked lightmaps, simplified shaders, Halo CE-sized textures, particles, effects that light up what is
   around them, water, skies and their suns with lens flares, with the colours of every multiplayer map and campaign
   level fitted to the original's. Blended ground (sand into grass into rock) has a picture and a lit relief for each of
-  its layers. Sharp stencil shadows
-  are an option (`HALO3_XBOX_SHADOWS=stencil`). It renders at 640x480 with 480p and 16:9, on 128 MB also at
+  its layers. Stencil shadows of people, weapons and vehicles are an option: Settings > Screen Settings > STENCIL SHADOWS, in the
+  main menu and in the pause menu (off until you turn them on). It renders at 640x480 with 480p and 16:9, on 128 MB also at
   [1280x720](port/xbox/screenshots/valhalla-720p.jpg) (`HALO3_XBOX_720P=1`, with the component cable).
 - **Controls**: all six button layouts and four stick layouts of Halo 3, with the bumpers on the WHITE (left) and BLACK
   (right) buttons, and Halo 2's four layouts with places for equipment and for a second weapon. They are under Settings >

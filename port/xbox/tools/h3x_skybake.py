@@ -49,6 +49,9 @@ def main():
     p.add_argument("--size", default="2048x512"); p.add_argument("--el", default="-10,80"); p.add_argument("--list", action="store_true")
     p.add_argument("--sky", type=int, default=-1); p.add_argument("--skip", default=""); p.add_argument("--only", default=""); p.add_argument("--light", type=float, default=1.0); p.add_argument("--cull", type=int, default=1); p.add_argument("--maps-dir", default="")
     p.add_argument("--preview", action="store_true")
+    p.add_argument("--with-model", default="", metavar="TEXT@X,Y,Z,TURN,LIGHT", help="(build 110) paint the render model whose name holds TEXT too, turned so many degrees and moved there, so many times as bright")
+    p.add_argument("--sea", default="", metavar="NAME,FAR,NEAR,DEGREES", help="(build 110) a material that only mirrors: its colour at the horizon and so many degrees down")
+    p.add_argument("--haze", default="", metavar="HIGH,LOW,SHARE", help="(build 110) daylight in the air before all that is over the horizon: its colour overhead and at the horizon")
     p.add_argument("--samples", default="2x4", help="(build 105) rays a pixel, across x up: averaged, for smooth outlines")
     o = p.parse_args(); W, H = map(int, o.size.split("x")); el0, el1 = map(float, o.el.split(",")); eye = np.array(list(map(float, o.eye.split(","))))
     import h3x_resources
@@ -105,8 +108,12 @@ def main():
         return dict(options=opts, textures=tex, constants=const, blend=blend)
 
     skies = [(tag, m.tag_names.get(tag, "?")) for tag, g in sorted(m.tag_groups.items()) if g == "mode" and "\\sky" in m.tag_names.get(tag, "").lower()]
-    for number, (tag, name) in enumerate(skies):
-        if o.sky >= 0 and number != o.sky: continue
+    more, sky_number = [], o.sky
+    if o.with_model:
+        text, place = o.with_model.split("@"); more = [(number, item, np.array([float(v) for v in place.split(",")])) for number, item in enumerate(skies) if text in item[1]]
+    added = []
+    for number, (tag, name), move in more + [(number, item, None) for number, item in enumerate(skies)]:
+        if move is None and sky_number >= 0 and number != sky_number: continue
         base = m.at(m.tag_addresses[tag], 0x64 + 0x84)
         g = next((g for g in geometries if base + 0x64 in g.structures), None)
         print("== sky", number, name, "geometry", g and (g.resource, g.problem), "eye", eye)
@@ -145,8 +152,13 @@ def main():
                     tri = np.array(tri, np.int64).reshape(-1, 3)
                 mt = m.u32(rmat.offset(mi) + 12) & 0xFFFF
                 parts.append(dict(mesh=k, material=mt, name=m.tag_names.get(mt, "?").split("\\")[-1], sort=sort, tri=tri, pos=pos, uv=uv, type=i.count))
+        if move is not None:
+            s_, c_ = math.sin(math.radians(move[3])), math.cos(math.radians(move[3]))
+            for q in parts: q["pos"] = q["pos"] @ np.array([[c_, s_, 0], [-s_, c_, 0], [0, 0, 1.0]]) + move[:3]; q["light"] = float(move[4])
+            added = parts; continue
+        parts += added; added = []
         for q in parts:
-            q["m"] = material(q["material"]); P = q["pos"][q["tri"]] if len(q["tri"]) else np.zeros((0, 3, 3))
+            q["m"] = material(q["material"]); q["m"]["light"] = q.get("light", 1.0); P = q["pos"][q["tri"]] if len(q["tri"]) else np.zeros((0, 3, 3))
             c = P.reshape(-1, 3); d = np.linalg.norm(c - eye, axis=1) if len(c) else np.zeros(1); q["far"] = float(np.median(d))
             if o.list or True:
                 x = q["m"]
@@ -160,6 +172,9 @@ def main():
         az = math.pi - (np.arange(W) + 0.5) / W * 2 * math.pi; el = np.radians(el1 - (np.arange(H) + 0.5) / H * (el1 - el0))
         ca, sa, ce, se = np.cos(az), np.sin(az), np.cos(el), np.sin(el)
         colour = np.zeros((H, W, 3), np.float32); alpha = np.zeros((H, W), np.float32); depth = np.full((H, W), np.inf)
+        linear = lambda text: (np.array([int(text[k:k + 2], 16) for k in (0, 2, 4)], np.float32) / 255) ** 2.2 / o.light
+        sea = o.sea.split(",") if o.sea else None
+        if sea: sea = (sea[0], linear(sea[1]), linear(sea[2]), float(sea[3]))
         skip = [x for x in o.skip.split(",") if x]; only = [x for x in o.only.split(",") if x]
         opaque = [q for q in parts if q["m"]["options"][7] == 0]; blended = [q for q in parts if q["m"]["options"][7] != 0]
         blended.sort(key=lambda q: -q["far"])
@@ -204,6 +219,13 @@ def main():
                 span = max(np.ptp(a_) * W / (2 * math.pi), np.radians(np.ptp(e_)) * H / np.radians(el1 - el0), 1.0)
                 texels = max(np.ptp(UV[t][:, 0]), np.ptp(UV[t][:, 1])) / span
                 rgb, al = shade(x, look, u, v, texels, len(u))
+                if q.get("light"): rgb = rgb + np.array([0.012, 0.10, 0.17], np.float32) * al[:, None]      # (the day in the water that falls)
+                if "waterfall_layer0" in x["textures"]:      # (a waterfall: three layers of foam, as thick as its mask says)
+                    foam = (look("waterfall_layer0", u, v, texels)[:, :3] + look("waterfall_layer1", u, v, texels)[:, :3] + look("waterfall_layer2", u, v, texels)[:, :3]) / 3
+                    mask = look("waterfall_base_mask", u, v, texels)[:, 0]; w_ = lambda n, d: float(con.get(n, (d,))[0]); rgb = foam * x["light"]
+                    al = np.clip(foam.mean(1) * w_("transparency_frothy_weight", 1) + mask * w_("transparency_base_weight", 1) + w_("transparency_bias", 0), 0, 1)
+                if sea and sea[0] == q["name"]:
+                    down = np.clip(-np.degrees(el[gy]) / sea[3], 0, 1)[:, None]; rgb = sea[1] * (1 - down) + sea[2] * down; al = np.ones(len(u), np.float32)
                 if x["options"][2]:      # alpha test
                     am = look("alpha_test_map", u, v, texels); keep = am[:, 3] > 0.5 if am is not None else al > 0.5
                     gy, gx, tt, rgb, al = gy[keep], gx[keep], tt[keep], rgb[keep], al[keep]
@@ -218,6 +240,10 @@ def main():
                 elif bl in (2, 4): colour[gy, gx] *= np.clip(rgb * (2 if bl == 4 else 1), 0, 2)
         c = np.where(alpha[..., None] > 1e-3, colour / np.maximum(alpha[..., None], 1e-3), 0)
         c = np.clip(c * o.light, 0, 4) ** (1 / 2.2)
+        if o.haze:
+            high, low, part = o.haze.split(","); up_ = np.clip(np.degrees(el) / 30.0, 0, 1)[:, None, None]; share = float(part) * np.clip(np.degrees(el) / 0.6 + 1, 0, 1)[:, None]
+            air = (linear(low) * o.light) ** (1 / 2.2) * (1 - up_) + (linear(high) * o.light) ** (1 / 2.2) * up_
+            whole = c * alpha[..., None] + air * (1 - alpha[..., None]); c = np.where(share[..., None] > 0, whole * (1 - share[..., None]) + air * share[..., None], c); alpha = np.where(share > 0, 1.0, alpha)
         # the top 5 degrees fade out: over them there is only the gradient
         ramp = np.clip((np.arange(H) + 0.5) / (H * 5.0 / (el1 - el0)), 0, 1); alpha = alpha * (ramp * ramp * (3 - 2 * ramp))[:, None]
         # (premultiplied: the renderer adds the picture's light and lets 1 - alpha of what is behind through)

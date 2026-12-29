@@ -146,8 +146,9 @@ class Reader:
         return [sum(plane) / float(len(plane)) for plane in planes[:3]]
 
 
-def template_names(m):
-    """'rmt2' tag index -> its textures' parameter names (string ids at +0x6c; see h3x_policy.material_uses)."""
+def template_names(m, place=0x6C):
+    """'rmt2' tag index -> its textures' parameter names (string ids at +0x6c; see h3x_policy.material_uses); place 0x48: those
+    of its numbers."""
     from collections import Counter
     import h3mat
     materials = h3mat.Materials(m.path)
@@ -163,6 +164,11 @@ def template_names(m):
     anchor = [i for i, s in enumerate(strings) if s == "base_map"]
     if anchor and ids and not any(v >> 16 == 0 and v + shift < len(strings) and strings[v + shift] == "base_map" for v in ids):
         shift = anchor[0] - ids.most_common(1)[0][0]
+    if place != 0x6C:
+        for tag in materials.tags.values():
+            if tag[1] == "rmt2":
+                count, at = materials.block(materials.map.at(tag[3], 0x78) + place)
+                raw[tag[0]] = [struct.unpack_from(">I", materials.t, at + 4 * i)[0] for i in range(count)] if at is not None else []
     return {tag: [strings[(v & 0xFFFF) + shift] if (v >> 16) & 0xFF == 0 and (v & 0xFFFF) + shift < len(strings) else ""
                   for v in values] for tag, values in raw.items()}
 
