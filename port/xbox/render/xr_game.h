@@ -432,6 +432,55 @@ void xr_game_particle_spawn(const struct xr_game_particle *particle, const struc
 game's clock in seconds. After the view's transparents; the window as the meshes' (xr_game_set_window). */
 void xr_game_particles_draw(const float *eye, const float *forward, const float *left, const float *up, float seconds);
 
+/* The effects that are strips (xr_trails.h): trails ('cntl'), beams ('beam') and light volumes ('ltvl'). The hook of
+contrails.cpp hands them over with their tags' functions worked out; its copy of these structures must match. Colours are
+in the display's terms, as the particles'. */
+#define XR_GAME_STRIP_PLACES 9
+enum { XR_GAME_STRIP_TRAIL, XR_GAME_STRIP_BEAM, XR_GAME_STRIP_VOLUME };
+enum { XR_GAME_STRIP_RIBBON, XR_GAME_STRIP_CROSS, XR_GAME_STRIP_TUBE };     /* the tags' profile types */
+struct xr_game_strip_look
+{
+	const void *texture_header, *alpha_header, *palette_header;   /* the material's base map, and what it has besides */
+	long tag, kind, blend_mode;
+	long shape, sides;                    /* ...RIBBON, CROSS or TUBE, the last of so many sides */
+	float tiling[2], scroll[2];           /* along and across */
+	float origin_scale, origin_cutoff;    /* its fade in, by the way from its start (scale 0: none) */
+	float edge_scale, edge_cutoff;        /* its fade where it lies along the view, by the angle (radians; scale 0: none) */
+	float acceleration[3];
+	/* a trail's, over a point's life */
+	float size[XR_GAME_PARTICLE_SAMPLES], alpha[XR_GAME_PARTICLE_SAMPLES], color[3][XR_GAME_PARTICLE_SAMPLES];
+	float row[XR_GAME_PARTICLE_SAMPLES];
+};
+
+struct xr_game_trail_point
+{
+	unsigned long trail, look;            /* keys: the points of one trail follow one another, newest last */
+	float position[3], velocity[3];
+	float inverse_lifespan, length;       /* one over its seconds; how far along the trail it was laid */
+	float offset[2];                      /* the trail's, on the texture */
+	float color[4];
+	float alpha, intensity;               /* the trail's own, now */
+	long temporary;                       /* the head between two points: the next one takes its place */
+};
+
+struct xr_game_strip
+{
+	unsigned long look;
+	long camera;                          /* origin and way are the camera's: forward, left, up */
+	float origin[3], way[3];              /* way: of length one */
+	float offset, length;
+	float profiles, profile_length, brightness_ratio;     /* a light volume's */
+	long count;                           /* places along it, evenly spaced */
+	float width[XR_GAME_STRIP_PLACES], color[XR_GAME_STRIP_PLACES][4], row[XR_GAME_STRIP_PLACES];
+};
+
+int xr_game_strip_wants_look(unsigned long key);
+void xr_game_trail_point(const struct xr_game_trail_point *point, const struct xr_game_strip_look *look);
+/* nonzero between a view's xr_game_particles_draw and its xr_game_strips_draw: the beams and light volumes are given then */
+int xr_game_strips_open(void);
+void xr_game_strip(const struct xr_game_strip *strip, const struct xr_game_strip_look *look);
+void xr_game_strips_draw(void);
+
 /* The view's screen effect, over what has been drawn of the view so far and before its interface: the game's
 render_objects_screen_effect_settings (eight channels: light intensity, primary and secondary hue, saturation,
 desaturation, brightness, exposure offset and bias; then the colour filter and the colour floor, three floats

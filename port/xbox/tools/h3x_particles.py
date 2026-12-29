@@ -13,6 +13,8 @@ of eight takes the room of the DXT5 that 32 rows were. Its texture says 256 by i
 rows, not in the NV2A's own order for a texture of those sides: it is drawn only through a base map. Colours that are
 linear light (bitmap curve 3) go to the display's terms, in which the renderer works (h3x_display.py). A palette of
 one texel stays as it is: one colour, whatever the place.
+
+Trails and beams ('cntl', 'beam': port/xbox/render/xr_trails.h) have palettized materials of the same kind.
 """
 
 import struct
@@ -23,18 +25,32 @@ import h3x_native
 PLACES = 256
 ROWS = 8
 PALETTIZED = (2, 3, 5)      # a particle material's albedo options: palettized; plus billboard alpha; plus sprite alpha
+# the materials that read palettes: the block of the tag's that each element of has one (None: the tag itself), the
+# material's place in it, and the albedo options that are palettized (a trail's and a beam's: palettized; plus alpha)
+MATERIALS = {"prt3": (None, 0x3C, PALETTIZED), "cntl": (0x26C, 0x130, (1, 2)), "beam": (0x208, 0x04, (1, 2))}
+
+
+def materials(m):
+    """Each such material: where it lies in the tags, and its palettized albedo options."""
+    for tag, group in m.tag_groups.items():
+        if group not in MATERIALS:
+            continue
+        size, place, options = MATERIALS[group]
+        if size is None:
+            yield m.at(m.tag_addresses[tag], 0x74) + place, options
+            continue
+        elements = m.block(m.at(m.tag_addresses[tag]), size)
+        for index in range(elements.count):
+            yield elements.offset(index) + place, options
 
 
 def find(m, textures):
-    """The textures read as palettes, by resource: those of a palettized particle material's second entry (the
-    first is its base map) that nothing else reads, by a tag's reference or as another entry."""
+    """The textures read as palettes, by resource: those of a palettized material's second entry (the first is its
+    base map) that nothing else reads, by a tag's reference or as another entry."""
     import h3x_textures
     by_image = {(t.tag, t.image): t for t in textures}
     palettes, others = set(), set()
-    for tag, group in m.tag_groups.items():
-        if group != "prt3":
-            continue
-        o = m.at(m.tag_addresses[tag], 0x74) + 0x3C
+    for o, palettized in materials(m):
         given, post = m.block(o + 0x10, 2), m.block(o + 0x28, 0x84)
         if not post.count:
             continue
@@ -43,10 +59,10 @@ def find(m, textures):
         for index in range(entries.count):
             at = entries.offset(index)
             key = (m.u32(at + 12) & 0xFFFF, struct.unpack_from(">H", m.tags, at + 0x10)[0])
-            (palettes if index == 1 and option in PALETTIZED else others).add(key)
+            (palettes if index == 1 and option in palettized else others).add(key)
     readers = {}
     for tag, targets in h3x_textures.tag_references(m).items():
-        if m.tag_groups.get(tag) not in ("prt3", "zone", "play"):
+        if m.tag_groups.get(tag) not in (*MATERIALS, "zone", "play"):
             for target in targets:
                 readers.setdefault(target, tag)
     out = {}

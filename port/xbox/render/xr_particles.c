@@ -41,6 +41,9 @@ fade against the depth buffer, distortion, collisions of GPU particles.
 #define LOOKS_MAXIMUM 64
 #define VIEWS_MAXIMUM 4
 #define SAMPLES XR_GAME_PARTICLE_SAMPLES
+/* the vertices a block has for trails, beams and light volumes, past the particles' (xr_trails.h): on 64 MB what fills its
+pages */
+#define STRIP_VERTICES(limit) ((limit) > 128 ? 1536UL : 528UL)
 
 /* a console of 64 MB (port/xbox/src/nx_kernel.c, where the tree has it) */
 extern int xbox_memory_small(void);
@@ -81,7 +84,7 @@ struct sprite_vertex
 static struct
 {
 	long limit;                               /* -1: not read yet */
-	struct particle pool[PARTICLES_MAXIMUM];
+	struct particle *pool;                     /* limit of them, of memory of their own */
 	unsigned long next;                        /* where the search for a free slot starts */
 	unsigned long alive;
 	struct look looks[LOOKS_MAXIMUM];
@@ -140,7 +143,18 @@ long xr_game_particle_limit(void)
 
 			limit = small ? 96 : 256;
 		}
-		particles.limit = limit < 0 ? 0 : limit > PARTICLES_MAXIMUM ? PARTICLES_MAXIMUM : limit;
+		limit = limit < 0 ? 0 : limit > PARTICLES_MAXIMUM ? PARTICLES_MAXIMUM : limit;
+		if (limit)
+		{
+			const unsigned long bytes = ((unsigned long)limit * sizeof(struct particle) + 4095UL) & ~4095UL;
+
+			particles.pool = nx_physical_alloc(bytes, 0xffffffffUL, 4096, PAGE_READWRITE);
+			if (particles.pool)
+				memset(particles.pool, 0, bytes);
+			else
+				limit = 0;
+		}
+		particles.limit = limit;
 		xr_log("particles: at most %ld at a time (HALO3_XBOX_PARTICLES; 0: none)", particles.limit);
 	}
 	return particles.limit;
@@ -170,7 +184,9 @@ static int start(void)
 	particles.vertex_room = (unsigned long)xr_game_particle_limit() * 8UL;
 	/* (and behind the first block a sprite's corners, once for each of the most sprites a draw can have: a billboard
 	alpha map's coordinates. With 96 particles they lie in what the page has left over) */
-	bytes = (particles.vertex_room * sizeof(struct sprite_vertex) + particles.vertex_room * 2UL + 4095UL) & ~4095UL;
+	bytes = particles.vertex_room * 2UL;
+	particles.vertex_room += STRIP_VERTICES(particles.limit);
+	bytes = (particles.vertex_room * sizeof(struct sprite_vertex) + bytes + 4095UL) & ~4095UL;
 	for (index = 0; index < 2; index++)
 	{
 		particles.vertices[index] = nx_physical_alloc(bytes, 0xffffffffUL, 4096, PAGE_READWRITE);
@@ -184,7 +200,7 @@ static int start(void)
 		}
 	}
 	particles.corners = (short *)(particles.vertices[0] + particles.vertex_room);
-	for (index = 0; index < particles.vertex_room / 8UL; index++)
+	for (index = 0; index < (unsigned long)particles.limit; index++)
 	{
 		static const short corners[8] = { 0, 0, 1, 0, 1, 1, 0, 1 };   /* (draw_look's order) */
 
@@ -264,7 +280,7 @@ static int look_take(unsigned long key)
 	if (index >= 0)
 		return index;
 	memset(alive, 0, sizeof(alive));
-	for (index = 0; index < PARTICLES_MAXIMUM; index++)
+	for (index = 0; index < particles.limit; index++)
 	{
 		if (particles.pool[index].alive)
 			alive[particles.pool[index].look]++;
@@ -376,7 +392,7 @@ void xr_game_particle_spawn(const struct xr_game_particle *source, const struct 
 		is past half its life; else it is turned away */
 		float most = 0.5f;
 
-		for (tries = 0; tries < PARTICLES_MAXIMUM; tries++)
+		for (tries = 0; tries < (unsigned long)particles.limit; tries++)
 		{
 			struct particle *candidate = &particles.pool[tries];
 
@@ -391,14 +407,14 @@ void xr_game_particle_spawn(const struct xr_game_particle *source, const struct 
 			return;
 		particles.alive--;
 	}
-	for (tries = 0; !particle && tries < PARTICLES_MAXIMUM; tries++)
+	for (tries = 0; !particle && tries < (unsigned long)particles.limit; tries++)
 	{
-		struct particle *candidate = &particles.pool[(particles.next + tries) % PARTICLES_MAXIMUM];
+		struct particle *candidate = &particles.pool[(particles.next + tries) % (unsigned long)particles.limit];
 
 		if (!candidate->alive)
 		{
 			particle = candidate;
-			particles.next = (particles.next + tries + 1) % PARTICLES_MAXIMUM;
+			particles.next = (particles.next + tries + 1) % (unsigned long)particles.limit;
 			break;
 		}
 	}
@@ -442,8 +458,8 @@ static float sample(const float values[SAMPLES], float age)
 	return values[index] + (values[index + 1] - values[index]) * place;
 }
 
-/* every particle a step on: once a frame, whatever the views */
-static void advance(float seconds)
+/* every particle a step on: once a frame, whatever the views; the step */
+static float advance(float seconds)
 {
 	float step = seconds - particles.seconds;
 	unsigned long index;
@@ -452,7 +468,7 @@ static void advance(float seconds)
 	/* (the first frame, a new map's clock: no step) */
 	if (step < 0.0f || step > 2.0f)
 		step = 0.0f;
-	for (index = 0; index < PARTICLES_MAXIMUM; index++)
+	for (index = 0; index < (unsigned long)particles.limit; index++)
 	{
 		struct particle *particle = &particles.pool[index];
 		const struct xr_game_particle_look *look;
@@ -495,6 +511,7 @@ static void advance(float seconds)
 		particle->position[2] += particle->velocity[2] * step;
 		particle->rotation += particle->spin * step;
 	}
+	return step;
 }
 
 static unsigned long color_of(const float color[4], int premultiplied, int adds)
@@ -524,13 +541,16 @@ static unsigned long color_of(const float color[4], int premultiplied, int adds)
 	return word;
 }
 
-/* a look whose sprites add their light to the frame: drawn after the ones that cover it */
-static int look_adds(int index)
+/* sprites that add their light to the frame: drawn after the ones that cover it */
+static int blend_adds(long blend)
 {
-	const long blend = particles.looks[index].data.blend_mode;
-
 	return blend == XR_BLEND_ADDITIVE || blend == XR_BLEND_ADD_SOURCE_TIMES_SOURCE_ALPHA ||
 		blend == XR_BLEND_ADD_SOURCE_TIMES_DESTINATION_ALPHA || blend == XR_BLEND_MAXIMUM;
+}
+
+static int look_adds(int index)
+{
+	return blend_adds(particles.looks[index].data.blend_mode);
 }
 
 /* a x b, one long; 0, and nothing written, where the two lie along each other */
@@ -623,6 +643,160 @@ static void look_untextured(struct look *slot, const void *header, long bitmap_t
 		why == 4 ? "no room" : "it is there, but rows of texels", format);
 }
 
+/* what a look's sprites are drawn with */
+struct sprite_source
+{
+	struct xr_texture *texture;
+	struct xr_texture *alpha_texture;          /* (mpvis: h3_particle_alpha.py) */
+	struct xr_texture *palette;
+	struct xr_texture indexed;                 /* the base map again, read through the palette (texture points here: not to be copied) */
+	int palette_rows, blend, premultiplied;
+};
+
+/* a look's textures and blend, for so many sprites; 0: they cannot be drawn */
+static int sprite_source_find(struct look *slot, unsigned long count, struct sprite_source *source)
+{
+	const struct xr_game_particle_look *look = &slot->data;
+
+	source->alpha_texture = source->palette = NULL;
+	source->palette_rows = 1;
+	source->blend = look->blend_mode >= 0 && look->blend_mode < XR_BLEND_COUNT ? (int)look->blend_mode : XR_BLEND_ALPHA;
+	/* Sprites that multiply what is behind them (an explosion's darkening smoke): the Xbox 360's shader fades such a
+	sprite to white, which multiplies by one, where its alpha ends. With an alpha map the blend does it
+	(XR_BLEND_MULTIPLY_FADED); no material of the maps is without one. */
+	if ((source->blend == XR_BLEND_MULTIPLY && !look->alpha_header) || source->blend == XR_BLEND_DOUBLE_MULTIPLY)
+		return 0;
+	source->texture = look->texture_header && look->texture_header != (const void *)-1 ?
+		xr_bitmap_texture(look->texture_header) : NULL;
+	if (!source->texture)
+	{
+		look_untextured(slot, look->texture_header, look->bitmap_tag, count);
+		return 0;
+	}
+	/* (mpvis: h3_particle_alpha.py) the base map's colour and the alpha map's shape (each texture asked again after
+	the other: a texture made for one may have cleared the renderer's table of the other) */
+	if (look->alpha_header && look->base_header && alpha_maps())
+	{
+		struct xr_texture *base = xr_bitmap_texture(look->base_header);
+		struct xr_texture *alpha = base ? xr_bitmap_texture(look->alpha_header) : NULL;
+
+		base = alpha ? xr_bitmap_texture(look->base_header) : NULL;
+		/* (a linear texture is addressed in texels, and does not repeat) */
+		if (base && alpha && !(look->alpha_billboard && (base->linear || alpha->linear)))
+		{
+			source->texture = base;
+			source->alpha_texture = alpha;
+		}
+	}
+	/* (the shape is all in the alpha map: while its data is still on its way, the base map alone is a bright square) */
+	if (look->alpha_header && !source->alpha_texture && (alpha_maps() || source->blend == XR_BLEND_MULTIPLY))
+	{
+		look_untextured(slot, look->alpha_header, look->bitmap_tag, count);
+		return 0;
+	}
+	if (source->blend == XR_BLEND_MULTIPLY)
+		source->blend = XR_BLEND_MULTIPLY_FADED;
+	/* A palettized material: the base map's byte is a place in the palette, which the GPU looks up itself (its
+	palettized texture format, 256 colours). A palette of one texel is one colour, whatever the byte. (Another palette
+	than the converter's: the base map as it is, a grey.) */
+	if (look->palette_header && (source->alpha_texture || !look->alpha_header))
+	{
+		source->palette = xr_bitmap_texture(look->palette_header);
+		/* (asked again: see above) */
+		source->texture = xr_bitmap_texture(look->base_header);
+		if (source->alpha_texture)
+			source->alpha_texture = xr_bitmap_texture(look->alpha_header);
+		if (!source->texture || (source->alpha_texture == NULL && look->alpha_header))
+			return 0;
+		if (source->palette && source->palette->width == 1 && source->palette->height == 1)
+		{
+			source->texture = source->palette;
+			source->palette = NULL;
+		}
+		else if (source->palette && (source->palette->format != XR_FORMAT_A8R8G8B8 || source->palette->linear || source->palette->width != 256 ||
+			source->texture->linear || (source->texture->format != XR_FORMAT_AL8 && source->texture->format != XR_FORMAT_L8)))
+			source->palette = NULL;
+		if (source->palette)
+		{
+			xr_texture_touch(source->texture);
+			xr_texture_touch(source->palette);
+			source->indexed = *source->texture;
+			source->indexed.format = XR_FORMAT_P8;
+			source->indexed.format_word = (source->texture->format_word & ~0xFF00UL) | 0x0B00UL;
+			source->texture = &source->indexed;
+			source->palette_rows = source->palette->height;
+		}
+	}
+	if (source->blend == XR_BLEND_OPAQUE || source->blend == XR_BLEND_MOTION_BLUR_STATIC || source->blend == XR_BLEND_MOTION_BLUR_INHIBIT)
+		source->blend = XR_BLEND_ALPHA;
+	/* (the frame keeps no alpha of its own to multiply by: added by the sprite's alpha instead) */
+	if (source->blend == XR_BLEND_ADD_SOURCE_TIMES_DESTINATION_ALPHA)
+		source->blend = XR_BLEND_ADD_SOURCE_TIMES_SOURCE_ALPHA;
+	/* the blends that take no account of alpha get it in the colour; the ones whose order shows are sorted */
+	source->premultiplied = source->blend == XR_BLEND_ADDITIVE || source->blend == XR_BLEND_PREMULTIPLIED_ALPHA || source->blend == XR_BLEND_MAXIMUM ||
+		source->blend == XR_BLEND_MULTIPLY_ADD || source->blend == XR_BLEND_MULTIPLY_FADED;
+	return 1;
+}
+
+/* sprites written one after another into this frame's block, drawn: a draw for each run of the same palette row. How many */
+static unsigned long sprites_submit(const struct sprite_source *source, long billboard, const struct sprite_vertex *vertices,
+	const unsigned char *rows, unsigned long written, const float *view_projection)
+{
+	/* (fast78) not zeroed here: memset to zero below, before its first use */
+	struct xr_mesh mesh __attribute__((uninitialized));
+	unsigned long index, count, drawn = 0;
+
+	__asm__ __volatile__("sfence" ::: "memory");
+	memset(&mesh, 0, sizeof(mesh));
+	mesh.kind = XR_MESH_WORLD;
+	mesh.vertex_stride = sizeof(struct sprite_vertex);
+	mesh.position_offset = 0;
+	mesh.texcoord_offset = 12;
+	mesh.indices = particles.indices;
+	mesh.primitive = XR_TRIANGLES;
+	mesh.view_projection = view_projection;
+	mesh.reversed_depth = 1;
+	mesh.texture_scale[0] = mesh.texture_scale[1] = 1.0f;
+	mesh.texture = source->texture;
+	mesh.filter = XR_FILTER_LINEAR;
+	mesh.address_u = mesh.address_v = XR_ADDRESS_WRAP;
+	mesh.color[0] = mesh.color[1] = mesh.color[2] = mesh.color[3] = 1.0f;
+	mesh.combine = XR_COMBINE_MODULATE;
+	/* (mpvis: h3_particle_alpha.py) with the alpha map in the second stage */
+	if (source->alpha_texture)
+	{
+		mesh.alpha_texture = source->alpha_texture;
+		mesh.alpha_coordinates = billboard ? particles.corners : NULL;
+		mesh.combine = source->premultiplied ? XR_COMBINE_ALPHA_MAP_ADD : XR_COMBINE_ALPHA_MAP;
+	}
+	mesh.vertex_color_stride = sizeof(struct sprite_vertex);
+	mesh.blend = source->blend;
+	mesh.alpha_test = -1;
+	mesh.depth = XR_DEPTH_READ;
+	mesh.cull = XR_CULL_NONE;
+	/* (build 84) in the air, as the rest of the world */
+	mesh.fog = 1;
+	/* (the GPU keeps vertices it fetched by their index: these are new ones at old addresses) */
+	xr_state_forget_fetched_vertices();
+	/* (one draw, or one for each run of sprites that look their colours up in the same row of the palette) */
+	for (index = 0; index < written; index += count)
+	{
+		for (count = 1; index + count < written && rows[index + count] == rows[index]; count++)
+			;
+		mesh.vertices = vertices + index * 4;
+		mesh.vertex_colors = &vertices[index * 4].color;
+		mesh.vertex_count = count * 4;
+		mesh.index_count = count * 6;
+		mesh.palette = source->palette ? source->palette->physical + rows[index] * 1024UL : 0;
+		if (xr_mesh_draw(&mesh))
+		{
+			drawn += count;
+			xr_game_count_draw();
+		}
+	}
+	return drawn;
+}
+
 /* one look's particles, farthest first, as sprites */
 static void draw_look(int look_index, int first, const short *next, const float eye[3], const float forward[3],
 	const float left[3], const float up[3], const float *view_projection)
@@ -635,22 +809,10 @@ static void draw_look(int look_index, int first, const short *next, const float 
 	unsigned long count = 0, index, written = 0, first_vertex;
 	int member;
 	struct sprite_vertex *vertices;
-	struct xr_texture *texture;
-	struct xr_texture *alpha_texture = NULL;   /* (mpvis: h3_particle_alpha.py) */
-	struct xr_texture *palette = NULL;
-	struct xr_texture indexed;                 /* the base map again, read through the palette */
-	int palette_rows = 1;
+	struct sprite_source source __attribute__((uninitialized));
 	unsigned char rows[PARTICLES_MAXIMUM] __attribute__((uninitialized));   /* each sprite's palette row */
-	/* (fast78) not zeroed here: memset to zero below, before its first use */
-	struct xr_mesh mesh __attribute__((uninitialized));
-	int blend = look->blend_mode >= 0 && look->blend_mode < XR_BLEND_COUNT ? (int)look->blend_mode : XR_BLEND_ALPHA;
-	int premultiplied, sorted, block = (int)(xr_frame_count() & 1UL);
+	int blend, sorted, block = (int)(xr_frame_count() & 1UL);
 
-	/* Sprites that multiply what is behind them (an explosion's darkening smoke): the Xbox 360's shader fades such a
-	sprite to white, which multiplies by one, where its alpha ends. With an alpha map the blend does it
-	(XR_BLEND_MULTIPLY_FADED); no material of the maps is without one. */
-	if ((blend == XR_BLEND_MULTIPLY && !look->alpha_header) || blend == XR_BLEND_DOUBLE_MULTIPLY)
-		return;
 	for (member = first; member >= 0; member = next[member])
 	{
 		struct particle *particle = &particles.pool[member];
@@ -664,81 +826,15 @@ static void draw_look(int look_index, int first, const short *next, const float 
 	}
 	if (!count)
 		return;
-	texture = look->texture_header && look->texture_header != (const void *)-1 ?
-		xr_bitmap_texture(look->texture_header) : NULL;
-	if (!texture)
-	{
-		look_untextured(slot, look->texture_header, look->bitmap_tag, count);
+	if (!sprite_source_find(slot, count, &source))
 		return;
-	}
-	/* (mpvis: h3_particle_alpha.py) the base map's colour and the alpha map's shape (each texture asked again after
-	the other: a texture made for one may have cleared the renderer's table of the other) */
-	if (look->alpha_header && look->base_header && alpha_maps())
-	{
-		struct xr_texture *base = xr_bitmap_texture(look->base_header);
-		struct xr_texture *alpha = base ? xr_bitmap_texture(look->alpha_header) : NULL;
-
-		base = alpha ? xr_bitmap_texture(look->base_header) : NULL;
-		/* (a linear texture is addressed in texels, and does not repeat) */
-		if (base && alpha && !(look->alpha_billboard && (base->linear || alpha->linear)))
-		{
-			texture = base;
-			alpha_texture = alpha;
-		}
-	}
-	/* (the shape is all in the alpha map: while its data is still on its way, the base map alone is a bright square) */
-	if (look->alpha_header && !alpha_texture && (alpha_maps() || blend == XR_BLEND_MULTIPLY))
-	{
-		look_untextured(slot, look->alpha_header, look->bitmap_tag, count);
-		return;
-	}
-	if (blend == XR_BLEND_MULTIPLY)
-		blend = XR_BLEND_MULTIPLY_FADED;
-	/* A palettized material: the base map's byte is a place in the palette, which the GPU looks up itself (its
-	palettized texture format, 256 colours). A palette of one texel is one colour, whatever the byte. (Another palette
-	than the converter's: the base map as it is, a grey.) */
-	if (look->palette_header && (alpha_texture || !look->alpha_header))
-	{
-		palette = xr_bitmap_texture(look->palette_header);
-		/* (asked again: see above) */
-		texture = xr_bitmap_texture(look->base_header);
-		if (alpha_texture)
-			alpha_texture = xr_bitmap_texture(look->alpha_header);
-		if (!texture || (alpha_texture == NULL && look->alpha_header))
-			return;
-		if (palette && palette->width == 1 && palette->height == 1)
-		{
-			texture = palette;
-			palette = NULL;
-		}
-		else if (palette && (palette->format != XR_FORMAT_A8R8G8B8 || palette->linear || palette->width != 256 ||
-			texture->linear || (texture->format != XR_FORMAT_AL8 && texture->format != XR_FORMAT_L8)))
-			palette = NULL;
-		if (palette)
-		{
-			xr_texture_touch(texture);
-			xr_texture_touch(palette);
-			indexed = *texture;
-			indexed.format = XR_FORMAT_P8;
-			indexed.format_word = (texture->format_word & ~0xFF00UL) | 0x0B00UL;
-			texture = &indexed;
-			palette_rows = palette->height;
-		}
-	}
-	if (blend == XR_BLEND_OPAQUE || blend == XR_BLEND_MOTION_BLUR_STATIC || blend == XR_BLEND_MOTION_BLUR_INHIBIT)
-		blend = XR_BLEND_ALPHA;
-	/* (the frame keeps no alpha of its own to multiply by: added by the sprite's alpha instead) */
-	if (blend == XR_BLEND_ADD_SOURCE_TIMES_DESTINATION_ALPHA)
-		blend = XR_BLEND_ADD_SOURCE_TIMES_SOURCE_ALPHA;
-	/* the blends that take no account of alpha get it in the colour; the ones whose order shows are sorted */
-	premultiplied = blend == XR_BLEND_ADDITIVE || blend == XR_BLEND_PREMULTIPLIED_ALPHA || blend == XR_BLEND_MAXIMUM ||
-		blend == XR_BLEND_MULTIPLY_ADD || blend == XR_BLEND_MULTIPLY_FADED;
+	blend = source.blend;
 	sorted = blend == XR_BLEND_ALPHA || blend == XR_BLEND_PREMULTIPLIED_ALPHA || blend == XR_BLEND_INVERSE_ALPHA ||
 		blend == XR_BLEND_MULTIPLY_ADD;
 	/* (where the order does not show, the sprites of a palette's row lie together: a draw a row) */
-	for (index = 0; index < count && !sorted && palette_rows > 1; index++)
-		particles.pool[order[index]].depth = (float)palette_row(look, &particles.pool[order[index]], palette_rows);
-	if (sorted || palette_rows > 1)
+	for (index = 0; index < count && !sorted && source.palette_rows > 1; index++)
+		particles.pool[order[index]].depth = (float)palette_row(look, &particles.pool[order[index]], source.palette_rows);
+	if (sorted || source.palette_rows > 1)
 	{
 		/* (an insertion sort: a look has a few dozen particles, mostly in order from the frame before) */
 		for (index = 1; index < count; index++)
@@ -783,7 +879,7 @@ static void draw_look(int look_index, int first, const short *next, const float 
 			continue;
 		for (channel = 0; channel < 3; channel++)
 			color[channel] = particle->color[channel] * sample(look->color[channel], age) * xr_game_view_light();
-		word = color_of(color, premultiplied, look_adds(look_index));
+		word = color_of(color, source.premultiplied, look_adds(look_index));
 		if (look->frame_count > 0)
 		{
 			long frame = 0;
@@ -833,61 +929,15 @@ static void draw_look(int look_index, int first, const short *next, const float 
 		/* (96 bytes: six lots of sixteen) */
 		for (corner = 0; corner < 6; corner++)
 			stream_16((unsigned char *)(vertices + written * 4) + corner * 16, (const unsigned char *)quad + corner * 16);
-		rows[written++] = (unsigned char)(palette_rows > 1 ? palette_row(look, particle, palette_rows) : 0);
+		rows[written++] = (unsigned char)(source.palette_rows > 1 ? palette_row(look, particle, source.palette_rows) : 0);
 	}
-	__asm__ __volatile__("sfence" ::: "memory");
 	if (!written)
 		return;
 	particles.vertex_cursor += written * 4;
-
-	memset(&mesh, 0, sizeof(mesh));
-	mesh.kind = XR_MESH_WORLD;
-	mesh.vertex_stride = sizeof(struct sprite_vertex);
-	mesh.position_offset = 0;
-	mesh.texcoord_offset = 12;
-	mesh.indices = particles.indices;
-	mesh.primitive = XR_TRIANGLES;
-	mesh.view_projection = view_projection;
-	mesh.reversed_depth = 1;
-	mesh.texture_scale[0] = mesh.texture_scale[1] = 1.0f;
-	mesh.texture = texture;
-	mesh.filter = XR_FILTER_LINEAR;
-	mesh.address_u = mesh.address_v = XR_ADDRESS_WRAP;
-	mesh.color[0] = mesh.color[1] = mesh.color[2] = mesh.color[3] = 1.0f;
-	mesh.combine = XR_COMBINE_MODULATE;
-	/* (mpvis: h3_particle_alpha.py) with the alpha map in the second stage */
-	if (alpha_texture)
-	{
-		mesh.alpha_texture = alpha_texture;
-		mesh.alpha_coordinates = look->alpha_billboard ? particles.corners : NULL;
-		mesh.combine = premultiplied ? XR_COMBINE_ALPHA_MAP_ADD : XR_COMBINE_ALPHA_MAP;
-	}
-	mesh.vertex_color_stride = sizeof(struct sprite_vertex);
-	mesh.blend = blend;
-	mesh.alpha_test = -1;
-	mesh.depth = XR_DEPTH_READ;
-	mesh.cull = XR_CULL_NONE;
-	/* (build 84) in the air, as the rest of the world */
-	mesh.fog = 1;
-	/* (the GPU keeps vertices it fetched by their index: these are new ones at old addresses) */
-	xr_state_forget_fetched_vertices();
-	/* (one draw, or one for each run of sprites that look their colours up in the same row of the palette) */
-	for (index = 0; index < written; index += count)
-	{
-		for (count = 1; index + count < written && rows[index + count] == rows[index]; count++)
-			;
-		mesh.vertices = vertices + index * 4;
-		mesh.vertex_colors = &vertices[index * 4].color;
-		mesh.vertex_count = count * 4;
-		mesh.index_count = count * 6;
-		mesh.palette = palette ? palette->physical + rows[index] * 1024UL : 0;
-		if (xr_mesh_draw(&mesh))
-		{
-			particles.drawn += count;
-			xr_game_count_draw();
-		}
-	}
+	particles.drawn += sprites_submit(&source, look->alpha_billboard, vertices, rows, written, view_projection);
 }
+
+#include "xr_trails.h"
 
 void xr_game_particles_draw(const float *eye, const float *forward, const float *left, const float *up, float seconds)
 {
@@ -905,18 +955,19 @@ void xr_game_particles_draw(const float *eye, const float *forward, const float 
 		/* no view was drawn for a while (the menus), or a map was loaded since the last frame: what is kept here is
 		another map's. (BUILD 75: a map's load draws no frame, so the old map's particles were drawn over the next map
 		with texture headers where that map's page cache had been: build 74's crash on the way to the main menu.) */
-		memset(particles.pool, 0, sizeof(particles.pool));
+		memset(particles.pool, 0, (unsigned long)particles.limit * sizeof(struct particle));
 		memset(particles.looks, 0, sizeof(particles.looks));
 		particles.alive = 0;
 		particles.view_count = 0;
 		particles.map_generation = map_now();
+		strips_forget();
 	}
 	if (particles.frame != xr_frame_count() + 1)
 	{
 		particles.frame = xr_frame_count() + 1;
 		particles.vertex_cursor = 0;
 		particles.view_count = 0;
-		advance(seconds);
+		strips_advance(advance(seconds));
 		if (++particles.frames >= log_frames())
 		{
 			xr_log("particles: %lu kept, %lu out of sight and %lu turned away or put in an old one's place (the pool full) in %lu frames, %lu sprites a frame (%lu without pixels), at most %lu alive; %lu microseconds a frame",
@@ -944,7 +995,7 @@ void xr_game_particles_draw(const float *eye, const float *forward, const float 
 		long slot;
 
 		memset(first, -1, sizeof(first));
-		for (slot = PARTICLES_MAXIMUM - 1; slot >= 0; slot--)
+		for (slot = particles.limit - 1; slot >= 0; slot--)
 		{
 			if (particles.pool[slot].alive)
 			{
@@ -964,5 +1015,6 @@ void xr_game_particles_draw(const float *eye, const float *forward, const float 
 				draw_look(index, first[index], next, eye, forward, left, up, view_projection);
 		}
 	}
+	strips_view(eye, forward, left, up, view_projection);
 	particles.microseconds += (unsigned long)(nx_microseconds() - before);
 }

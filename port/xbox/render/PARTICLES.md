@@ -12,8 +12,8 @@ particle on the processor and writes its start into a vertex buffer (`particle_b
 shader then moves every particle each frame and writes the result back to memory (the Xbox 360's memory export), and
 another turns each into a sprite, evaluating the tags' functions for its colour, alpha, size and frame. The console's
 renderer has no memory export and runs none of the game's shaders, so the whole of `particle_block.cpp` ran against
-the shadow device: explosions, impacts, dust, sparks and mist drew nothing. The same holds for the contrails
-(`contrail_gpu.cpp`), the light volumes (`light_volume_gpu.cpp`) and the beams, which are still not drawn.
+the shadow device: explosions, impacts, dust, sparks and mist drew nothing. The same held for the contrails
+(`contrail_gpu.cpp`), the light volumes (`light_volume_gpu.cpp`) and the beams ("Trails, beams and light volumes" below).
 
 ## What is done
 
@@ -94,11 +94,24 @@ Costs: 24 bytes a vertex, four a particle, room for two views of every particle 
 view, turned to each camera; a third and fourth view get what room is left), two blocks: 104 KB at 256 particles,
 40 KB at 96; the pool and the looks are 60 KB of the program's zeroed data.
 
+## Trails, beams and light volumes
+
+What falls burning, a rocket's tail, wingtips ('cntl'); a cannon's beam, sentinels ('beam'); headlights, engines, a plasma
+bolt's glow, gravity lifts ('ltvl'). `xr_trails.h`; the hook is at the end of `override/tu/blamlibxbox/contrails.cpp`, which
+works out the tags' functions with the game's evaluators. The shapes and numbers are the engine's shaders'
+(`contrail_render.hlsl`, `contrail_update.hlsl`, `beam.fx`, `light_volume.fx`). A trail's points are kept and moved here, as the
+Xbox 360's memory export kept them; a light volume is a row of round sprites, as many as show no beads. They become quads in
+the particles' own vertex blocks after the particles, so a view has room for as many as the particles leave (192 quads for both
+on a console of 64 MB): what does not fit is not drawn, and the log's `strips:` line counts it. Of the levels tried only The
+Covenant's opening fills it (about 8 of 57 strips a frame left out). 24 KB for the trails' points on a console of 64 MB, 64 KB on
+one of 128. Their palettes are the converter's too (`tools/h3x_particles.py`). `HALO3_XBOX_STRIPS=0` leaves them all out.
+
+Seen on a 64 MB console: the headlights of Tsavo Highway, the streaks over The Covenant's island. No beam yet.
+
 ## Not done
 
-- Particle models (3D debris: `flags2 & 0x8000`), contrails, light volumes, beams. Each has its own GPU path in the
-  game (`contrail_gpu.cpp`, `light_volume_gpu.cpp`: rows written to the GPU and moved there, as the particles were)
-  and would take a seam of its own like this one.
+- Particle models (3D debris: `flags2 & 0x8000`): a GPU path of their own in the game, which would take a seam like this
+  one.
 - Multiply-blended sprites without an alpha map, and distortion (above).
 - The emitter's "alpha black point" (the eighth of its per-particle properties: the Xbox 360's shader ate the
   texture's alpha away from its faint edges inward as that rose, which is how its smoke dissolves): a sprite here

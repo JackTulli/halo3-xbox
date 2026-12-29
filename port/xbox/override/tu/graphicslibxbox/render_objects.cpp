@@ -190,6 +190,8 @@ extern "C" void xr_game_shot_exposure(float stops, const float view[2]);
 #include "render/camera_fx_globals_types.h"
 extern "C" void xr_game_sky_camera(const float *forward, const float *up, float vertical_field_of_view, float aspect);
 extern "C" void port_xbox_render_water();   // (render_water.cpp's hook)
+extern "C" void port_xbox_effect_strips(long user);
+extern "C" void xr_game_strips_draw(void);
 extern "C" void xr_game_particles_draw(const float *eye, const float *forward, const float *left, const float *up, float seconds);
 
 struct s_shield_impact_color
@@ -2951,6 +2953,9 @@ void c_player_view::render()
                 c_rasterizer::render_globals.width, c_rasterizer::render_globals.height);
             xr_game_particles_draw(&particle_camera->position.x, &particle_camera->forward.i, &particle_left.i,
                 &particle_camera->up.i, game_time_get_safe_in_seconds());
+            // the view's beams, light volumes and trails (contrails.cpp's hook, port/xbox/render/xr_trails.h)
+            port_xbox_effect_strips(view_index);
+            xr_game_strips_draw();
         }
 #endif
         const long render_user_index = view_index;
