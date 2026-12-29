@@ -160,13 +160,14 @@ into the frame, at one of the `static_*` entry points, reading the albedo back) 
 each surface is drawn once, with its diffuse map (`port_xbox_mesh_draws_at` in the `render_mesh.cpp` hook):
 
 - never at the entry points of passes this renderer does not have: `dynamic_light`, `dynamic_light_cinematic`,
-  `shadow_generate`, `shadow_apply`, `active_camo`, `lightmap_debug_mode`, `water_tessellation`;
+  `shadow_generate`, `shadow_apply`, `lightmap_debug_mode`, `water_tessellation`;
 - never at an entry point the material's template has no shader for (`entry_point_mask`: the game's own test);
 - an opaque material (`alpha_blend_mode` 0) whose template has an albedo shader: at `albedo` only;
+- any material at `active_camo`: as the picture behind it (`xr_game.c`, "active camouflage");
 - any other material: at whichever other entry point the game submits it (the transparents' pass, the lighting
   stage for opaque materials without an albedo shader, `default` for the decal-like object parts).
 
-Consequences to know: an object in active camouflage is not drawn at all; a material with no diffuse map is drawn
+Consequences to know: a material with no diffuse map is drawn
 in a middle grey if opaque and left out if blended (so is any whose texture is not there yet).
 
 ### What the forward pass drops

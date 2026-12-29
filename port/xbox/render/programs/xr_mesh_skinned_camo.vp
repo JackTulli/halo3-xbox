@@ -1,0 +1,87 @@
+!!VP1.1
+# XR_MESH_SKINNED_CAMO.VP
+#
+# xr_mesh_camo.vp for a mesh of many nodes: the position and the normal are xr_mesh_skinned_glow.vp's.
+SLT R1, v[OPOS], c[80].w;
+MAD R0, R1, c[82], v[OPOS];
+MUL R0, R0, c[83];
+ADD R0, R0, c[84];
+MAD R4, v[NRML], c[92].x, c[92].y;
+MOV R5, v[WGHT];
+DP4 R7.x, R5, c[92].z;
+RCP R7.x, R7.x;
+MUL R5, R5, R7.x;
+MAD R10.xy, v[TEX2].zwww, c[66].x, c[66].y;
+MAX R6.xy, R10, -R10;
+ADD R10.z, c[66].z, -R6.x;
+ADD R10.z, R10.z, -R6.y;
+MIN R6.z, R10.z, c[80].w;
+SGE R6.xy, R10, c[80].w;
+MAD R6.xy, R6, c[66].x, c[66].y;
+MAD R10.xy, R6, R6.z, R10;
+ARL A0.x, R4.x;
+DP4 R6.x, R0, c[A0.x - 64];
+DP4 R6.y, R0, c[A0.x - 63];
+DP4 R6.z, R0, c[A0.x - 62];
+MUL R2.xyz, R6, R5.x;
+DP3 R6.x, R10, c[A0.x - 64];
+DP3 R6.y, R10, c[A0.x - 63];
+DP3 R6.z, R10, c[A0.x - 62];
+MUL R11.xyz, R6, R5.x;
+ARL A0.x, R4.y;
+DP4 R6.x, R0, c[A0.x - 64];
+DP4 R6.y, R0, c[A0.x - 63];
+DP4 R6.z, R0, c[A0.x - 62];
+MAD R2.xyz, R6, R5.y, R2;
+DP3 R6.x, R10, c[A0.x - 64];
+DP3 R6.y, R10, c[A0.x - 63];
+DP3 R6.z, R10, c[A0.x - 62];
+MAD R11.xyz, R6, R5.y, R11;
+ARL A0.x, R4.z;
+DP4 R6.x, R0, c[A0.x - 64];
+DP4 R6.y, R0, c[A0.x - 63];
+DP4 R6.z, R0, c[A0.x - 62];
+MAD R2.xyz, R6, R5.z, R2;
+DP3 R6.x, R10, c[A0.x - 64];
+DP3 R6.y, R10, c[A0.x - 63];
+DP3 R6.z, R10, c[A0.x - 62];
+MAD R11.xyz, R6, R5.z, R11;
+ARL A0.x, R4.w;
+DP4 R6.x, R0, c[A0.x - 64];
+DP4 R6.y, R0, c[A0.x - 63];
+DP4 R6.z, R0, c[A0.x - 62];
+MAD R2.xyz, R6, R5.w, R2;
+DP3 R6.x, R10, c[A0.x - 64];
+DP3 R6.y, R10, c[A0.x - 63];
+DP3 R6.z, R10, c[A0.x - 62];
+MAD R11.xyz, R6, R5.w, R11;
+MOV R2.w, R0.w;
+ADD R10.xyz, c[75], -R2;
+DP4 R3.x, R2, c[76];
+DP4 R3.y, R2, c[77];
+DP4 R3.z, R2, c[78];
+DP4 R3.w, R2, c[79];
+MUL R3.xyz, R3, c[80];
+RCC R1.x, R3.w;
+MAD o[HPOS].xyz, R3, R1.x, c[81];
+MOV o[HPOS].w, R3.w;
+# the normal in the world
+MOV R5.xyz, R11;
+DP3 R5.w, R5, R5;
+RSQ R5.w, R5.w;
+MUL R5.xyz, R5, R5.w;
+# how far the picture shifts: the normal's share to the camera's left and up, over the distance (half a unit at least)
+DP3 R7.x, R5, c[67];
+DP3 R7.y, R5, c[68];
+DP3 R10.w, R10, R10;
+RSQ R10.w, R10.w;
+MIN R10.w, R10.w, c[69].w;
+MUL R7.xy, R7, R10.w;
+ADD R7.x, R7.x, c[67].w;
+ADD R7.y, R7.y, c[68].w;
+# the texel behind the pixel, and the shift: times w, which the texture stage divides by again at every pixel
+MUL R7.xy, R7, R3.w;
+MAD o[TEX0].xy, R3, c[69], R7;
+MOV o[TEX0].zw, R3.w;
+MOV o[COL0], c[70];
+END

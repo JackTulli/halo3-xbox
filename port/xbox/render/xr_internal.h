@@ -372,6 +372,9 @@ float xr_depth_scale(void);
 int xr_depth_reversed(void);
 /* the scissor has nothing inside: draws are skipped */
 int xr_scissor_empty(void);
+/* the frame as drawn so far, part[] of it (left, top, right, bottom, in pixels), into the whole of a linear 32-bit texture
+of the cache */
+void xr_copy_picture(struct xr_texture *to, const long part[4]);
 
 /* The physical address of [memory, memory + bytes) when it is one run of
 physical memory the GPU can read (below the 64 MB the retail kernel gives
@@ -519,6 +522,7 @@ int xr_texture_mean_color(const struct xr_texture *texture, float mean[3]);
 /* once a frame, before the draws: applies what the game's pager reported */
 void xr_bitmap_frame_begin(void);
 void xr_texture_cache_usage(unsigned long *bytes, unsigned long *count, unsigned long *evictions);
+unsigned long xr_texture_cache_bytes(void);
 
 /* ---------- meshes (xr_mesh.c) */
 
@@ -528,6 +532,14 @@ enum xr_mesh_kind
 	XR_MESH_RIGID,     /* both as unsigned 16-bit numbers; one node */
 	XR_MESH_SKINNED,   /* as rigid, with four node numbers and four weights a vertex */
 	XR_MESH_KIND_COUNT
+};
+
+/* active camouflage: a copy of the picture (its left top corner on the screen, and its texels a pixel, across and down),
+and how far the camouflage is in, 0 to 1 */
+struct xr_camo
+{
+	const struct xr_texture *picture;
+	float corner[2], scale[2], amount;
 };
 
 /* One draw of a mesh's triangles, with one texture. The vertices are read by
@@ -661,6 +673,9 @@ struct xr_mesh
 	const struct xr_texture *glow_maps[XR_GLOW_MAPS];
 	int glow_address[XR_GLOW_MAPS][2], glow_filter[XR_GLOW_MAPS];
 	float glow_scale;
+	/* (rigid and skinned) nothing but the picture behind it, shifted by the way its surface faces; no texture, light or
+	colour of the above. NULL: not one */
+	const struct xr_camo *camo;
 };
 
 /* (xr_glow.c) a glow's pixel stages, as xr_state_combiners has them, and each one's two constant colours; and what the

@@ -1497,6 +1497,10 @@ __forceinline void D3DDevice::SetPixelShaderConstantF(unsigned int start_registe
             (~0ui64 >> (start_register / 4)) & (~0ui64 << (63 - (start_register + count - 1) / 4)));
 }
 
+#ifdef PORT_XBOX_RENDER
+extern "C" { extern float port_xbox_camo; }                                                  // render_mesh.cpp
+extern "C" void xr_game_camo_object(const float sphere[4], int first_person);   // xr_game.h
+#endif
 // @address 0x469b78
 void c_object_renderer::render_active_camo_object_context(const void *context, long active_camo_value)
 {
@@ -1519,6 +1523,10 @@ void c_object_renderer::render_active_camo_object_context(const void *context, l
     if (active_camo_value < 255)
     {
         c_rasterizer::set_z_buffer_mode(c_rasterizer::_z_buffer_mode_normal);
+#ifdef PORT_XBOX_RENDER
+        // (this renderer draws the opaque materials at the albedo entry point: port_xbox_material_draws)
+        render_objects_render_object_context(context_index, _entry_point_albedo, 4, 1);
+#endif
         render_objects_render_object_context(context_index, 8, 4, 1);
         c_rasterizer::set_z_buffer_mode(c_rasterizer::_z_buffer_mode_read_only);
     }
@@ -1539,6 +1547,9 @@ void c_object_renderer::render_active_camo_object_context(const void *context, l
         D3DDevice_SetRenderState_SrcBlend(device, 6);
         D3DDevice_SetRenderState_DestBlend(device, 7);
     }
+#ifdef PORT_XBOX_RENDER
+    port_xbox_camo = constants.x;
+#endif
     render_objects_render_object_context(context_index, 12, 4, 0);
     c_rasterizer::set_z_buffer_mode(c_rasterizer::_z_buffer_mode_read_only);
 }
@@ -1658,6 +1669,10 @@ extern "C" void render_objects_submit_active_camo_parts(
     const render_model_definition *geometry =
         (const render_model_definition *)tag_get(0, object_info->definition_index);
     const s_render_geometry *render_geometry = &geometry->render_geometry;
+#ifdef PORT_XBOX_RENDER
+    xr_game_camo_object(&((const s_shader_extern_info *)object_info->shader_extern_info)->bounding_sphere.i,
+        render_objects_is_first_person_object(object_info->object_index));
+#endif
     if (geometry->materials.count > 0) {
         void *lighting;
         if (transparent)

@@ -1554,6 +1554,47 @@ int xr_scissor_empty(void)
 	return core.scissor_empty;
 }
 
+/* the surface the draws go to, once those before are done: as the SDK's own D3DDevice_SetRenderTarget switches (the depth
+buffer stays where it is: nothing is drawn to another surface with depth) */
+static void push_surface(unsigned long physical, unsigned long pitch, unsigned long width, unsigned long height)
+{
+	unsigned long *p = xr_push_begin(12);
+
+	p = xr_push1(p, NV097_NO_OPERATION, 0);
+	p = xr_push1(p, NV097_WAIT_FOR_IDLE, 0);
+	p = xr_push1(p, NV097_SET_SURFACE_PITCH, (pitch & 0xffff) | (core.pitch << 16));
+	p = xr_push1(p, NV097_SET_SURFACE_COLOR_OFFSET, physical);
+	p = xr_push2(p, NV097_SET_SURFACE_CLIP_HORIZONTAL, width << 16, height << 16);
+	xr_push_end(p);
+}
+
+void xr_copy_picture(struct xr_texture *to, const long part[4])
+{
+	const float width = (float)core.width, height = (float)core.height;
+	static struct xr_texture picture;
+	struct xr_2d_state state;
+
+	if (!core.in_frame || core.scissor_empty || !to || !to->linear || to->format != XR_FORMAT_X8R8G8B8)
+		return;
+	/* (the back buffer as a texture of the same kind) */
+	picture = *to;
+	picture.physical = core.back_buffer;
+	picture.width = (unsigned short)core.width;
+	picture.height = (unsigned short)core.height;
+	picture.pitch = core.pitch;
+	push_surface(to->physical, to->pitch, to->width, to->height);
+	push_window_clip(0, 0, to->width, to->height);
+	xr_2d_state_default(&state);
+	state.texture = &picture;
+	state.blend = XR_BLEND_OPAQUE;
+	xr_2d_rectangle(&state, 0.0f, 0.0f, (float)to->width, (float)to->height, (float)part[0] / width,
+		(float)part[1] / height, (float)part[2] / width, (float)part[3] / height, 0xFFFFFFFFUL);
+	push_surface(core.back_buffer, core.pitch, core.width, core.height);
+	push_window_clip(core.scissor_left, core.scissor_top, core.scissor_right, core.scissor_bottom);
+	/* (the GPU writes it: its memory is the GPU's until this frame is done, as if it had been drawn with) */
+	xr_texture_touch(to);
+}
+
 void xr_clear(unsigned long flags, unsigned long color, float depth, unsigned long stencil)
 {
 	const struct xr_viewport *viewport = &core.viewport;

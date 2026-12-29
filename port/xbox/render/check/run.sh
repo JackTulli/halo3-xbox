@@ -52,3 +52,6 @@ clang "${FLAGS[@]}" "$render/check/exposure_check.c" "$render/xr_exposure.c" -o 
 # the glows' pixel stages (xr_glow.c) against the engine's formulas
 clang "${FLAGS[@]}" "$render/check/glow_check.c" "$render/xr_glow.c" -o glow_check.exe
 ./glow_check.exe
+# the part of the picture active camouflage copies (xr_game.c; what the check does not call stays unresolved)
+clang "${FLAGS[@]}" -Wno-unused-function "$render/check/camo_check.c" -o camo_check.exe -Xlinker -force:unresolved > camo_check.log 2>&1 || { cat camo_check.log; exit 1; }
+./camo_check.exe

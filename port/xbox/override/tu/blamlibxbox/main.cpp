@@ -3193,6 +3193,7 @@ static long main_probe_tour_volume_for(long zone_set)
 #include "objects/object_iterator.h"
 #include "objects/object_header_access.h"
 #include "units/biped_types.h"
+#include "units/units.h"
 #include "game/game_allegiance.h"
 
 // face probe: HALO3_PROBE_FACE=1, the player immune and looking at the nearest enemy AI biped (screenshots)
@@ -3278,6 +3279,33 @@ static void main_probe_face_update()
             enemies, all_ai, nearest, nearest != -1 ? (long)(__builtin_sqrtf(nearest_distance) * 100.0f) : -1L, teleports);
         nx_log_quiet(text);
     }
+}
+
+// camouflage probe: HALO3_PROBE_CAMO=<seconds>, every biped there is cloaks and uncloaks by turns, each this long
+static void main_probe_camo_update()
+{
+    static long seconds = -1;
+    static unsigned long next_ms;
+    static bool cloaked;
+    if (seconds == -1) {
+        const char *setting = getenv("HALO3_PROBE_CAMO");
+        seconds = setting != 0 ? atol(setting) : 0;
+    }
+    const unsigned long now = GetTickCount();
+    if (seconds <= 0 || global_scenario == 0 || !game_in_progress() || (long)(now - next_ms) < 0)
+        return;
+    next_ms = now + seconds * 1000;
+    cloaked = !cloaked;
+    long resource_lock = tag_resources_lock_game();
+    c_object_iterator<biped_datum> iterator;
+    iterator.begin(1, 0);
+    while (iterator.next()) {
+        if (cloaked)
+            unit_active_camouflage_enable(iterator.get_index(), 4.0f, false);
+        else
+            unit_active_camouflage_disable(iterator.get_index(), 4.0f);
+    }
+    tag_resources_unlock_game(resource_lock);
 }
 
 // camera probe (build 84): HALO3_PROBE_CAMERA=x,y,z,tx,ty,tz[/x,y,z,tx,ty,tz...] holds the player (immune) with the
@@ -3706,6 +3734,7 @@ void main_loop_process_global_state_changes()
 
     main_probe_tour_update();
     main_probe_face_update();
+    main_probe_camo_update();
     main_probe_camera_update(); // port (build 84)
     main_probe_game_won_update(); // port (night camp 01)
     main_probe_cycle_update();

@@ -50,6 +50,7 @@ static struct
 	unsigned long mesh_lit;                /* mesh parts drawn under the lightmap */
 	/* (build 85) mesh parts drawn with their material's detail map, with its sheen */
 	unsigned long detail_draws, detail2_draws, sheen_draws, glow_draws;
+	unsigned long camo_draws, camo_copies;   /* cloaked meshes, and the copies of the picture for them */
 	/* (mpvis: h3_objlight.py) object parts drawn under their own light, without one, and their lights (thousandths;
 	the darkest plus one, 0: none yet) */
 	unsigned long object_lit, object_unlit, object_light_sum[3], object_light_low, object_light_high;
@@ -296,8 +297,10 @@ void xr_game_frame_end(void)
 		xr_log("game: %lu mesh parts drawn (%lu indices), %lu of them grey for want of their texture", mesh_draws,
 			mesh_indices, game.mesh_untextured);
 		xr_log("game: %lu mesh parts under the lightmap; %lu with their detail map (%lu with two), %lu with their sheen; "
-			"%lu glows", game.mesh_lit, game.detail_draws, game.detail2_draws, game.sheen_draws, game.glow_draws);
+			"%lu glows, %lu cloaked over %lu copies of the picture", game.mesh_lit, game.detail_draws, game.detail2_draws,
+			game.sheen_draws, game.glow_draws, game.camo_draws, game.camo_copies);
 		game.mesh_lit = game.detail_draws = game.detail2_draws = game.sheen_draws = game.glow_draws = 0;
+		game.camo_draws = game.camo_copies = 0;
 		if (game.decorator_groups)
 			xr_log("game: decorators: %lu groups, %lu copies drawn, %lu out of view", game.decorator_groups,
 				game.decorator_copies, game.decorator_culled);
@@ -1590,6 +1593,11 @@ static void terrain_layers(const struct xr_game_mesh *source, struct xr_mesh *me
 	mesh->terrain_layer_count = setup->count;
 }
 
+static int cull_of(const struct xr_game_mesh *source)
+{
+	return source->cull_mode == 2 ? XR_CULL_CLOCKWISE : source->cull_mode == 6 ? XR_CULL_COUNTERCLOCKWISE : XR_CULL_NONE;
+}
+
 /* The part's glows (xr_glow.h), one over the other: the mesh's vertices and transforms are set, nothing of its material. */
 static void draw_glows(const struct xr_game_mesh *source, struct xr_mesh *mesh)
 {
@@ -1598,8 +1606,7 @@ static void draw_glows(const struct xr_game_mesh *source, struct xr_mesh *mesh)
 
 	mesh->combine = XR_COMBINE_MODULATE;
 	mesh->alpha_test = -1;
-	mesh->cull = layer >= 0.0f ? XR_CULL_NONE : source->cull_mode == 2 ? XR_CULL_CLOCKWISE : source->cull_mode == 6 ?
-		XR_CULL_COUNTERCLOCKWISE : XR_CULL_NONE;
+	mesh->cull = layer >= 0.0f ? XR_CULL_NONE : cull_of(source);
 	for (index = 0; index < source->glow_count; index++)
 	{
 		const struct xr_glow *glow = &source->glow[index];
@@ -1668,6 +1675,177 @@ static void draw_glows(const struct xr_game_mesh *source, struct xr_mesh *mesh)
 			mesh_skipped(MESH_SKIPPED_MEMORY, "a glow whose vertices are not in memory the GPU can read, or of too many nodes",
 				(long)mesh->node_count);
 	}
+}
+
+/* ---------- active camouflage
+
+The Xbox 360 copied the view's picture once, at the first cloaked thing it drew, and drew each as that copy, shifted by
+the way its surfaces face (c_object_renderer::render_active_camo_object_context). So here, into a texture of the cache
+(which takes the room back once nothing is cloaked): the screen's size on 128 MB, half its sides on 64 MB. The smaller one
+takes the part of the view the cloaked things cover, in the screen's own pixels as far as that fits. The player's own arms
+come last, in a pass of their own: while they are cloaked the view's first copy is of all of it, and they take that one
+(the texture the last draws read is not written again at once: the GPU's texture cache may still hold it). */
+
+enum { CAMO_OBJECTS = 16 };
+static struct
+{
+	struct xr_texture *picture;
+	struct xr_camo setup;
+	float spheres[CAMO_OBJECTS][4];
+	int objects;                       /* since the last copy; more than CAMO_OBJECTS: the whole view */
+	unsigned long first_person;        /* the last frame the player's own arms were cloaked in (from 1) */
+	unsigned long whole;               /* the last frame all of a view was copied in, and that view's corner */
+	long whole_left, whole_top;
+} camo;
+
+void xr_game_camo_object(const float sphere[4], int first_person)
+{
+	if (first_person)
+		camo.first_person = xr_frame_count() + 1;
+	if (first_person || !(sphere[3] > 0.0f))
+		camo.objects = CAMO_OBJECTS;
+	if (camo.objects < CAMO_OBJECTS)
+		memcpy(camo.spheres[camo.objects], sphere, sizeof(camo.spheres[0]));
+	if (camo.objects <= CAMO_OBJECTS)
+		camo.objects++;
+}
+
+static float dot4(const float *row, const float *point, float w)
+{
+	return row[0] * point[0] + row[1] * point[1] + row[2] * point[2] + row[3] * w;
+}
+
+/* the part of the window (one side of it, size pixels long) the cloaked things cover, with what their shift can reach */
+static void camo_extent(const float *m, int axis, float size, float *low, float *high)
+{
+	const float *row = m + 4 * axis, *depth = m + 12;
+	int index;
+
+	*low = size;
+	*high = 0.0f;
+	for (index = 0; index < camo.objects; index++)
+	{
+		const float *sphere = camo.spheres[index];
+		const float radius = sphere[3] * xr_sqrtf(dot4(depth, depth, 0.0f)), reach = sphere[3] * xr_sqrtf(dot4(row, row, 0.0f));
+		const float w = dot4(depth, sphere, 1.0f), place = dot4(row, sphere, 1.0f);
+		float from, to, margin;
+
+		if (camo.objects > CAMO_OBJECTS || w - radius < 0.5f)
+		{
+			*low = 0.0f;
+			*high = size;
+			return;
+		}
+		from = (place - reach) / (place < reach ? w - radius : w + radius);
+		to = (place + reach) / (place + reach > 0.0f ? w - radius : w + radius);
+		margin = 2.0f + size * (axis ? 0.25f / 9.0f : 0.25f / 16.0f) / (w - radius);
+		if (axis)
+		{
+			const float over = from;
+
+			from = -to;
+			to = -over;
+		}
+		from = (0.5f + 0.5f * from) * size - margin;
+		to = (0.5f + 0.5f * to) * size + margin;
+		if (from < *low)
+			*low = from;
+		if (to > *high)
+			*high = to;
+	}
+}
+
+static void camo_copy(const float *view_projection)
+{
+	const struct xr_viewport *viewport = xr_viewport();
+	const long corner[2] = { viewport->left, viewport->top };
+	const long size[2] = { viewport->right - viewport->left, viewport->bottom - viewport->top };
+	const unsigned long screen[2] = { xr_screen_width(), xr_screen_height() };
+	unsigned long divisor = 1;
+	long part[4];
+	int axis;
+
+	/* (192 KB of the cache are left to its other textures: they took 160 at most so far) */
+	while (screen[0] / divisor * (screen[1] / divisor) * 4 + 192 * 1024 > xr_texture_cache_bytes() && divisor < 8)
+		divisor++;
+	if (!camo.picture)
+	{
+		camo.picture = xr_texture_create_evictable(screen[0] / divisor, screen[1] / divisor, 1, XR_FORMAT_X8R8G8B8, &camo.picture);
+		if (camo.picture)
+			xr_log("game: active camouflage: the picture behind it is copied to %lux%lu", screen[0] / divisor, screen[1] / divisor);
+	}
+	if (!camo.picture)
+		return;
+	if (camo.first_person && camo.first_person >= xr_frame_count())
+		camo.objects = CAMO_OBJECTS + 1;
+	if (camo.objects > CAMO_OBJECTS)
+	{
+		camo.whole = xr_frame_count() + 1;
+		camo.whole_left = viewport->left;
+		camo.whole_top = viewport->top;
+	}
+	for (axis = 0; axis < 2; axis++)
+	{
+		const long side = (long)(axis ? xr_texture_height(camo.picture) : xr_texture_width(camo.picture));
+		float low, high;
+		long length, start;
+
+		camo_extent(view_projection, axis, (float)size[axis], &low, &high);
+		if (low < 0.0f)
+			low = 0.0f;
+		if (high > (float)size[axis])
+			high = (float)size[axis];
+		if (high < low)
+			high = low = 0.0f;
+		/* (the whole texture is filled: past its edge it is clamped, as the Xbox 360's was past the window's) */
+		length = (long)(high - low) + 1;
+		if (length < side)
+			length = side;
+		if (length > size[axis])
+			length = size[axis];
+		start = (long)((low + high - (float)length) * 0.5f);
+		if (start > size[axis] - length)
+			start = size[axis] - length;
+		if (start < 0)
+			start = 0;
+		part[axis] = corner[axis] + start;
+		part[2 + axis] = part[axis] + length;
+		camo.setup.corner[axis] = (float)part[axis];
+		camo.setup.scale[axis] = (float)side / (float)length;
+	}
+	xr_copy_picture(camo.picture, part);
+	game.camo_copies++;
+}
+
+static void draw_camo(const struct xr_game_mesh *source, struct xr_mesh *mesh)
+{
+	if (camo.objects)
+	{
+		if (!camo.picture || camo.whole != xr_frame_count() + 1 || camo.whole_left != xr_viewport()->left ||
+			camo.whole_top != xr_viewport()->top)
+			camo_copy(mesh->view_projection);
+		camo.objects = 0;
+	}
+	if (!camo.picture)
+	{
+		mesh_skipped(MESH_SKIPPED_MEMORY, "no room to copy the picture for active camouflage", 0);
+		return;
+	}
+	camo.setup.picture = camo.picture;
+	camo.setup.amount = source->camo < 1.0f ? source->camo : 1.0f;
+	mesh->camo = &camo.setup;
+	mesh->alpha_test = -1;
+	mesh->blend = XR_BLEND_ALPHA;
+	mesh->cull = cull_of(source);
+	mesh->depth = !source->depth_test ? XR_DEPTH_OFF : source->depth_write ? XR_DEPTH_READ_WRITE : XR_DEPTH_READ;
+	if (xr_mesh_draw(mesh))
+	{
+		game.frame_draws++;
+		game.camo_draws++;
+	}
+	else
+		mesh_skipped(MESH_SKIPPED_MEMORY, "a cloaked mesh whose vertices are not in memory the GPU can read, or of too many nodes",
+			(long)mesh->node_count);
 }
 
 void xr_game_draw_mesh(const struct xr_game_mesh *source)
@@ -1814,6 +1992,11 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 
 	if (!game.material_scale_set)
 		xr_game_set_material_scale(-1, 1.0f);
+	if (source->camo > 0.0f)
+	{
+		draw_camo(source, &mesh);
+		return;
+	}
 	if (source->glow_count || source->glow_late)
 	{
 		draw_glows(source, &mesh);
@@ -2160,8 +2343,7 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 
 	/* ---------- the pass's state */
 	mesh.depth = !source->depth_test ? XR_DEPTH_OFF : source->depth_write ? XR_DEPTH_READ_WRITE : XR_DEPTH_READ;
-	mesh.cull = source->cull_mode == 2 ? XR_CULL_CLOCKWISE : source->cull_mode == 6 ? XR_CULL_COUNTERCLOCKWISE :
-		XR_CULL_NONE;
+	mesh.cull = cull_of(source);
 	/* h3_fx: a layer of the level's sky over the gradient (SKY.md): its texture as it stands, times the material's
 	colour; behind everything, so it reads the depth and writes none; an opaque layer (the far mountains) lets
 	some of the gradient through, which stands in for the haze the console has no pass for; what the Xbox 360

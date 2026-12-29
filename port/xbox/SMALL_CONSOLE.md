@@ -1575,5 +1575,13 @@ emulator has the console's. The stop's report now gives what all the required pa
   1,490 a frame at Guardian's start, six times all the other parts. They have the three-player distance now (0.3), and a copy out of
   the view's sides is skipped: 78% of them on Sierra 117, 87% on Sandtrap. Without grass the 128 MB build still takes about a tenth more
   processor time than the 64 MB one (more objects, larger maps). Not measured on a 128 MB console.
+- **Active camouflage** was not drawn at all: a cloaked unit was gone, and while its cloak faded so was its body. It is the engine's
+  own pass now: the body as any other while the cloak is not all in, and over it the picture behind it, shifted by the way each
+  surface faces, by the formula of `active_camo.fx` (the retail maps' compiled shader, disassembled, does the same and does not read
+  the "distortion texture" its extern names). The picture is a copy (`xr_copy_picture`), one a view and frame as on the Xbox 360, in the
+  texture cache, which has the room and takes it back: the screen's size on 128 MB; on 64 MB 320x240 (300 KB), of the part the
+  cloaked things cover, so that a distant one has the screen's own pixels; the whole view at half its sides when the player is cloaked
+  (`xr_game.c`, "active camouflage"). `HALO3_PROBE_CAMO=<seconds>` cloaks every biped by turns; in multiplayer the player's traits
+  take it off again. Not seen on a console yet.
 - **The frame counter.** D-pad up and Y together show or hide it (`counter_buttons`, xbox_runtime.c; the call had gone with
   nx_input.c when RXDK's input took its place), in the game's own font (`xr_liveui_print`), under the HUD's grenades.

@@ -871,6 +871,15 @@ static const unsigned long words_skinned_glow[] =
 #include "programs/xr_mesh_skinned_glow.inl"
 };
 
+static const unsigned long words_camo[] =
+{
+#include "programs/xr_mesh_camo.inl"
+};
+static const unsigned long words_skinned_camo[] =
+{
+#include "programs/xr_mesh_skinned_camo.inl"
+};
+
 static void check_glow(void)
 {
 	static const float view[16] = { 0.8f, -0.6f, 0, -3.6f, 0, 0, 1.5f, -7.5f, 0, 0, 0, 0.01f, 0.6f, 0.8f, 0, 30.0f };
@@ -883,7 +892,7 @@ static void check_glow(void)
 	struct xr_glow glow;
 	struct xr_mesh mesh;
 	int kind, turn, i, k;
-	double worst_place = 0, worst_uv = 0, worst_color = 0;
+	double worst_place = 0, worst_uv = 0, worst_color = 0, worst_camo = 0, away[3][4], faces[3][3];
 
 	map.width = map.height = 64;
 	for (kind = 0; kind < 3; kind++)
@@ -992,13 +1001,54 @@ static void check_glow(void)
 				}
 				for (k = 0; k < 3; k++)
 					facing += w[k] * n[k] / sqrt(length);
+				for (k = 0; k < 3; k++)
+				{
+					away[i][k] = w[k];
+					faces[i][k] = n[k];
+				}
+				away[i][3] = sqrt(length);
 				fade = pow(kind == 2 ? 2.0 / 3.0 : worst(fabs(facing), 0.05), glow.edge_power);
 				for (k = 0; k < 3; k++)
 					worst_color = worst(worst_color, fabs(out[3][k] - glow.colors[0][k] * (glow.edge[k] + (1.0 - glow.edge[k]) * fade)));
 			}
+			/* and the same mesh cloaked (xr_mesh_camo.vp): the copy's texel behind the pixel, shifted as active_camo.fx
+			does, by an eye whose left is (-0.8, 0.6, 0) and whose up is (0, 0, 1) */
+			if (kind != 2)
+			{
+				const struct xr_camo camo = { &map, { 40.0f, 30.0f }, { 0.5f, 1.25f }, 0.75f };
+				const struct xr_viewport *window = xr_viewport();
+				const double size[2] = { window->right - window->left, window->bottom - window->top };
+
+				mesh.glow = NULL;
+				mesh.camo = &camo;
+				mesh.blend = XR_BLEND_ALPHA;
+				if (!xr_mesh_draw(&mesh))
+					glow_failures++;
+				for (i = 0; i < 3; i++)
+				{
+					const double left = -0.8 * faces[i][0] + 0.6 * faces[i][1], up = faces[i][2];
+					const double near_by = worst(0.5, away[i][3]);
+					struct expectation e;
+					float out[16][4], body[16][4];
+					double u, v;
+
+					/* (the body under a fading camouflage: to the last bit where the camouflage is, or it speckles) */
+					run_program(kind == 1 ? words_skinned_shaded : words_mesh_shaded, (unsigned long)i, body);
+					run_program(kind == 1 ? words_skinned_camo : words_camo, (unsigned long)i, out);
+					if (memcmp(body[0], out[0], sizeof(out[0])))
+						glow_failures++;
+					expect(&mesh, (unsigned long)i, &e);
+					u = (e.x - 40.0 + left * 0.25 / 16.0 / near_by * size[0]) * 0.5;
+					v = (e.y - 30.0 + up * 0.25 / 9.0 / near_by * size[1]) * 1.25;
+					worst_place = worst(worst_place, worst(fabs(out[0][0] - e.x), fabs(out[0][1] - e.y)));
+					worst_camo = worst(worst_camo, worst(fabs(out[9][0] / out[9][3] - u), fabs(out[9][1] / out[9][3] - v)));
+					worst_camo = worst(worst_camo, worst(fabs(out[3][3] - 0.75), fabs(out[3][0] - 1.0)));
+				}
+			}
 		}
 	printf("glow: 36 vertices, off by %.4f pixels, %.6f texture coordinate, %.4f of the colour\n", worst_place, worst_uv, worst_color);
-	if (worst_place > 0.01 || worst_uv > 0.001 || worst_color > 0.01)
+	printf("camouflage: 24 vertices, off by %.4f of a texel of the picture behind\n", worst_camo);
+	if (worst_place > 0.01 || worst_uv > 0.001 || worst_color > 0.01 || worst_camo > 0.02)
 		glow_failures++;
 }
 

@@ -239,7 +239,11 @@ struct xr_game_mesh
 	place of all of the above; glow_late: one whose maps are not in memory yet, to be left out until they are */
 	const struct xr_glow *glow;
 	long glow_count, glow_late;
+	/* active camouflage: how far it is in (0: none), over the body, which is drawn first as any other while it is under 1 */
+	float camo;
 };
+/* an object of this view that will be drawn with it: its bounding sphere in the world; before the first of them is drawn */
+void xr_game_camo_object(const float sphere[4], int first_person);
 
 void xr_game_draw_mesh(const struct xr_game_mesh *mesh);
 /* (xr_copies.c) where to draw a vertex or index buffer of the game's from: where it is, or its copy when it is on the
