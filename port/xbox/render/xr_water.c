@@ -374,9 +374,12 @@ static const struct water_look
 	float top, cover, overhead, sun, waves, steep, calm;
 } water_looks[] =
 {
+	/* (after build 108) the puddle at the marines' feet mirrored a bright sky that the trees hide: a white sheet */
+	{ "005_intro", 0x17130DUL, 2.0f, 1.0f, 0.97f, 0.0f, 0.35f, 0.12f, 60.0f },
 	{ "010_jungle", 0x232A20UL, 0.62f, 0.92f, 0.55f, 0.25f, 0.45f, 0.45f, 60.0f },
 	{ "030_outskirts", 0x564730UL, 0.90f, 0.93f, 0.72f, 0.30f, 0.50f, 0.40f, 60.0f },
-	{ "100_citadel", 0UL, 0.0f, 0.0f, 0.0f, 0.60f, 1.60f, 0.60f, 40.0f },
+	/* (the Ark's sea is teal) */
+	{ "100_citadel", 0x5AA0C0UL, 2.0f, 0.50f, 0.24f, 0.60f, 1.60f, 0.60f, 40.0f },
 };
 static const struct water_look open_water = { "", 0UL, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 60.0f };
 static const struct water_look *look = &open_water;

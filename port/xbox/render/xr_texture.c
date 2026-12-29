@@ -1189,3 +1189,19 @@ unsigned char *xr_texture_cube_level(const struct xr_texture *texture, unsigned 
 	return address;
 }
 /* h3_fx: end of cube maps */
+
+void xr_texture_over(struct xr_texture *texture, unsigned long physical, unsigned long width, unsigned long height,
+	unsigned long pitch)
+{
+	memset(texture, 0, sizeof(*texture));
+	texture->physical = physical;
+	texture->format_word = 0x29UL | 0x12UL << 8 | 1UL << 16;
+	texture->width = (unsigned short)width;
+	texture->height = (unsigned short)height;
+	texture->format = XR_FORMAT_A8R8G8B8;
+	texture->levels = 1;
+	texture->linear = 1;
+	texture->wrapped = 1;
+	texture->pitch = pitch;
+	texture->in_use = 1;
+}

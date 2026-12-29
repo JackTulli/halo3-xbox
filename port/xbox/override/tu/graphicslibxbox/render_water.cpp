@@ -1977,9 +1977,78 @@ static bool port_xbox_water_animation(const c_render_method *method, long name, 
     return false;
 }
 
+// what the renderer reads of a water material
+static void port_xbox_water_material_values(xr_game_water *piece, const c_render_method *method, const s_render_method_postprocess_definition *postprocess)
+{
+    xr_game_water &water = *piece;
+    // the material: Valhalla's values where it names none
+    const real_vector4d *value = port_xbox_water_constant(postprocess, k_port_xbox_water_diffuse);
+    if (!value)
+        value = port_xbox_water_constant(postprocess, k_port_xbox_water_color_pure);
+    water.color[0] = value ? value->i : 0.067f;
+    water.color[1] = value ? value->j : 0.114f;
+    water.color[2] = value ? value->k : 0.137f;
+    value = port_xbox_water_constant(postprocess, k_port_xbox_water_fresnel);
+    water.fresnel = value ? value->i : 0.1f;
+    value = port_xbox_water_constant(postprocess, k_port_xbox_water_murkiness);
+    water.murkiness = value ? value->i : 3.0f;
+    value = port_xbox_water_constant(postprocess, k_port_xbox_water_bank_depth);
+    water.bank_depth = value ? value->i : 0.22f;
+    value = port_xbox_water_constant(postprocess, k_port_xbox_water_wave_slope_array);
+    water.tile[0] = value ? value->i : 2.0f;
+    water.tile[1] = value ? value->j : 2.0f;
+    water.scroll[0] = -1.0f / 30.0f;
+    water.scroll[1] = 1.0f / 20.0f;
+    water.period = 0.8f;
+    float rate, period;
+    if (port_xbox_water_animation(method, k_port_xbox_water_wave_slope_array, 5, &rate, &period) && rate > -1.0f && rate < 1.0f)
+        water.scroll[0] = rate;
+    if (port_xbox_water_animation(method, k_port_xbox_water_wave_slope_array, 6, &rate, &period) && rate > -1.0f && rate < 1.0f)
+        water.scroll[1] = rate;
+    if (port_xbox_water_animation(method, k_port_xbox_water_time_warp, 0, &rate, &period) && period > 0.05f && period < 60.0f)
+        water.period = period;
+}
+
+// (build 110) the sea past a level's own water is drawn like the last piece of that water: before one was drawn (a cutscene that
+// flies in over the open sea), like the first water material the structures that look out on it have
+static void port_xbox_water_find_sea(unsigned long structures)
+{
+    if (port_xbox_water_sea_known || !global_scenario)
+        return;
+    for (long bsp_index = 0; bsp_index < global_scenario->structure_bsps.count && bsp_index < 32; bsp_index++)
+    {
+        if (!((structures >> bsp_index) & 1UL) || !g_render_structure_globals.render_geometry[bsp_index])
+            continue;
+        const scenario_structure_bsp_reference *scenario_bsp = (const scenario_structure_bsp_reference *)tag_block_get_element_with_size(
+            &global_scenario->structure_bsps, bsp_index, sizeof(scenario_structure_bsp_reference));
+        if (scenario_bsp->structure_bsp.index == NONE)
+            continue;
+        const structure_bsp *definition = (const structure_bsp *)
+            global_tag_instances[datum_index_to_absolute_index(scenario_bsp->structure_bsp.index)].definition;
+        for (long index = 0; definition && index < definition->materials.count; index++)
+        {
+            const geometry_material *material = (const geometry_material *)tag_block_get_element_with_size(
+                &definition->materials, index, sizeof(geometry_material));
+            if (material->render_method.group_tag != 'rmw ' || material->render_method.index == NONE)
+                continue;
+            const c_render_method *method = (const c_render_method *)tag_get('rm  ', material->render_method.index);
+            const s_render_method_postprocess_definition *postprocess = method->get_postprocess_definition();
+            if (method->postprocess.count <= 0 || !postprocess)
+                continue;
+            memset(&port_xbox_water_sea, 0, sizeof(port_xbox_water_sea));
+            port_xbox_water_sea.material = material->render_method.index;
+            port_xbox_water_material_values(&port_xbox_water_sea, method, postprocess);
+            port_xbox_water_sea_known = true;
+            return;
+        }
+    }
+}
+
 extern "C" void port_xbox_render_water()
 {
     const unsigned long sheet_structures = xr_game_water_sheet();
+    if ((sheet_structures & port_xbox_water_structures) != 0)
+        port_xbox_water_find_sea(sheet_structures & port_xbox_water_structures);
     const bool sheet = (sheet_structures & port_xbox_water_structures) != 0 && port_xbox_water_sea_known;
     if ((port_xbox_water_part_count <= 0 && !sheet) || !xr_game_water_mode() || !c_player_view::get_current())
         return;
@@ -2069,32 +2138,7 @@ extern "C" void port_xbox_render_water()
         water.sun[2] = sun.k;
         water.sun_set = sun_set;
         water.material = tag_index;
-        // the material: Valhalla's values where it names none
-        const real_vector4d *value = port_xbox_water_constant(postprocess, k_port_xbox_water_diffuse);
-        if (!value)
-            value = port_xbox_water_constant(postprocess, k_port_xbox_water_color_pure);
-        water.color[0] = value ? value->i : 0.067f;
-        water.color[1] = value ? value->j : 0.114f;
-        water.color[2] = value ? value->k : 0.137f;
-        value = port_xbox_water_constant(postprocess, k_port_xbox_water_fresnel);
-        water.fresnel = value ? value->i : 0.1f;
-        value = port_xbox_water_constant(postprocess, k_port_xbox_water_murkiness);
-        water.murkiness = value ? value->i : 3.0f;
-        value = port_xbox_water_constant(postprocess, k_port_xbox_water_bank_depth);
-        water.bank_depth = value ? value->i : 0.22f;
-        value = port_xbox_water_constant(postprocess, k_port_xbox_water_wave_slope_array);
-        water.tile[0] = value ? value->i : 2.0f;
-        water.tile[1] = value ? value->j : 2.0f;
-        water.scroll[0] = -1.0f / 30.0f;
-        water.scroll[1] = 1.0f / 20.0f;
-        water.period = 0.8f;
-        float rate, period;
-        if (port_xbox_water_animation(method, k_port_xbox_water_wave_slope_array, 5, &rate, &period) && rate > -1.0f && rate < 1.0f)
-            water.scroll[0] = rate;
-        if (port_xbox_water_animation(method, k_port_xbox_water_wave_slope_array, 6, &rate, &period) && rate > -1.0f && rate < 1.0f)
-            water.scroll[1] = rate;
-        if (port_xbox_water_animation(method, k_port_xbox_water_time_warp, 0, &rate, &period) && period > 0.05f && period < 60.0f)
-            water.period = period;
+        port_xbox_water_material_values(&water, method, postprocess);
         xr_game_draw_water(&water);
         if ((sheet_structures >> (bsp_index & 31)) & 1UL)
         {

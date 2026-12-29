@@ -96,8 +96,15 @@ enum
     _port_string_label_switch,
     _port_string_label_grenades,
     _port_string_label_equipment,
+    // (build 110) Settings > Screen Settings > STENCIL SHADOWS
+    _port_string_shadows_name = 0x00fe0050,
+    _port_string_shadows_description,
+    _port_string_shadows_values,                    // the picker's datasource
+    _port_string_shadows_off,
+    _port_string_shadows_on,
     // the row's element handle in the pane's list (the map's elements are numbered from 0)
     k_port_fov_element = 0x00fe0001,
+    k_port_shadows_element = 0x00fe0002,
 };
 
 static long port_fov_degrees_string(long degrees)
@@ -123,6 +130,18 @@ extern "C" bool port_xbox_ui_string(long string_id, c_static_wchar_string<1024> 
         return true;
     case _port_string_fov_description:
         string->set(L"Select how wide your view is. A wider view shows more around you, but makes everything in it look smaller.");
+        return true;
+    case _port_string_shadows_name:
+        string->set(L"STENCIL SHADOWS");
+        return true;
+    case _port_string_shadows_description:
+        string->set(L"Select whether people, weapons and vehicles cast moving shadows on the ground, on each other and on themselves. They take some speed.");
+        return true;
+    case _port_string_shadows_off:
+        string->set(L"Off");
+        return true;
+    case _port_string_shadows_on:
+        string->set(L"On");
         return true;
     case _port_string_layouts:
         string->set(L"Halo 2");
@@ -384,6 +403,32 @@ static bool port_fov_controller_input(c_gui_list_widget *list, c_gui_data *data,
     if (focused->get_element_handle() == k_port_fov_element &&
         list->get_datasource_name() == _start_menu_string_start_menu_game_items)
         return list->invoke_submenu(_string_id_look_sensitivity, _port_string_fov_values, true);
+    return false;
+}
+
+// ---- (build 110) the console port's STENCIL SHADOWS row (port/xbox/src/xbox_shadows.c)
+// Display lists the map's rows (SUBTITLES and BRIGHTNESS) and, after them, the port's STENCIL SHADOWS, made as FIELD OF
+// VIEW is: the port's strings in the map's own list item widgets, and A opens the SUBTITLES row's picker over OFF and ON.
+// The choice is the console's (a file beside the profiles) and counts from the next picture on.
+extern "C" int xr_shadows_on(void);
+extern "C" void port_xbox_shadows_choose(int on);
+
+// (the rows and the picker's values: c_gui_screen_widget.cpp's override)
+static bool port_shadows_controller_input(c_gui_list_widget *list, c_gui_data *data, c_gui_widget *focused, long type, long button)
+{
+    if (!list || !data || !focused || type != _event_type_button_press || button != 0)
+        return false;
+    if (list->get_datasource_name() == _port_string_shadows_values)
+    {
+        long on = -1;
+        if (data->get_integer_value(list->get_focused_element_handle(), _string_id_value, &on) && on >= 0)
+            port_xbox_shadows_choose((int)on);
+        focused->handle_widget_back_out();
+        return true;
+    }
+    if (focused->get_element_handle() == k_port_shadows_element &&
+        list->get_datasource_name() == _start_menu_string_start_menu_game_items)
+        return list->invoke_submenu(_start_menu_string_display_subtitles, _port_string_shadows_values, true);
     return false;
 }
 
@@ -1054,6 +1099,12 @@ void c_start_menu_settings_display::submenu_invoked(c_gui_list_widget *list_widg
     {
         return;
     }
+    if (list_widget->get_datasource_name() == _port_string_shadows_values)
+    {
+        // the port's STENCIL SHADOWS picker (the SUBTITLES row's list widget over OFF and ON)
+        list_widget->set_focused_datasource_element_from_value(_string_id_value, xr_shadows_on() ? 1 : 0, false);
+        return;
+    }
     c_player_profile_interface *profile = controller_get(controller)->get_player_profile_interface();
     long value;
     switch (list_widget->m_name)
@@ -1520,7 +1571,9 @@ bool c_start_menu_settings_display::handle_controller_input_message(const c_cont
     long button = message->get_component();
     if ((unsigned long)controller <= 3 && controller_get(controller)->in_use())
     {
-        if (list && data && type == _event_type_button_press && button == 0)
+        if (port_shadows_controller_input(list, data, focused, type, button))
+            handled = true;
+        else if (list && data && type == _event_type_button_press && button == 0)
         {
             long value = -1;
             if (data->get_integer_value(list->get_focused_element_handle(), _string_id_value, &value))

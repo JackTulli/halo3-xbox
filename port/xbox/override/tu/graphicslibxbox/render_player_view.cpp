@@ -1603,9 +1603,22 @@ static __forceinline void render_player_view_set_texture_camera_rendered()
 
 
 
+extern "C" void xr_game_set_zone(long zone);
+extern long global_zone_set_index;
+extern "C" int xr_game_screen_begin(void);
+extern "C" void xr_game_screen_end(void);
+extern "C" void xr_game_atmosphere(const float *values, int valid, const float *eye, const float *forward, float exposure);
+extern "C" void xr_game_lights(const float *lights, long count, float exposure, long objects_only);
+extern "C" float xr_game_world_exposure(void);
+extern "C" float port_xbox_view_exposure(void);
+
+#include "cutscene/cinematic_new_globals_types.h"
+bool cinematic_in_progress();
+extern "C" void xr_game_set_shot(long scene, long shot);
 // @address 0x1528d0 ?create_frame_textures@c_player_view@@QAAXJ@Z
 void c_player_view::create_frame_textures(long view_index)
 {
+    xr_game_set_zone(global_zone_set_index);
     render_player_view_set_texture_camera_gprs_allocation();
     for (long target_type = _render_target_type_texture_camera; target_type <= _render_target_type_last_frame_texture; target_type++)
     {
@@ -1638,9 +1651,17 @@ void c_player_view::create_frame_textures(long view_index)
             s_render_texture_camera camera;
             if (!render_texture_camera_try_and_get(target_type, &camera, this) || render_player_view_texture_camera_rendered())
                 continue;
-            long target_index = render_player_view_get_frame_texture_target(target_type, camera.width, camera.height, camera.name);
-            if (target_index == -1)
+            // (build 110) PORT: into the renderer's own picture (port/xbox/render/xr_screen.h); the reflection and the
+            // refraction (the other types) have none
+            if (target_type != _render_target_type_texture_camera || !xr_game_screen_begin())
                 continue;
+            {
+                const float eye[3] = { camera.position.x, camera.position.y, camera.position.z };
+                const float forward[3] = { camera.forward.i, camera.forward.j, camera.forward.k };
+                const float values[24] = { 0.0f };
+                xr_game_atmosphere(values, 0, eye, forward, port_xbox_view_exposure());
+                xr_game_lights(0, 0, 1.0f, -1);
+            }
             s_observer_result observer;
             observer.position = camera.position;
             observer.forward = camera.forward;
@@ -1648,17 +1669,16 @@ void c_player_view::create_frame_textures(long view_index)
             observer.horizontal_field_of_view = camera.horizontal_field_of_view;
             observer.vertical_field_of_view = camera.vertical_field_of_view;
             observer.field_of_view_scale = 1.0f;
-            s_dynamic_render_target *target = render_player_view_get_dynamic_target(target_index);
             c_texture_camera_view texture_camera_view;
             texture_camera_view.set_render_flags((g_render_texture_camera_globals->render_lights ? 0x200 : 0) | 188);
-            texture_camera_view.set_render_target(target->accumulation_texture, target->albedo_texture, target->normal_texture, -1, (c_rasterizer::e_surface)3);
-            texture_camera_view.set_render_target(target->accumulation_surface, target->albedo_surface, target->normal_surface, -1, target->depth_surface);
             texture_camera_view.setup_camera(&observer, -1);
             c_player_view *previous_player_view = c_player_view::get_current();
             c_player_view::set_current(&texture_camera_view);
             c_view::begin(&texture_camera_view);
+            texture_camera_view.exposure = port_xbox_view_exposure() * xr_game_world_exposure();
             texture_camera_view.render_texture_camera(view_index);
             c_view::end();
+            xr_game_screen_end();
             c_player_view::set_current(previous_player_view);
             render_player_view_set_texture_camera_rendered();
         }
@@ -1672,6 +1692,11 @@ extern "C" void player_view_render_frame(c_player_view *frame, long p1)
     c_player_view::set_current(frame);
     c_view::begin(view);
     g_occlusion_query_globals.active = 0;
+    // (build 110) the cutscene's shot, for its grade (port/xbox/render/xr_grade.h)
+    {
+        const bool playing = cinematic_in_progress() && cinematic_new_globals;
+        xr_game_set_shot(playing ? cinematic_new_globals->scene_tag_index : -1, playing ? cinematic_new_globals->current_shot : -1);
+    }
     frame->create_frame_textures(p1);
     player_view_setup_lighting(p1, frame->view_index);
     view->compute_visibility();

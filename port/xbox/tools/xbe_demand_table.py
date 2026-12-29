@@ -6,6 +6,8 @@ gives them back to the kernel at start-up and commits each again at its first to
 With the order file, whose functions are all that games were seen to run, the pages of code that hold none of them and
 only the game's own units as well: xbox_code_table, read again from the program's file when one is run.
 
+(On the console of 64 MB also the few tables of the console's side named in PORT_OWN.)
+
 The game's own units: CMakeFiles/halo3_game.dir and the console's overrides of them (xbe/obj). A unit whose file name
 is also one of the port's own (the SDK's, the runtime's, the console's, nxdk's) counts as the port's: those are touched
 in interrupts."""
@@ -26,6 +28,16 @@ COLD = ("network_base_memory_globals", "g_global_preferences", "game_state_globa
         "main_game_globals", "g_gui_error_manager", "g_online_file_manager", "g_network_storage_cache",
         "g_player_marketplace_users", "g_recruiting_search_globals", "g_webstats_globals", "g_pregame_setup_manager",
         "g_precomputed_child_entries", "g_precomputed_child_list_indices")
+
+# (build 110) The console's own zeroed data that a game on this console does not touch: the buffers a map pack is
+# installed through (400 KB) and the profiler's table (128 KB), used by ordinary threads only, under a lock or on one
+# thread. A file read into them brings their pages in first, as for the game's own (nx_pager.c, xbox_pager_io_begin).
+PORT_OWN = {("content.c.obj", "port_install_buffer"), ("content.c.obj", "port_install_package"),
+            ("nx_profile.c.obj", "report.sorted")}
+
+
+def given(symbol, game):
+    return symbol[2] in game or (symbol[2], symbol[1].lstrip("_")) in PORT_OWN
 
 
 def cold_name(symbol):
@@ -111,7 +123,7 @@ def main():
     begin, end, inside, table = section_symbols(map_path, ".bss", "_xbox_demand_table")
     if table is None:
         sys.exit("xbe_demand_table: no xbox_demand_table in the map")
-    pages = pages_of(inside, end, lambda s: s[2] in game, 2, RANGES)
+    pages = pages_of(inside, end, lambda s: given(s, game), 2, RANGES)
     write_table(data, MAGIC, table, pages)
     print("xbe_demand_table: %d KB of the game's zeroed data in %d ranges, of %d KB" %
           (sum(b - a for a, b in pages) // 1024, len(pages), (end - begin) // 1024))

@@ -372,6 +372,16 @@ into the nodes' entries: a unit that keeps nodes there sends them again when
 this has moved */
 unsigned long xr_state_node_table_writes(void);
 void xr_state_blend(int blend);
+/* (build 110: xr_ao.h) the glow round what is bright, and its pictures' memory given back once no cutscene draws it */
+void xr_bloom_draw(unsigned long level, unsigned long strength);
+void xr_bloom_frame_begin(void);
+/* *texture as a 32-bit linear one over that physical memory */
+void xr_texture_over(struct xr_texture *texture, unsigned long physical, unsigned long width, unsigned long height,
+	unsigned long pitch);
+/* the draws go to a picture of 32 bits a pixel in memory, without depth; physical 0: to the frame again */
+void xr_state_render_target(unsigned long physical, unsigned long width, unsigned long height, unsigned long pitch);
+void xr_state_clear_target(void);
+void xr_screen_size(unsigned long *width, unsigned long *height, unsigned long *pitch);
 void xr_state_depth(int mode);
 /* (build 98) the stencil, for the optional shadows (xr_shadows.h): the opaque draws' marks, 0x80 a pixel of the
 player's own weapon and arms (first person: they have a projection of their own) and 0 every other; a volume's far
@@ -391,6 +401,8 @@ enum xr_stencil
 	XR_STENCIL_WHERE_COUNTED_ONCE        /* (build 99) and the pixel's count is nothing afterwards */
 };
 void xr_state_stencil(int mode);
+/* (after build 108) while on, only the frame's alpha is written (xr_shadows.h: how much of the light is left) */
+void xr_state_alpha_only(int on);
 void xr_state_cull(int cull);
 /* pixels whose alpha is below reference (0 to 255) are not drawn; -1: off */
 void xr_state_alpha_test(long reference);
@@ -558,6 +570,7 @@ struct xr_mesh
 	far one, or 1 to 0 when reversed_depth is set. */
 	const float *view_projection;
 	int reversed_depth;
+	int farthest;                       /* (build 110) at the far plane whatever its distance: what hangs on the sky */
 	/* a rigid or skinned vertex's numbers, as 0 to 1, to model space and to
 	texture coordinates: number * scale + offset (ignored for world meshes) */
 	float position_scale[3], position_shift[3];
@@ -658,23 +671,50 @@ struct xr_mesh
 	normal_level, normal_base: a part of a level's buffer, its normals worked out for the vertices from normal_base on
 	(set there, not by the caller) */
 	int gloss_set, gloss_mask, lamps, normal_level;
+	/* (build 110) in a cutscene: the lamps that shine all round with a radius (squared) under this are added over the part,
+	pixel by pixel (xr_lamp_close.h, lamp_close_passes); 0: none are */
+	float lamp_close;
+	/* (build 110) the shot's share of the light, for the lamps added to it; all 0: one */
+	float share[3];
 	/* (the optional shadows) caster: it casts one, away from caster_light (toward the light, one long). own: a
 	first-person part, whose shadows fall on the first-person parts alone */
 	int caster, own;
 	float caster_light[3];
 	float caster_strength;        /* (build 99) how much of its light comes from there: above 0, to 1 */
 	float gloss[2][3];
+	/* (after build 108) with shade: what a part that cannot be shaded after all is drawn at (0: as it is); with caster:
+	how much light comes from there, facing it, over all the rest; the whole part of which this is one window of its nodes
+	(draw_many_nodes: its normals); receive: not the part but a shadow on it (xr_shadows.h) */
+	float flat_share, caster_ratio;
+	const struct xr_mesh *whole;
+	int receive;
+	/* a person's or a thing's polish, drawn over its shading (xr_mesh_passes.h, object_gloss_pass): what it mirrors, seen
+	from straight ahead and along it, and the highlight of the light from shine_way (one long), its colour and the
+	surface's roughness; shine_mask: times the first texture's alpha */
+	int shine_set, shine_mask, shine_visor;
+	int skin;
+	float shine_mirror[2][3], shine_light[3], shine_way[3], shine_rough;
+	int lamp;                     /* (xr_lamp_close.h) not the part but a dynamic light over it: its number, from 1 */
 	unsigned long normal_base;
 };
 
 /* (build 98) the view's dynamic lights, the strongest first (xr_game_lights): where, the colour in the display's terms
 (half of what a surface at the light takes), and the distance at which exp(-1) of it is left */
 #define XR_LAMP_MAXIMUM 8
+/* (after build 108) what visors and armour mirror (xr_mesh_passes.h, surroundings_fill): a level's, by xr_game_set_map */
+/* kind (build 110): 0 a wood (cover) or a bare sky and ground, 1 a room (zenith: its lamps, horizon: its walls, ground: its
+floor), 2 open land under clouds with what stands along the horizon (cover: how high it stands, 0 to 1) */
+struct xr_surroundings { int serial, kind; float cover, zenith[3], horizon[3], ground[3]; };
+extern struct xr_surroundings xr_surroundings;
 #define XR_LAMP_LEVEL_MAXIMUM 4        /* of those that light the level: a pass each */
 struct xr_lamp
 {
 	float position[3], color[3], reach;
+	/* (build 110) the game's record of it (its simple_light: twenty floats) and its colour in linear light, under the exposure */
+	float record[20], linear[3];
 };
+/* (build 110) a rigid part's ball in the world; 0: not known */
+int xr_mesh_part_ball(const struct xr_mesh *mesh, float centre[3], float *radius);
 extern struct xr_lamp xr_lamps[XR_LAMP_MAXIMUM];
 extern int xr_lamp_count, xr_lamp_level_count;
 /* since the last call: the polish's draws, those without normals, the lights' draws and their indices */
@@ -770,5 +810,6 @@ it is drawing when that is a layer of the sky (negative: it is not) */
 int xr_game_sky_layers(void);
 void xr_game_mesh_sky_layer(float opacity);
 float xr_game_sky_layer_now(void);
+float xr_game_volume_share(unsigned long tag);          /* (build 110: xr_grade.h) */
 
 #endif

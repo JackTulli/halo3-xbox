@@ -186,7 +186,8 @@ enum xr_combine
 	XR_COMBINE_CHUD_SIMPLE,
 	/* (build 102) 2 * (red * colour 0 + green * colour 1 + blue * colour 2) of the texture (xr_state_combine_channels) */
 	XR_COMBINE_THREE_CHANNEL,
-	XR_COMBINE_COUNT
+	XR_COMBINE_COUNT,
+	XR_COMBINE_AS_SET = 100    /* (after build 108) xr_2d_draw: the combiners as the caller set them */
 };
 
 enum xr_filter
@@ -232,6 +233,8 @@ void xr_2d_state_default(struct xr_2d_state *state);
 /* draws the vertices as the primitive, without depth; inside a frame */
 void xr_2d_draw(const struct xr_2d_state *state, int primitive, const struct xr_screen_vertex *vertices,
 	unsigned long vertex_count);
+/* (build 110) from now on at this depth, behind what stands before it (1: the sky's); 0: over everything again */
+void xr_2d_depth(float depth);
 /* a rectangle in pixels with one colour, its texture coordinates from (u0,
 v0) at the left top to (u1, v1) at the right bottom; state->space is taken
 as pixels */

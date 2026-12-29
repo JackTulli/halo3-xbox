@@ -62,7 +62,7 @@ struct shadow_part
 	unsigned long stride, vertex_count, position_offset, node_offset, weight_offset;
 	const unsigned short *indices;
 	unsigned long index_count, node_row, node_count;
-	float scale[3], shift[3], light[3], strength, away;
+	float scale[3], shift[3], light[3], strength, ratio, away;
 };
 
 /* the memory of it, asked for with the first shadow */
@@ -104,8 +104,22 @@ static struct
 	unsigned long drawn, triangles, builds, dropped, received;   /* since the statistics were last read */
 } shadows = { 0, -1 };
 
+/* (build 110) the menu's choice (src/xbox_shadows.c): Settings > Screen Settings > STENCIL SHADOWS; -1: none, the disc's setting counts */
+int port_xbox_shadows_choice(void);
+
+/* it has just been made: memory that could not be had before is asked for again */
+void xr_shadows_chosen(void)
+{
+	if (!shadows.room)
+		shadows.tried = 0;
+}
+
 int xr_shadows_on(void)
 {
+	const int chosen = port_xbox_shadows_choice();
+
+	if (chosen >= 0)
+		return chosen;
 	if (shadows.setting < 0)
 	{
 		const char *text = port_xbox_getenv("HALO3_XBOX_SHADOWS");
@@ -281,6 +295,7 @@ void xr_shadows_note(const struct xr_mesh *mesh)
 	part->hidden = !mesh->caster;        /* (the player's own body: it is not drawn) */
 	part->cull = mesh->cull;
 	part->strength = mesh->caster_strength;
+	part->ratio = mesh->caster_ratio;
 	part->primitive = mesh->primitive;
 	part->vertices = mesh->vertices;
 	part->stride = mesh->vertex_stride;
@@ -656,20 +671,15 @@ static int shadow_draw_part(const struct shadow_part *part)
 }
 
 /* (build 99) An object's part drawn again over itself where the stencil counted a shadow, and the count there taken
-away: times what is left of its light without the sun's, which is all of it where it faces away and least where it faces
-the sun. The shaded programs do it with other numbers than a light's: their ratio is 1 - gain * (the normal along the
-light), at most 1 and at least least, and they multiply by its square root. 0: it has no normals (the rectangle then
-darkens it as it does the level). */
+away: times what is left of its light without the light the shadow comes from. (after build 108) That is all of the rest of
+its light, rest / (rest + direct * the normal along the light), its square root in the display's terms: nothing goes where the
+surface faces away already, so that a shadow runs into its dark side. 0: it has no normals (the rectangle then darkens it as
+it does the level). */
 static int shadow_receive(const struct shadow_part *part, unsigned long serial)
 {
-	/* (the gun's comes and goes with its light; an object that casts a shadow takes others' whole) */
-	const float gain = part->own ? 0.85f * part->strength : 2.4f;
-	const float least = part->own ? 1.0f - 0.59f * part->strength : 0.22f;
 	struct xr_mesh mesh;
-	int channel;
 
 	if (part->hidden || (part->kind != XR_MESH_RIGID && part->kind != XR_MESH_SKINNED) ||
-		(part->kind == XR_MESH_SKINNED && part->node_count > XR_MESH_SHADE_NODE_MAXIMUM) ||
 		!(part->away < SHADOW_RECEIVE_DISTANCE * SHADOW_RECEIVE_DISTANCE))
 		return 0;
 	memset(&mesh, 0, sizeof(mesh));
@@ -698,16 +708,10 @@ static int shadow_receive(const struct shadow_part *part, unsigned long serial)
 	mesh.depth = XR_DEPTH_READ;
 	mesh.cull = part->cull;
 	mesh.own = part->own;
-	mesh.shade = part->own ? 2 : 1;
-	if (!normals_for(&mesh))
-		return 0;
-	set4(mesh.shade_constants[0], 1.0f, 0.0f, 0.0f, 0.0f);
-	set4(mesh.shade_constants[1], 2.0f, -1.0f, 1.0f, least);
-	for (channel = 0; channel < 3; channel++)
-	{
-		set4(mesh.shade_constants[2 + channel], -gain * part->light[0], -gain * part->light[1], -gain * part->light[2], 0.0f);
-		set4(mesh.shade_constants[8 + channel], 0.0f, 0.0f, 0.0f, 1.0f);
-	}
+	mesh.receive = 1;
+	set4(mesh.shade_constants[0], part->ratio > 0.0f ? part->ratio : 3.8f, 1.0f, 0.0f, 0.0f);
+	set4(mesh.shade_constants[1], 2.0f, -1.0f, 1.0f, 0.0f);
+	set4(mesh.shade_constants[2], part->light[0], part->light[1], part->light[2], 0.0f);
 	xr_state_stencil(XR_STENCIL_WHERE_COUNTED_ONCE);
 	return xr_mesh_draw(&mesh);
 }

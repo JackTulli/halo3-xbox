@@ -536,6 +536,16 @@ void xr_state_depth(int mode)
 #define XR_SET_OCCLUDE_ZSTENCIL_EN 0x1D84
 
 /* (build 98) */
+static int alpha_only;
+
+void xr_state_alpha_only(int on)
+{
+	if (alpha_only == on)
+		return;
+	alpha_only = on;
+	state.stencil = UNKNOWN;
+}
+
 void xr_state_stencil(int mode)
 {
 	/* the colour's mask, the stencil's, the function, its reference, its mask, and what a fail, a fail of the depth and
@@ -564,7 +574,7 @@ void xr_state_stencil(int mode)
 	if (nx_gpu_depth_cull())
 		p = xr_push1(p, XR_SET_OCCLUDE_ZSTENCIL_EN, mode == XR_STENCIL_OFF);
 	p = xr_push1(p, NV097_SET_STENCIL_TEST_ENABLE, mode != XR_STENCIL_OFF);
-	p = xr_push1(p, NV097_SET_COLOR_MASK, now[0]);
+	p = xr_push1(p, NV097_SET_COLOR_MASK, alpha_only ? now[0] & 0x01000000UL : now[0]);
 	p = xr_push1(p, NV097_SET_STENCIL_MASK, now[1]);
 	p = xr_push1(p, NV097_SET_STENCIL_FUNC, now[2]);
 	p = xr_push1(p, NV097_SET_STENCIL_FUNC_REF, now[3]);
@@ -1702,6 +1712,66 @@ int xr_in_frame(void)
 unsigned long xr_frame_count(void)
 {
 	return core.frames;
+}
+
+/* (xr_ao.h) */
+void xr_screen_size(unsigned long *width, unsigned long *height, unsigned long *pitch)
+{
+	*width = core.width;
+	*height = core.height;
+	*pitch = core.pitch;
+}
+
+static unsigned long target_width, target_height;
+
+void xr_state_render_target(unsigned long physical, unsigned long width, unsigned long height, unsigned long pitch)
+{
+	int stage;
+
+	if (!physical)
+	{
+		push_target();
+		if (core.scissor_known)
+			push_window_clip(core.scissor_left, core.scissor_top, core.scissor_right, core.scissor_bottom);
+		else
+			push_window_clip(0, 0, (long)core.width, (long)core.height);
+	}
+	else
+	{
+		unsigned long *p = xr_push_begin(24);
+
+		/* (as push_target's; the depth buffer stays where it is, and is neither tested nor written) */
+		p = xr_push1(p, NV097_NO_OPERATION, 0);
+		p = xr_push1(p, NV097_WAIT_FOR_IDLE, 0);
+		p = xr_push1(p, NV097_SET_SURFACE_PITCH, (pitch & 0xffff) | (core.pitch << 16));
+		p = xr_push1(p, NV097_NO_OPERATION, 0);
+		p = xr_push1(p, NV097_WAIT_FOR_IDLE, 0);
+		p = xr_push1(p, NV097_SET_SURFACE_COLOR_OFFSET, physical);
+		p = xr_push1(p, NV097_NO_OPERATION, 0);
+		p = xr_push1(p, NV097_WAIT_FOR_IDLE, 0);
+		p = xr_push2(p, NV097_SET_SURFACE_CLIP_HORIZONTAL, width << 16, height << 16);
+		p = xr_push1(p, NV097_SET_SURFACE_FORMAT, SURFACE_FORMAT_LINEAR_A8R8G8B8_Z24S8);
+		xr_push_end(p);
+		push_window_clip(0, 0, (long)width, (long)height);
+		target_width = width;
+		target_height = height;
+	}
+	/* (what was just drawn is read next: each texture's address goes out again) */
+	for (stage = 0; stage < XR_TEXTURE_STAGES; stage++)
+		state.stage[stage].offset = UNKNOWN;
+}
+
+void xr_state_clear_target(void)
+{
+	unsigned long *p = xr_push_begin(8);
+
+	p[0] = XR_METHOD(2, NV097_SET_CLEAR_RECT_HORIZONTAL);
+	p[1] = (target_width - 1) << 16;
+	p[2] = (target_height - 1) << 16;
+	p[3] = XR_METHOD(2, NV097_SET_COLOR_CLEAR_VALUE);
+	p[4] = 0;
+	p[5] = XR_CLEAR_COLOR;
+	xr_push_end(p + 6);
 }
 
 void xr_frame_begin(void)

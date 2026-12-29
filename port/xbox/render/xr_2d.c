@@ -43,6 +43,14 @@ void xr_2d_state_default(struct xr_2d_state *state)
 	state->tint[0] = state->tint[1] = state->tint[2] = state->tint[3] = 1.0f;
 }
 
+/* (build 110) the depth of the pictures drawn from now on: what stands before it hides them (1: the sky's; 0: none, over all) */
+static float picture_depth;
+
+void xr_2d_depth(float depth)
+{
+	picture_depth = depth <= 0.0f ? 0.0f : depth >= 1.0f ? 1.0f : depth;
+}
+
 void xr_2d_draw(const struct xr_2d_state *state, int primitive, const struct xr_screen_vertex *vertices,
 	unsigned long vertex_count)
 {
@@ -76,7 +84,8 @@ void xr_2d_draw(const struct xr_2d_state *state, int primitive, const struct xr_
 	}
 	scale[2] = 0.0f;
 	scale[3] = 1.0f;
-	offset[2] = offset[3] = 0.0f;
+	offset[2] = picture_depth * xr_depth_scale();
+	offset[3] = 0.0f;
 	memcpy(constants[XR_2D_CONSTANT_TINT], state->tint, 4 * sizeof(float));
 	/* a linear texture is addressed in texels */
 	texcoord0[0] = texture && texture->linear ? (float)texture->width : 1.0f;
@@ -86,13 +95,14 @@ void xr_2d_draw(const struct xr_2d_state *state, int primitive, const struct xr_
 
 	xr_state_program(XR_PROGRAM_2D);
 	xr_state_constants(0, constants[0], XR_2D_CONSTANT_COUNT);
-	xr_state_depth(XR_DEPTH_OFF);
+	xr_state_depth(picture_depth > 0.0f ? XR_DEPTH_READ : XR_DEPTH_OFF);
 	xr_state_cull(XR_CULL_NONE);
 	xr_state_alpha_test(-1);
 	xr_state_blend(state->blend);
 	xr_state_texture(0, texture, state->filter, state->address_u, state->address_v);
 	xr_state_texture(1, NULL, 0, 0, 0);
-	xr_state_combine(state->combine, texture != NULL);
+	if (state->combine != XR_COMBINE_AS_SET)
+		xr_state_combine(state->combine, texture != NULL);
 	/* (build 84) no fog on the screen */
 	xr_state_fog(XR_FOG_NONE, 0);
 	xr_state_immediate_vertices();
