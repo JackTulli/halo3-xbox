@@ -61,7 +61,7 @@ All pictures are from the emulator, at the 640x480 pixels a console draws.
   [`xbox-64mb`](https://github.com/JackTulli/halo3-xbox/tree/xbox-64mb) branch.
 - **Rendering**: the renderer in [port/xbox/render](port/xbox/render) is an NV2A renderer fed from the game's own
   data. It uses baked lightmaps, simplified shaders, Halo CE-sized textures, particles, effects that light up what is
-  around them, water, skies and their suns with lens flares, with the colours of every multiplayer map and campaign
+  around them, active camouflage, water, skies and their suns with lens flares, with the colours of every multiplayer map and campaign
   level fitted to the original's. Blended ground (sand into grass into rock) has a picture and a lit relief for each of
   its layers. Stencil shadows of people, weapons and vehicles are an option: Settings > Screen Settings > STENCIL SHADOWS, in the
   main menu and in the pause menu (off until you turn them on). It renders at 640x480 with 480p and 16:9, on 128 MB also at
@@ -75,7 +75,8 @@ All pictures are from the emulator, at the 640x480 pixels a console draws.
 - **Sound**: XMA is transcoded offline into sound banks (`.h3s`) that the console streams.
 - **Network**: System Link, also with the PC port on the same network. A SlopBox Live account screen opens with
   BACK+START. It is off unless `HALO3_LIVE_SERVER` names a server.
-- **Saves**: profiles and settings are kept on the console's hard disk.
+- **Saves**: profiles, settings and the campaign's checkpoints are kept on the console's hard disk: Resume Solo Game goes on
+  from the last one, also after the console was off.
 
 Multiplayer on a 128 MB console:
 
@@ -187,6 +188,8 @@ to a folder such as `E:\Games\Halo3`.
 - [nxdk](https://github.com/XboxDev/nxdk) and pbkit: the original Xbox toolchain and GPU push buffer library.
 - The console layer follows [halo-ce-universal](https://github.com/JackTulli/halo-ce-universal)'s port of Halo CE
   back to the Xbox.
+- [JeBobs](https://github.com/JeBobs): active camouflage, emblems in their colours, the on-screen keyboard, saving the campaign
+  and several other fixes of build 111, taken from [pull request 2](https://github.com/JackTulli/halo3-xbox/pull/2).
 - [xemu](https://xemu.app): the emulator used for most of the testing.
 - The UI lettering is the Ubuntu font, under the Ubuntu Font Licence
   ([port/xbox/render/UIFONT_LICENCE.txt](port/xbox/render/UIFONT_LICENCE.txt)).

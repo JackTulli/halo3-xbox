@@ -171,8 +171,8 @@ multiplayer maps, build 88's main menu), except the 128 MB main menu, where a ne
 ## Building the packages
 
 The converter runs from this folder as it is: `python3 converter_main.py`. The packages add the console
-programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.15.0
-build 110's, which take the maps of 1.15.0: with 1.14.0's campaign maps the larger pictures of the people, the glows and the shine are missing,
+programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.17.0
+build 111's, which take the maps of 1.15.0 and later: with 1.14.0's campaign maps the larger pictures of the people, the glows and the shine are missing,
 with older ones the new grounds and the round counters too; the 64 MB one goes with the 64 MB maps and the `halo3-xbox.txt` of 1.12.0 or later, and needs the 64 MB
 campaign maps of 1.13.0; the 128 MB ones need the campaign maps of 1.10.0 or later, older ones give the wrong light; since 1.5.0 the programs read the packed animations, older ones cannot; the multiplayer maps of 1.8.0 and
 the programs of 1.8.0 go together: either with an older one gives the wrong light and colours) and the two
