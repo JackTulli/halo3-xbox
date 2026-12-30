@@ -740,9 +740,9 @@ struct xr_texture *xr_bitmap_texture(const void *header)
 			(tools64/h3x_native.py), and is not drawn */
 			entry->unsupported = 1;
 			if (bitmaps.failed++ < 24)
-				xr_log("ERROR: bitmap %p is not drawn: %s (Xbox 360 format %08lx, %lux%lu, %lu levels, dimension %lu)",
+				xr_log("ERROR: bitmap %p is not drawn: %s (retail format %08lx, %lux%lu, %lu levels, dimension %lu)",
 					header, host ? "the game's own, of a kind the GPU does not read in place" :
-					"the map converter left it in the Xbox 360's layout", (unsigned long)described.desc.d3d_format,
+					"the map converter left it in the retail layout", (unsigned long)described.desc.d3d_format,
 					(unsigned long)described.desc.width, (unsigned long)described.desc.height,
 					(unsigned long)described.desc.levels, (unsigned long)described.desc.dimension);
 		}

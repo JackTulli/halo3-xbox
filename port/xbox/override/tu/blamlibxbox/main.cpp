@@ -4428,7 +4428,7 @@ extern "C" void main_halt_and_spin_forever(void)
             memset(&overlapped, 0, sizeof(overlapped));
             keyboard_active = online_guide_show_virtual_keyboard_ui(_controller0, 2, L"", L"Help us out!",
                                   L"Please enter a description of what you were doing right before this event occurred.  "
-                                  L"You can plug a USB keyboard into your Xbox 360 to help enter text, or you can use your controller.",
+                                  L"You can plug a USB keyboard into your Xbox to help enter text, or you can use your controller.",
                                   keyboard_result, sizeof(keyboard_result) / sizeof(keyboard_result[0]),
                                   &overlapped) == 997;
         }

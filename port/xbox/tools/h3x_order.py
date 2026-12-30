@@ -3,6 +3,7 @@
 
     h3x_order.py <map> <new map> --salt-file salt.bin [--jobs N]
     h3x_order.py <map> <new map> --salt-file salt.bin --check       (every page of a made one, turned back, is <map>'s)
+    h3x_order.py --rename <made map>...                             ("Xbox 360" in the texts of maps made before: "Xbox")
 
 The header, the tags, every resource page and the languages' string tables, turned round here instead of on the console each time
 they are read (a campaign level: seconds of its load, and on 64 MB every page of the tags read, changed and written
@@ -18,6 +19,7 @@ import argparse
 import ctypes
 import hashlib
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -100,30 +102,96 @@ def room_for_copies(m):
     raise MapError("no room in the tag section for the blocks that need a copy of their own")
 
 
+def languages_of(tags, root, start, size, order):
+    """The languages in the globals tag at root whose digests are right: where each is, its table's place and pairs, its
+    text's place and bytes (places in section 3, which the map has at start)."""
+    for o in range(root, min(root + 0x1000, len(tags) - LANGUAGE), 4):
+        count, length, references, text = struct.unpack_from(order + "4i", tags, o + 8)
+        if not any(tags[o:o + 8]) and count > 0 and length > 0 and start <= references <= start + size - count * 8 and \
+                start <= text <= start + size - length:
+            yield o, references - start, count, text - start, length
+
+
+def our_name(text, offsets):
+    """The texts with "Xbox" for "Xbox 360": each stays where it is (offsets), what it is shorter by is zeros behind it."""
+    out, at = [], 0
+    for one in bytes(text).split(b"\0"):
+        new = re.sub(rb"(?i)(xbox)(?: |\xc2\xa0)?360", rb"\1", one)
+        if new != one and any(at < o < at + len(one) for o in offsets):
+            raise MapError("a text begins inside another one")
+        out.append(new.ljust(len(one), b"\0"))
+        at += len(one) + 1
+    return b"\0".join(out)
+
+
 def turn_strings(m, tags, strings):
-    """The string tables ({id, offset} pairs, section 3) of the languages in the globals tag, and their digests, which
-    the game checks before it uses one. tags and strings are changed (the digests are bytes in either order)."""
-    start, size = m.sections[3]
+    """The string tables ({id, offset} pairs, section 3) of the languages in the globals tag, our_name in their texts, and
+    the digests, which the game checks before it uses one. tags and strings are changed (the digests are bytes in either
+    order)."""
     root = next((m.at(m.tag_addresses[i]) for i, group in m.tag_groups.items() if group == "matg"), None)
     if root is None:
         raise MapError("the map has no globals tag")
     turned = set()
-    for o in range(root, min(root + 0x1000, len(m.tags) - LANGUAGE), 4):
-        count, _, references, _ = struct.unpack_from(">4i", m.tags, o + 8)
-        at, length = references - start, count * 8
-        if any(m.tags[o:o + 8]) or count <= 0 or at < 0 or at + length > size:
+    for o, at, count, text, length in languages_of(m.tags, root, *m.sections[3], ">"):
+        table = bytes(strings[at:at + count * 8])
+        if hashlib.sha1(table).digest() != m.tags[o + 0x18:o + 0x2C]:
             continue
         if at in turned:
             raise MapError("two languages share one string table")
-        table = bytes(strings[at:at + length])
-        if hashlib.sha1(table).digest() != m.tags[o + 0x18:o + 0x2C]:
-            continue
-        strings[at:at + length] = struct.pack(f"<{count * 2}I", *struct.unpack(f">{count * 2}I", table))
-        tags[o + 0x18:o + 0x2C] = hashlib.sha1(strings[at:at + length]).digest()
+        pairs = struct.unpack(f">{count * 2}I", table)
+        strings[at:at + count * 8] = struct.pack(f"<{count * 2}I", *pairs)
+        tags[o + 0x18:o + 0x2C] = hashlib.sha1(strings[at:at + count * 8]).digest()
+        if hashlib.sha1(strings[text:text + length]).digest() != m.tags[o + 0x2C:o + 0x40]:
+            raise MapError("a language's texts are not what their digest says")
+        strings[text:text + length] = our_name(strings[text:text + length], pairs[1::2])
+        tags[o + 0x2C:o + 0x40] = hashlib.sha1(strings[text:text + length]).digest()
         turned.add(at)
     if not turned:
         raise MapError("no language's strings were found")
     return len(turned)
+
+
+def rename_made(path):
+    """our_name in a map that this step made before it knew of it: the texts, their digests, and in the header what
+    write_file (h3x_resources.py) makes of the contents: the checksum and the identity, or a copy of the old map on the
+    console's drive would pass for this one."""
+    with open(path, "rb") as f:
+        data = bytearray(f.read())
+    if data[ORDER_MARK_AT:ORDER_MARK_AT + 4] != ORDER_MARK:
+        raise MapError(f"{path}: not a finished map")
+    first, tags_at, tags_size = struct.unpack_from("<III", data, 0x10)
+    base, deltas = struct.unpack_from("<I", data, 0x2E8)[0], struct.unpack_from("<4i", data, 0x46C)
+    start, size = struct.unpack_from("<II", data, 0x47C + 3 * 8)
+    tags_at, texts_at = tags_at + deltas[2], start + deltas[3]
+    tags, strings, checksum = data[tags_at:tags_at + tags_size], data[texts_at:texts_at + size], h3x_hash.xor_words(data[0x3000:], 0)
+    if hashlib.sha1(tags).digest() != data[0x344:0x358] or struct.pack("<I", checksum) != data[0x2C4:0x2C8]:
+        raise MapError(f"{path}: the header is not this map's")
+    _, groups, count, instances = struct.unpack_from("<iIiI", tags, first - base)
+    root = next(a - base for g, _, a in struct.iter_unpack("<hHI", tags[instances - base:instances - base + count * 8])
+                if g >= 0 and a and tags[groups - base + g * 16:groups - base + g * 16 + 4] in (b"matg", b"gtam"))
+    found = changed = 0
+    for o, at, count, text, length in list(languages_of(tags, root, start, size, "<")):
+        table, old = strings[at:at + count * 8], strings[text:text + length]
+        if hashlib.sha1(table).digest() != tags[o + 0x18:o + 0x2C]:
+            continue
+        if hashlib.sha1(old).digest() != tags[o + 0x2C:o + 0x40]:
+            raise MapError(f"{path}: a language's texts are not what their digest says")
+        new = our_name(old, struct.unpack(f"<{count * 2}I", table)[1::2])
+        found, changed = found + 1, changed + (new != old)
+        strings[text:text + length] = new
+        tags[o + 0x2C:o + 0x40] = hashlib.sha1(new).digest()
+    if not found:
+        raise MapError(f"{path}: no language's strings were found")
+    if changed:
+        data[tags_at:tags_at + tags_size], data[texts_at:texts_at + size] = tags, strings
+        both = bytes(data[0x330:0x344]) + hashlib.sha1(tags).digest()
+        data[0x330:0x36C] = both + hashlib.sha1(R.IDENTITY + both).digest()
+        data[0x16C:0x174] = hashlib.sha1(R.IDENTITY + b" timestamp" + both).digest()[:8]
+        data[0x2C4:0x2C8] = struct.pack("<I", h3x_hash.xor_words(data[0x3000:], 0))
+        with open(path + ".part", "wb") as f:
+            f.write(data)
+        os.replace(path + ".part", path)
+    print(f"{os.path.basename(path)}: {found} languages, {changed} changed", flush=True)
 
 
 def main():
@@ -135,6 +203,10 @@ def main():
     parser.add_argument("--jobs", type=int, default=1, help="threads for the compression (the same bytes with any number)")
     parser.add_argument("--level", type=int, default=9)
     parser.add_argument("--check", action="store_true", help="check a map made before instead of making it")
+    if sys.argv[1:2] == ["--rename"]:
+        for path in sys.argv[2:]:
+            rename_made(path)
+        return 0
     options = parser.parse_args()
     started = time.time()
     m = MapFile(options.input)
