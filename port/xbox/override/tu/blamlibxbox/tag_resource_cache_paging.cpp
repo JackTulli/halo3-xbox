@@ -1862,6 +1862,8 @@ extern "C" int port_resource_page_marked(const s_port_resource_zone_view *view, 
 extern "C" unsigned long xbox_pager_copies_from(unsigned long *begin);
 extern "C" void xr_copies_placed(unsigned long address, unsigned long bytes);   // render/xr_copies.c
 extern "C" void xbox_page_cache_mismatch(long page, int marked, unsigned long resource);
+extern "C" void xbox_page_cache_required_others(unsigned long processor, const unsigned long *states);
+extern "C" void xbox_page_cache_forgotten(unsigned long now, unsigned long later, unsigned long memory);
 extern "C" void xbox_page_cache_joined(unsigned long pages, unsigned long bytes, unsigned long free_run, unsigned long microseconds);
 extern "C" void nx_gpu_wait_until_idle(void);
 extern "C" unsigned long long nx_microseconds(void);
@@ -2391,8 +2393,65 @@ extern "C" void xbox_page_cache_check_required(c_tag_resource_page_table *table,
         if (page.get_reservation() >= 3 && !xbox_page_class(iterator.get_index(), &resource))
             necessary += tag_resource_cache_paging_align_to_page_size(table, page.m_datum_handler->get_page_size(page.m_handle));
     }
+    // (and what holds memory without being one of them, by the page's reservation (and 4 more: the filter's): what an eviction could have given)
+    s_lruv_cache *cache = table->m_lruv_cache.m_cache;
+    const long memory_pages = xbox_page_cache_memory_pages(&table->m_lruv_cache);
+    unsigned long others[8] = { 0 }, processor = 0;
+    for (long handle = cache->first_block_index; handle != -1; handle = xbox_lruv_block(cache, handle)->next_block_index)
+    {
+        s_lruv_block *block = xbox_lruv_block(cache, handle);
+        if (block->page_index >= memory_pages)
+            break;
+        c_tag_resource_page_datum page = table->get_resource_page_from_handle(handle);
+        const unsigned long held = ((unsigned long)block->page_count << cache->page_size_bits) / 1024;
+        if (xbox_page_class(handle, &resource))
+            processor += held;
+        else if (page.get_reservation() < 3)
+            others[((unsigned long)page.get_reservation() & 3) + (page.test_flag(3) ? 4 : 0)] += held;
+    }
+    xbox_page_cache_required_others(processor, others);
     xbox_page_cache_required_refused(necessary, (unsigned long)xbox_page_cache_memory_pages(&table->m_lruv_cache) <<
         table->m_lruv_cache.m_cache->page_size_bits, xbox_split_refused - refused_before);
+}
+
+// A zone set's pages come in two kinds: reservation 3, what it needs now, and 2, what it will need (its cutscenes' and
+// designer zones' that are not on yet: scenario_get_bsp_state), read ahead and locked in memory as the first kind is. On
+// the Xbox 360 both fit. Here the second took the room of the first: Halo's last two zone sets, entered from the one
+// before, stopped for a few KB with 0.5 to 1.3 MB of it in memory. So where the two do not fit together (a thirty-second
+// of the memory left over, for the holes) the GPU's pages of the second kind go before the load, and are read when their
+// zone is switched on, as after a saved game's load.
+extern "C" void xbox_page_cache_forget_later(c_tag_resource_page_table *table)
+{
+    s_lruv_cache *cache = table->m_lruv_cache.m_cache;
+    if (!cache || !xbox_page_cache_memory_end())
+        return;
+    const unsigned long memory = (unsigned long)xbox_page_cache_memory_pages(&table->m_lruv_cache) << cache->page_size_bits;
+    unsigned long now = 0, later = 0;
+    unsigned int resource;
+    for (int pass = 0; pass < 2; pass++)
+    {
+        c_data_iterator<s_tag_resource_page_datum> iterator;
+        iterator.begin(table->m_pages);
+        while (iterator.next())
+        {
+            const long handle = iterator.get_index();
+            c_tag_resource_page_datum page = table->get_resource_page_from_handle(handle);
+            const long reservation = page.get_reservation();
+            if (reservation < 2 || xbox_page_class(handle, &resource))
+                continue;
+            if (pass == 0)
+                (reservation == 2 ? later : now) += tag_resource_cache_paging_align_to_page_size(table,
+                    page.m_datum_handler->get_page_size(handle));
+            else if (reservation == 2)
+                table->set_page_reservation(handle, _tag_resource_page_reservation_none);
+        }
+        if (pass == 0 && (!later || now + later <= memory - memory / 32))
+            return;
+        if (pass == 0)
+            nx_gpu_wait_until_idle();
+    }
+    xbox_page_cache_forgotten(now, later, memory);
+    tag_resource_page_table_compact_pages(table);
 }
 
 // The memory part's free pages made one run: a zone set's largest page (Sierra 117's lightmap, 1.5 MB) found the last

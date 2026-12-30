@@ -474,9 +474,10 @@ On a console of 64 MB (xbox_memory_small) some of the pool's memory holds what o
 it at a time: a level's tags above all (the GPU never reads them, and nothing reads a disk into them after their load),
 and blocks such as the network's heap, which a local game does not touch. Those live on the hard disk, in a swap file,
 with a few megabytes of memory for the pages in use; the memory they leave goes to the map's page cache, which the GPU
-reads and which must be memory. HALO3_XBOX_TAG_PAGING: "auto" (the default) pages every map's tags but the main
-menu's, which fit; "all" the main menu's too; "0" none, nothing else of this file's either, and the pool exactly as
-before.
+reads and which must be memory. HALO3_XBOX_TAG_PAGING: "auto" (the default) pages every map's tags (the main menu's
+too: how much of the 64 MB is free at the start depends on the console's BIOS, by more than 1 MB, and with its tags in
+memory the menu had less than that to spare); "0" none, nothing else of this file's either, and the pool exactly as
+before. ("all": the main menu's with the large paging of a 128 MB console too.)
 
 The window (nx_kernel.c reserve_pool). The pool's window is made PAGER_EXTRA bytes larger than the memory under it, at
 its top, where every map's tags are prelinked, and PAGER_BLOCKS more addresses lie below its start (outside the pool
@@ -754,6 +755,21 @@ unsigned char xbox_lent_code[LENT_CODE_PAGES / 8] = { 1 }; /* a bit for each (th
 #define LENT_RESERVE 32UL
 #define LENT_EXPECTED 0x600000UL /* bytes, of the 8 MB seen */
 #define PAGER_MEMORY_LEAST 0x100000UL
+/* A console whose BIOS leaves the game less than the one the levels were played on (kernel 1.0.8008.135: 1,216 KB): a
+level's pages for the graphics chip fit or they do not, while with fewer frames the pager only reads a little more. So
+what is missing comes off the pager's own memory, down to 320 KB, then off the tables', down to 384. */
+#define PAGER_POOL_SEEN (34048UL << 10)
+#define PAGER_MEMORY_SHORT 0x50000UL
+#define PAGER_TABLES_SHORT 0x60000UL
+
+/* (bytes less what the pool is short of beyond what others gave up, but not under least) */
+static unsigned long less_missing(unsigned long bytes, unsigned long least, unsigned long given)
+{
+	const unsigned long missing = pool_bytes + given < PAGER_POOL_SEEN ? PAGER_POOL_SEEN - pool_bytes - given : 0;
+
+	return missing < bytes - least ? bytes - missing : least;
+}
+
 #define LENT_TRANSFERS 32
 #define LENT_IMAGE_BASE 0x00010000UL
 static struct
@@ -1154,6 +1170,27 @@ void xbox_page_cache_required_refused(unsigned long necessary, unsigned long mem
 	xbox_map_does_not_fit(necessary, memory_bytes);
 }
 
+/* what held the memory then without being a required page of the GPU's, in KB: by the page's reservation */
+void xbox_page_cache_required_others(unsigned long processor, const unsigned long *states)
+{
+	char text[240];
+
+	snprintf(text, sizeof(text), "halo3-xbox: page cache split: in that memory and not required: the processor's pages %lu KB, the "
+		"GPU's by reservation 0-6 %lu %lu %lu %lu %lu %lu %lu KB\n", processor, states[0], states[1], states[2], states[3], states[4],
+		states[5], states[6]);
+	nx_print(text);
+}
+
+/* the pages read ahead that were let go before a load (xbox_page_cache_forget_later) */
+void xbox_page_cache_forgotten(unsigned long now, unsigned long later, unsigned long memory)
+{
+	char text[240];
+
+	snprintf(text, sizeof(text), "halo3-xbox: page cache split: %lu KB of graphics pages for later let go: the zone set needs %lu KB "
+		"now, the memory is %lu KB\n", later / 1024, now / 1024, memory / 1024);
+	nx_print(text);
+}
+
 /* the graphics pages moved together before a load (xbox_page_cache_join) */
 void xbox_page_cache_joined(unsigned long pages, unsigned long bytes, unsigned long free_run, unsigned long microseconds)
 {
@@ -1514,8 +1551,8 @@ void xbox_pager_pool(unsigned long window, unsigned long physical, unsigned long
 	tags_begin = XBOX_WINDOW_END;
 	tags_bytes = 0;
 	setting = port_xbox_getenv("HALO3_XBOX_SPLIT_TABLES_KB");
-	split_tables = ((setting && setting[0] >= '1' && setting[0] <= '9' ? strtoul(setting, NULL, 10) :
-		PAGER_SPLIT_TABLES_DEFAULT_KB) << 10) & ~0xFFFFUL;
+	split_tables = (setting && setting[0] >= '1' && setting[0] <= '9' ? strtoul(setting, NULL, 10) << 10 :
+		less_missing(PAGER_SPLIT_TABLES_DEFAULT_KB << 10, PAGER_TABLES_SHORT, PAGER_MEMORY_LEAST - PAGER_MEMORY_SHORT)) & ~0xFFFFUL;
 	RtlInitializeCriticalSection(&pager_lock);
 	/* (whatever read the code before, the loader's check of it: what has run from here on is what counts) */
 	for (page = LENT_IMAGE_BASE; extra && !large_paging && page < LENT_IMAGE_BASE + (LENT_CODE_PAGES << 12); page += 4096)
@@ -2204,9 +2241,13 @@ static unsigned long tags_converted(void)
 	if (map_kb)
 		memory_bytes = map_kb << 10;
 	/* (what the lent pages will add comes off, so it is the page cache's: 6 of some 8 MB, and 1 MB stays, which Snowbound
-	and Last Resort were played with; a size given by hand stands) */
+	and Last Resort were played with, less what the pool is short of; a size given by hand stands) */
 	if (!setting && !large_paging && lending_wanted())
-		memory_bytes = memory_bytes > LENT_EXPECTED + PAGER_MEMORY_LEAST ? memory_bytes - LENT_EXPECTED : PAGER_MEMORY_LEAST;
+	{
+		const unsigned long least = less_missing(PAGER_MEMORY_LEAST, PAGER_MEMORY_SHORT, 0);
+
+		memory_bytes = memory_bytes > LENT_EXPECTED + least ? memory_bytes - LENT_EXPECTED : least;
+	}
 	memory_bytes = (memory_bytes + 0xFFFFUL) & ~0xFFFFUL;
 	if (memory_bytes < (block_frames << 12) + 0x10000UL)
 		memory_bytes = (block_frames << 12) + 0x10000UL;
@@ -2231,7 +2272,7 @@ static unsigned long tags_converted(void)
 		if (campaign && memory_bytes > frames_bytes && (!map_kb || memory_bytes >> 12 > frame_maximum))
 			memory_bytes = frames_bytes;
 	}
-	if (pager_mode == 0 || (pager_mode == 1 && strstr(pager_map, "mainmenu")) ||
+	if (pager_mode == 0 || (pager_mode == 1 && large_paging && strstr(pager_map, "mainmenu")) ||
 		(memory_bytes >= frames_bytes && !campaign))
 		return (XBOX_WINDOW_END - tags_bytes) - (pool_window + pool_bytes - frames_bytes);
 	if (!swap_open())

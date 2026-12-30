@@ -1434,6 +1434,7 @@ extern "C" void xbox_page_cache_check(unsigned long necessary, unsigned long hol
 extern "C" void xbox_page_cache_split_summary(c_tag_resource_page_table *table);
 extern "C" void xbox_page_cache_lend(c_tag_resource_page_table *table);
 extern "C" unsigned long xbox_page_cache_memory_end(void);
+extern "C" void xbox_page_cache_forget_later(c_tag_resource_page_table *table);
 extern "C" long xbox_page_cache_refusals(void);
 extern "C" void xbox_page_cache_check_required(c_tag_resource_page_table *table, long refused_before);
 
@@ -1455,6 +1456,7 @@ extern "C" void tag_resource_cache_new_update_zones(c_tag_resource_cache_new *ca
     // not fitting, which stops the game with the report, not a load that succeeded; so too at a campaign level's zone
     // set switch, which comes here not synchronous: Sierra 117's went on and drew from a vertex buffer that was null)
     const long refused_before = xbox_page_cache_refusals();
+    xbox_page_cache_forget_later(&cache->m_page_table);
     if (!synchronous)
         success = tag_resource_page_table_read_required_pages(&cache->m_page_table, listener, false, synchronous, flag_receiver);
     else

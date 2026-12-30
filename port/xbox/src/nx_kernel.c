@@ -22,6 +22,7 @@ headers, never the XDK declarations.
 #include <string.h>
 
 #include "nx.h"
+#include "../../sdk/input/port_input.h"
 
 /* Halo 3's title identifier (4D5307E6): where the console keeps its saves */
 #define TITLE_ID_TEXT "4d5307e6"
@@ -2517,7 +2518,7 @@ static void reserve_pool(void)
 		unsigned long margin = pool_small ? XBOX_POOL_FREE_MARGIN_SMALL : XBOX_POOL_FREE_MARGIN;
 
 		if (setting && setting[0] >= '1' && setting[0] <= '9')
-			margin = strtoul(setting, NULL, 10) << 20;
+			margin = strtoul(setting, NULL, 10) << (strtoul(setting, NULL, 10) < 1024 ? 20 : 10); /* (from 1024 on: KB) */
 		size = pool_available_at_start > margin ? pool_available_at_start - margin : 0;
 	}
 	size &= ~(XBOX_POOL_GRANULE - 1UL);
@@ -2973,6 +2974,19 @@ static unsigned long resources_room;
 
 extern long xbox_page_cache_refusals(void); /* tag_resource_cache_paging.cpp */
 
+/* the end of both reports below: they stay to be read, and START leaves (they asked for the console's reset) */
+static void leave_on_start(void)
+{
+	port_input_gamepad pad;
+	unsigned long user;
+
+	nx_log_flush();
+	for (;; Sleep(50))
+		for (user = 0; user < 4; user++)
+			if (port_input_hardware_state(user, &pad, user == 0) && (pad.buttons & PORT_XINPUT_START))
+				nx_exit_to_launcher();
+}
+
 void xbox_map_does_not_fit(unsigned long necessary, unsigned long room)
 {
 	char text[400];
@@ -2985,7 +2999,7 @@ void xbox_map_does_not_fit(unsigned long necessary, unsigned long room)
 	snprintf(text, sizeof(text), "\nhalo3-xbox: THIS MAP DOES NOT FIT IN MEMORY YET.\n"
 		"Its resources need %lu MB at once; the console has %lu MB for them.\n"
 		"Nothing is wrong with the disc or the console: the map must be cut down further\n"
-		"(port/xbox/tools/h3x_resources.py). Reset the console.\n",
+		"(port/xbox/tools/h3x_resources.py). Press START to leave.\n",
 		(necessary + 1048575UL) >> 20, room >> 20);
 	nx_watchdog_quiet();
 	nx_gpu_show_console();
@@ -3000,8 +3014,7 @@ void xbox_map_does_not_fit(unsigned long necessary, unsigned long room)
 	xbox_pager_split_report(text, sizeof(text));
 	if (text[0])
 		nx_print(text);
-	for (;;)
-		Sleep(1000);
+	leave_on_start();
 }
 
 /* A map whose tags the pool has no room for (the override of cache_files.cpp calls this when the pool refuses
@@ -3013,9 +3026,8 @@ void xbox_tags_do_not_fit(unsigned long tags, unsigned long room)
 
 	snprintf(text, sizeof(text), "\nhalo3-xbox: THIS MAP DOES NOT FIT IN MEMORY YET.\n"
 		"Its tags need %lu MB; the console has %lu MB left for them and the map's resources.\n"
-		"Nothing is wrong with the disc or the console.%s Reset the console.\n",
-		(tags + 1048575UL) >> 20, room >> 20,
-		pool_small ? " A console of 64 MB holds the main menu, not a level yet." : "");
+		"Nothing is wrong with the disc or the console. Press START to leave.\n",
+		(tags + 1048575UL) >> 20, room >> 20);
 	nx_watchdog_quiet();
 	nx_gpu_show_console();
 	nx_print(text);
@@ -3025,8 +3037,7 @@ void xbox_tags_do_not_fit(unsigned long tags, unsigned long room)
 		nx_print(pool_summary);
 		nx_print("\n");
 	}
-	for (;;)
-		Sleep(1000);
+	leave_on_start();
 }
 
 /* The page cache against the block the pool gave it (the override of tag_resource_cache_external_access.cpp calls

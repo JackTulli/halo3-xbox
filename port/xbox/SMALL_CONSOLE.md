@@ -377,8 +377,10 @@ could follow (below).
   inside the pager's range is the kernel's, not the pager's (the gate passes on every fault whose page is present).
 - `xbox_pool_physical_address` answers 0 for a page that is not present, which the renderer refuses
   (xr_physical_run), instead of the GPU being given physical 0.
-- `HALO3_XBOX_TAG_PAGING`: "auto" (the default) pages every map's tags but the main menu's; "all" the main menu's
-  too; "0" none of this, with the pool exactly as before.
+- `HALO3_XBOX_TAG_PAGING`: "auto" (the default) pages every map's tags; "0" none of this, with the pool exactly as
+  before. (Until 2026-12-29 "auto" left the main menu's in memory. A console whose BIOS, kernel 1.0.8008.135, leaves the
+  game 1,256 KB less than ours then stopped at "THIS MAP DOES NOT FIT IN MEMORY YET" in the menu: 10,816 KB of the
+  11,264 it needs. Paged, the menu has about 6 MB to spare on the emulator, which has less still.)
 - A line every ten seconds with faults in them (from a thread of its own, never from a fault): "pager: N faults in
   the last T s, B of them blocks' (R ms reading, the longest L us; A pages more read ahead), W written back; ...".
 - cr0's write protection bit is set on the console's kernel (the gate's line prints cr0): a read-only page stops this
@@ -615,8 +617,10 @@ could follow (below).
   layer's (nx_crash.c); the gate sees every fault first, in any code, and costs no dispatch.
 - `xbox_pool_physical_address` answers 0 for a page that is not present, which the renderer refuses
   (xr_physical_run), instead of the GPU being given physical 0.
-- `HALO3_XBOX_TAG_PAGING`: "auto" (the default) pages every map's tags but the main menu's; "all" the main menu's
-  too; "0" none of this, with the pool exactly as before.
+- `HALO3_XBOX_TAG_PAGING`: "auto" (the default) pages every map's tags; "0" none of this, with the pool exactly as
+  before. (Until 2026-12-29 "auto" left the main menu's in memory. A console whose BIOS, kernel 1.0.8008.135, leaves the
+  game 1,256 KB less than ours then stopped at "THIS MAP DOES NOT FIT IN MEMORY YET" in the menu: 10,816 KB of the
+  11,264 it needs. Paged, the menu has about 6 MB to spare on the emulator, which has less still.)
 - A line every ten seconds with faults in them (from a thread of its own, never from a fault): "pager: N faults in
   the last T s, B of them blocks' (R ms reading, the longest L us; A pages more read ahead), W written back; ...".
 - cr0's write protection bit is set on the console's kernel (the gate's line prints cr0): a read-only page stops this
@@ -857,8 +861,10 @@ could follow (below).
   inside the pager's range is the kernel's, not the pager's (the gate passes on every fault whose page is present).
 - `xbox_pool_physical_address` answers 0 for a page that is not present, which the renderer refuses
   (xr_physical_run), instead of the GPU being given physical 0.
-- `HALO3_XBOX_TAG_PAGING`: "auto" (the default) pages every map's tags but the main menu's; "all" the main menu's
-  too; "0" none of this, with the pool exactly as before.
+- `HALO3_XBOX_TAG_PAGING`: "auto" (the default) pages every map's tags; "0" none of this, with the pool exactly as
+  before. (Until 2026-12-29 "auto" left the main menu's in memory. A console whose BIOS, kernel 1.0.8008.135, leaves the
+  game 1,256 KB less than ours then stopped at "THIS MAP DOES NOT FIT IN MEMORY YET" in the menu: 10,816 KB of the
+  11,264 it needs. Paged, the menu has about 6 MB to spare on the emulator, which has less still.)
 - A line every ten seconds with faults in them (from a thread of its own, never from a fault): "pager: N faults in
   the last T s, B of them blocks' (R ms reading, the longest L us; A pages more read ahead), W written back; ...".
 - cr0's write protection bit is set on the console's kernel (the gate's line prints cr0): a read-only page stops this
@@ -1624,3 +1630,17 @@ emulator has the console's. The stop's report now gives what all the required pa
   those without looking at every vertex near a light, each part and every 96 of its indices have a box: a steady light on Guardian cost
   more than 20 ms a frame without them and costs 2 with. The boxes are 23 KB. Placement, cone and cost were seen on the console with
   two lights held still; the game's own on six levels only in the emulator, which has no pictures.
+
+## Consoles with less memory than ours, and a section's own pages first (2026-12-29)
+
+- **How much of the 64 MB the game gets depends on the BIOS.** Ours (kernel 1.0.5838.1) leaves 44,728 KB after the program is
+  loaded, a tester's (1.0.8008.135) 43,472, the emulator's about 43,850. The pool is what is free less a margin the renderer, the
+  sound and the kernel use up in a level (100 to 350 KB are left on the console), so all of the difference was the page cache's.
+  What the pool is short of `PAGER_POOL_SEEN` now comes off the pager's own memory (1 MB, down to 320 KB) and then off the tables'
+  (1 MB, down to 384 KB): the graphics keep the room the levels were played with down to 1,344 KB less than ours.
+- **A zone set's pages are of two kinds**, by their reservation: 3, what it needs now; 2, what it will need (cutscenes and designer
+  zones of it that are not on yet), read ahead and locked in memory like the first. Halo's zone sets 6 and 7, entered from the one
+  before, stopped with "does not fit" on any console of 64 MB, for a few KB, with 0.5 to 1.3 MB of the second kind in memory. Where
+  the two do not fit together the second go before the load (`xbox_page_cache_forget_later`) and are read when their zone is on.
+- **The report** says what held the memory without being required, and its screen leaves with START (it wanted the power switch).
+- `HALO3_XBOX_POOL_MARGIN_MB` takes KB from 1024 on: in the emulator 11008 is the tester's console.
