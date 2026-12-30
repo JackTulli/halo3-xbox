@@ -1574,7 +1574,7 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 		return draw_many_nodes(mesh);
 	/* (after build 108) the shaded programs have room for fewer nodes: people with more of them stood unshaded, flat
 	beside their own shaded parts */
-	if (mesh->kind == XR_MESH_SKINNED && mesh->node_count > XR_MESH_SHADE_NODE_MAXIMUM && (mesh->shade || mesh->receive || mesh->lamp_close > 0.0f) &&
+	if (mesh->kind == XR_MESH_SKINNED && mesh->node_count > XR_MESH_SHADE_NODE_MAXIMUM && (mesh->shade || mesh->receive || mesh->camo || mesh->lamp_close > 0.0f) &&
 		draw_many_nodes(mesh))
 		return 1;
 	stride = mesh->vertex_stride;
@@ -1635,6 +1635,12 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 		normal_physical = lamp_close.normals;
 	if (shade)
 		normal_physical = normals_for(mesh->whole ? mesh->whole : mesh);
+	if (mesh->camo)
+	{
+		if (!packed || (mesh->kind == XR_MESH_SKINNED && mesh->node_count > XR_MESH_SHADE_NODE_MAXIMUM))
+			return 0;
+		normal_physical = normals_for(mesh->whole ? mesh->whole : mesh);
+	}
 	if (mesh->shade && !normal_physical && !mesh->lamp)
 	{
 		normals.refused++;
@@ -1952,6 +1958,9 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	fog = mesh_fog(mesh, mesh->kind != XR_MESH_SKINNED && !shade);
 	if (mesh->lamp && !lamp_state(mesh, normal_physical != 0))
 		return 0;
+
+	if (mesh->camo)
+		camo_state(mesh, normal_physical != 0);
 
 	/* (h3_vbcopy.py) this draw's copies written back from the processor's cache before the GPU reads them (a
 	textured draw's bind above has already done it) */

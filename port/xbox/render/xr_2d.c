@@ -91,7 +91,9 @@ void xr_2d_draw(const struct xr_2d_state *state, int primitive, const struct xr_
 	texcoord0[0] = texture && texture->linear ? (float)texture->width : 1.0f;
 	texcoord0[1] = texture && texture->linear ? (float)texture->height : 1.0f;
 	texcoord0[2] = texcoord0[3] = 1.0f;
-	texcoord1[0] = texcoord1[1] = texcoord1[2] = texcoord1[3] = 1.0f;
+	texcoord1[0] = state->second && state->second->linear ? (float)state->second->width : 1.0f;
+	texcoord1[1] = state->second && state->second->linear ? (float)state->second->height : 1.0f;
+	texcoord1[2] = texcoord1[3] = 1.0f;
 
 	xr_state_program(XR_PROGRAM_2D);
 	xr_state_constants(0, constants[0], XR_2D_CONSTANT_COUNT);
@@ -100,8 +102,10 @@ void xr_2d_draw(const struct xr_2d_state *state, int primitive, const struct xr_
 	xr_state_alpha_test(-1);
 	xr_state_blend(state->blend);
 	xr_state_texture(0, texture, state->filter, state->address_u, state->address_v);
-	xr_state_texture(1, NULL, 0, 0, 0);
-	if (state->combine != XR_COMBINE_AS_SET)
+	xr_state_texture(1, state->second, state->filter, state->address_u, state->address_v);
+	if (state->stages)
+		xr_state_combiners_own(state->stages);
+	else if (state->combine != XR_COMBINE_AS_SET)
 		xr_state_combine(state->combine, texture != NULL);
 	/* (build 84) no fog on the screen */
 	xr_state_fog(XR_FOG_NONE, 0);

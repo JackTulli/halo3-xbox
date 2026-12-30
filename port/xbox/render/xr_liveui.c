@@ -575,18 +575,23 @@ static void list_page(const struct nx_liveui_view *view)
 static void keyboard_page(const struct nx_liveui_view *view)
 {
 	float pitch = (PANEL_WIDTH - 48.0f + 4.0f) / NX_LIVEUI_KEY_COLUMNS, grid_top = 180.0f, end;
-	char count[8];
+	const char *entry = view->entry;
+	char count[16];
 	int i;
 
-	/* the gamertag so far */
+	snprintf(count, sizeof(count), "%d/%d", (int)strlen(entry), view->limit);
+	/* the text so far: its end, if it is longer than the box */
+	while (*entry && width_of(TITLE, entry) > PANEL_WIDTH - 90.0f - width_of(BODY, count))
+		entry++;
 	rect(24.0f, 100.0f, PANEL_WIDTH - 24.0f, 146.0f, 0xFF0A0C0FUL);
 	outline(24.0f, 100.0f, PANEL_WIDTH - 24.0f, 146.0f, 0xFF3F8F2EUL);
-	end = 38.0f + (view->entry[0] ? text(TITLE, 38.0f, 134.0f, C_TEXT, view->entry) : 0.0f);
-	if (!view->entry[0])
+	if (view->marked)
+		rect(34.0f, 109.0f, 42.0f + width_of(TITLE, entry), 138.0f, 0xFF3F8F2EUL);
+	end = 38.0f + (entry[0] ? text(TITLE, 38.0f, 134.0f, C_TEXT, entry) : 0.0f);
+	if (!entry[0] && !view->asked)
 		text(BODY, 42.0f, 130.0f, C_FAINT, "Your gamertag");
 	if ((view->now_ms / 530) % 2 == 0)
 		rect(end + 2.0f, 110.0f, end + 4.0f, 137.0f, C_ACCENT);
-	snprintf(count, sizeof(count), "%d/%d", (int)strlen(view->entry), NX_LIVEUI_GAMERTAG_MAX);
 	text_right(BODY, PANEL_WIDTH - 36.0f, 130.0f, C_DIM, count);
 	/* a word about it, one line */
 	if (view->notice[0])

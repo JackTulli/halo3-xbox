@@ -702,6 +702,58 @@ static struct xr_texture *surroundings_texture(int blurred)
 	return texture;
 }
 
+/* (build 111; from JeBobs' pull request 2) Active camouflage (xr_camo.h): what the draw has in place of a material's. The
+engine's shader (active_camo.fx, and the retail maps' compiled ones): the picture at the pixel, shifted by the normal's
+share to the camera's left and up, times 1/4 of 1/16 and of 1/9 of the window, over the distance or 0.5, whichever is
+more. The camera's axes are the projection's first two rows. */
+static const unsigned long program_mesh_camo[] =
+{
+#include "programs/xr_mesh_camo.inl"
+};
+static const unsigned long program_mesh_skinned_camo[] =
+{
+#include "programs/xr_mesh_skinned_camo.inl"
+};
+
+#define CAMO_CONSTANTS 6
+static void camo_state(const struct xr_mesh *mesh, int faces)
+{
+	const struct xr_camo *camo = mesh->camo;
+	const struct xr_viewport *viewport = xr_viewport();
+	const float half[2] = { (float)(viewport->right - viewport->left) * 0.5f, (float)(viewport->bottom - viewport->top) * 0.5f };
+	const float corner[2] = { (float)viewport->left, (float)viewport->top };
+	const float *eye = xr_view_eye();
+	const unsigned long before = xr_state_node_table_writes();
+	float constants[CAMO_CONSTANTS][4];
+	int axis;
+
+	set4(constants[0], 2.0f, -1.0f, 1.0f, 0.0f);
+	for (axis = 0; axis < 2; axis++)
+	{
+		const float *row = mesh->view_projection + 4 * axis;
+		const float length = xr_sqrtf(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]);
+		const float shift = faces && length > 0.0f ? 2.0f * half[axis] * camo->scale[axis] * (axis ? 0.25f / 9.0f : -0.25f / 16.0f) /
+			length : 0.0f;
+
+		set4(constants[1 + axis], row[0] * shift, row[1] * shift, row[2] * shift,
+			(corner[axis] + half[axis] + PIXEL_CENTER - camo->corner[axis]) * camo->scale[axis]);
+	}
+	set4(constants[3], camo->scale[0], camo->scale[1], 0.0f, 1.0f / 0.5f);
+	set4(constants[4], 1.0f, 1.0f, 1.0f, camo->amount);
+	set4(constants[5], eye[0], eye[1], eye[2], 0.0f);
+	xr_state_constants(XR_MESH_CONSTANT_SHADE + 1, &constants[0][0], CAMO_CONSTANTS);
+	if (meshes.nodes_loaded && meshes.table_writes == before && meshes.node_count <= XR_MESH_SHADE_NODE_MAXIMUM)
+		meshes.table_writes = xr_state_node_table_writes();
+	if (mesh->kind == XR_MESH_SKINNED)
+		xr_state_overlay_program(program_mesh_skinned_camo, sizeof(program_mesh_skinned_camo) / sizeof(program_mesh_skinned_camo[0]));
+	else
+		xr_state_overlay_program(program_mesh_camo, sizeof(program_mesh_camo) / sizeof(program_mesh_camo[0]));
+	xr_state_texture(0, camo->picture, XR_FILTER_LINEAR, XR_ADDRESS_CLAMP, XR_ADDRESS_CLAMP);
+	xr_state_combine(XR_COMBINE_MODULATE, 1);
+	/* (the picture has its fog already) */
+	xr_state_fog(XR_FOG_NONE, 0);
+}
+
 /* A shaded part's polish, over it: what it mirrors by the way it faces, and the highlight of the light it stands in. The
 Xbox 360's terms (cook_torrance and the like): the cube map times env_tint_color, the contribution and the specular colour,
 and the light's lobe, whose width is the roughness; here in the display's terms, added. */

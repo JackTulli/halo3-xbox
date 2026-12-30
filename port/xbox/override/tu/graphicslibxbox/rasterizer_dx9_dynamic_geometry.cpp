@@ -79,6 +79,8 @@ const float k_rasterizer_screen_x_offset_scale = -2.0f;
 #include "rasterizer/dx9/rasterizer_dynamic_screen_calls.h"
 #include "rasterizer/rasterizer_quad.h"
 #include "render/water_renderer.h"
+#include "game/players.h"
+#include "objects/emblem_info.h"
 #if defined(_XBOX) && !defined(__clang__)
 #include "gpu_particle/contrail_layout_types.h"
 #else
@@ -92,9 +94,7 @@ const float k_rasterizer_screen_x_offset_scale = -2.0f;
 // here (full-screen passes of the Xbox 360's post-processing, lens flare bitmaps, debug lines) still go to the
 // shadow device, which draws nothing.
 #define PORT_XBOX_RENDER 1
-extern "C" void xr_game_set_window(long x0, long y0, long x1, long y1, long screen_width, long screen_height);
-extern "C" void xr_game_draw_screen(long primitive, const void *vertices, long vertex_count, const void *texture_header,
-    long blend_mode, long filter_mode, long address_mode, long shader);
+#include "../../../render/xr_game.h"
 // (rasterizer_states.cpp's record of each sampler's address modes: u, v and w, four bits each; -1 not set yet)
 extern "C" long g_rasterizer_sampler_address_modes[26];
 
@@ -1093,6 +1093,26 @@ static __forceinline void rasterizer_dx9_dynamic_geometry_screen_normalize(float
     }
 }
 
+#ifdef PORT_XBOX_RENDER
+// The emblem emblem_set_render_constants_for_emblem was last given, for the next draw of shader 63 (this file's quads and
+// chud_draw.cpp's widgets): its foreground's texture, and its colours, which went to a device that draws nothing here.
+void port_xbox_set_emblem(D3DBaseTexture *foreground)
+{
+    const long indices[3] = { g_emblem_render_info.background_color, g_emblem_render_info.primary_color,
+        g_emblem_render_info.secondary_color };
+    float colors[3][3];
+    for (long index = 0; index < 3; index++)
+    {
+        real_rgb_color color;
+        player_profile_get_rgb_color(&color, indices[index]);
+        colors[index][0] = color.red;
+        colors[index][1] = color.green;
+        colors[index][2] = color.blue;
+    }
+    xr_game_set_emblem((const void *)foreground, colors, g_emblem_render_info.flags);
+}
+#endif
+
 // @address 0x1902a0 rasterizer_draw_dynamic_screen_quad
 extern "C" void rasterizer_draw_dynamic_screen_quad(const rasterizer_dynamic_screen_geometry_parameters *parameters, rasterizer_vertex_screen *vertices)
 {
@@ -1130,6 +1150,8 @@ extern "C" void rasterizer_draw_dynamic_screen_quad(const rasterizer_dynamic_scr
             (float)window.y0 * window_inverse_height * 2.0f);
         xr_game_set_window(window.x0 + offset_x, window.y0 + offset_y, window.x1 + offset_x, window.y1 + offset_y,
             c_rasterizer::render_globals.width, c_rasterizer::render_globals.height);
+        if (parameters->explicit_shader_index == XR_GAME_SHADER_EMBLEM)
+            port_xbox_set_emblem(parameters->textures[1].valid() ? (D3DBaseTexture *)parameters->textures[1].get_d3d_texture() : NULL);
         xr_game_draw_screen(5 /* a triangle fan */, vertices, 4, (const void *)parameters->textures[0].get_d3d_texture(),
             parameters->alpha_blend_mode, !parameters->point_sampled + 1, !parameters->texture_address[0],
             parameters->explicit_shader_index == NONE ? 2 : parameters->explicit_shader_index);

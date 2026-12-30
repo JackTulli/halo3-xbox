@@ -1044,6 +1044,38 @@ void xr_state_combine_terrain(int pass, unsigned long factors[2][8])
 	xr_push_end(p);
 }
 
+/* (build 111) pixel stages of a draw's own, each with its own two constant colours (xr_emblem.h) */
+void xr_state_combiners_own(const struct xr_stage_setup *s)
+{
+	static struct xr_stage_setup last;
+	unsigned long *p;
+	unsigned long stage;
+	int index;
+
+	if (state.combine != (0x1000UL | XR_OWN_COMBINERS) || s->count != last.count || s->final0 != last.final0 ||
+		s->final1 != last.final1 || memcmp(s->stages, last.stages, s->count * sizeof(s->stages[0])))
+	{
+		state.combine = UNKNOWN;
+		xr_state_combiners(XR_OWN_COMBINERS, s->count, (const unsigned long (*)[4])s->stages, s->final0, s->final1);
+		p = xr_push_begin(2);
+		xr_push_end(xr_push1(p, NV097_SET_COMBINER_CONTROL, s->count | 0x1000UL | 0x10000UL));
+		last = *s;
+	}
+	if (state.factors_known && !memcmp(s->factors, state.factors, sizeof(state.factors)))
+		return;
+	memcpy(state.factors, s->factors, sizeof(state.factors));
+	state.factors_known = 1;
+	p = xr_push_begin(20);
+	for (index = 0; index < 2; index++)
+	{
+		p[0] = XR_METHOD(8, index ? NV097_SET_COMBINER_FACTOR1 : NV097_SET_COMBINER_FACTOR0);
+		for (stage = 0; stage < 8; stage++)
+			p[1 + stage] = s->factors[index][stage];
+		p += 9;
+	}
+	xr_push_end(p);
+}
+
 /* ---------- texture stages */
 
 static unsigned long address_code(int address)

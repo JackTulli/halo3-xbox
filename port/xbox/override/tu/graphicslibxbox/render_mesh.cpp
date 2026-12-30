@@ -175,7 +175,9 @@ struct xr_game_mesh
     long shine_set, shine_mask, shine_visor;    // (after build 108) an object's polish (xr_game.h)
     long skin;
     float shine_mirror[2][3], shine_light[3], shine_rough;
+    float camo;         // (build 111) active camouflage: how far it is in (xr_game.h)
 };
+extern "C" { float port_xbox_camo = 0.0f; }   // of the object being drawn at its entry point (render_objects.cpp)
 extern "C" const float *xr_view_eye(void);
 extern "C" float nx_draw_ease;
 extern "C" unsigned char g_render_first_person_active;   // render_player_view.cpp
@@ -330,9 +332,10 @@ __forceinline bool render_mesh_game_paused()
 // the frame (one of the static lighting entry points), reading the albedo back. Blended surfaces, and the kinds of
 // material that have no albedo shader at all, were drawn once, later, with one shader that did both. This renderer
 // has one buffer and no lighting yet, so each surface is drawn once, with its diffuse map:
-//   - never at the entry points of passes it does not have (dynamic lights, shadows, active camouflage, the lightmap
-//     debug mode, the water's tessellation), nor at one the material's template has no shader for (the game's own test,
+//   - never at the entry points of passes it does not have (dynamic lights, shadows, the lightmap debug mode, the
+//     water's tessellation), nor at one the material's template has no shader for (the game's own test,
 //     render_method_submit_set_shader_state);
+//   - (build 111) at active camouflage's: whatever it is, as the picture behind it;
 //   - an opaque material that has an albedo shader: at the albedo entry point only;
 //   - any other: at whichever other entry point the game submits it.
 static bool port_xbox_mesh_draws_at(const rasterizer_implicit_geometry_template *shader_template, long alpha_blend_mode, int mode)
@@ -342,7 +345,6 @@ static bool port_xbox_mesh_draws_at(const rasterizer_implicit_geometry_template 
     case _entry_point_dynamic_light:
     case _entry_point_shadow_generate:
     case _entry_point_shadow_apply:
-    case _entry_point_active_camo:
     case _entry_point_lightmap_debug_mode:
     case _entry_point_water_tessellation:
     case _entry_point_dynamic_light_cinematic:
@@ -350,6 +352,8 @@ static bool port_xbox_mesh_draws_at(const rasterizer_implicit_geometry_template 
     }
     if (mode < 0 || mode >= k_number_of_entry_points || !(shader_template->entry_point_mask & (1 << mode)))
         return false;
+    if (mode == _entry_point_active_camo)
+        return true;
     if (alpha_blend_mode == c_rasterizer::_alpha_blend_opaque && (shader_template->entry_point_mask & (1 << _entry_point_albedo)))
         return mode == _entry_point_albedo;
     return mode != _entry_point_albedo;
@@ -370,7 +374,7 @@ extern "C" bool port_xbox_material_draws(const geometry_material *materials, lon
     }
     if (!enabled || !nx_ab_phase)
         return true;
-    if (material_index == NONE)
+    if (material_index == NONE || mode == _entry_point_active_camo)
         return true;
     long tag_index = materials[material_index].render_method.index;
     if (tag_index == NONE)
@@ -2306,6 +2310,74 @@ static bool port_xbox_part_logged(long tag_index)
     return false;
 }
 
+// (build 111: apart from the part's material, which a cloaked one has no use for)
+static void port_xbox_draw_state(xr_game_mesh *draw)
+{
+    D3DDevice *device = c_rasterizer::get_device();
+    // the pass's state, as the game set it on the shadow device (the pass's code sets these, not the material's)
+    draw->cull_mode = D3DDevice_GetRenderState_CullMode(device);
+    draw->depth_test = D3DDevice_GetRenderState_ZEnable(device);
+    draw->depth_write = D3DDevice_GetRenderState_ZWriteEnable(device);
+
+    // the window the view and projection map onto: the player view's, as the game's viewport was, at its place on the
+    // screen (window_offset: a split screen's views each start at their own surface's corner; xr_game.h)
+    {
+        rectangle2d window;
+        long offset_x = 0, offset_y = 0;
+        if (c_player_view::get_current())
+        {
+            const render_camera *camera = c_player_view::get_current()->get_rasterizer_camera();
+            window = camera->window_pixel_bounds;
+            offset_x = camera->window_offset.x;
+            offset_y = camera->window_offset.y;
+        }
+        else
+        {
+            window.x0 = window.y0 = 0;
+            window.x1 = (short)c_rasterizer::render_globals.width;
+            window.y1 = (short)c_rasterizer::render_globals.height;
+        }
+        xr_game_set_window(window.x0 + offset_x, window.y0 + offset_y, window.x1 + offset_x, window.y1 + offset_y,
+            c_rasterizer::render_globals.width, c_rasterizer::render_globals.height);
+    }
+}
+
+static void port_xbox_draw_runs(const s_mesh *mesh, const s_part *part, const unsigned long *selection,
+    const unsigned short *indices, xr_game_mesh *draw, xr_game_mesh *glow)
+{
+    if (!selection)
+    {
+        draw->indices = indices + part->index_start;
+        draw->index_count = part->index_count;
+        port_xbox_submit_run(draw, glow);
+        return;
+    }
+    int start = -1;
+    int last = -1;
+    for (int i = 0; i < part->subpart_count; i++)
+    {
+        if (!((1 << (i & 31)) & selection[i >> 5]))
+            continue;
+        const s_subpart *range = &static_cast<const s_subpart *>(mesh->subparts.address)[part->first_subpart + i];
+        if (start != -1 && range->index_start != last + 1)
+        {
+            draw->indices = indices + start;
+            draw->index_count = last - start + 1;
+            port_xbox_submit_run(draw, glow);
+            start = -1;
+        }
+        if (start == -1)
+            start = range->index_start;
+        last = range->index_count + range->index_start - 1;
+    }
+    if (start != -1)
+    {
+        draw->indices = indices + start;
+        draw->index_count = last - start + 1;
+        port_xbox_submit_run(draw, glow);
+    }
+}
+
 static void port_xbox_render_mesh_part(const s_mesh *mesh, const s_part *part, int mode, const unsigned long *selection,
     const geometry_material *materials, const c_rasterizer_index_buffer *buffer, const c_rasterizer_vertex_buffer *resource,
     const c_rasterizer_vertex_buffer *light)
@@ -2400,6 +2472,16 @@ static void port_xbox_render_mesh_part(const s_mesh *mesh, const s_part *part, i
         draw.nodes = port_xbox_nodes;
         draw.node_count = port_xbox_node_count;
         draw.nodes_serial = port_xbox_nodes_serial;
+    }
+
+    // (build 111) Active camouflage: the picture behind it, whatever the material (xr_camo.h)
+    if (mode == _entry_point_active_camo)
+    {
+        draw.material = tag_index;
+        draw.camo = port_xbox_camo;
+        port_xbox_draw_state(&draw);
+        port_xbox_draw_runs(mesh, part, selection, (const unsigned short *)(size_t)index_buffer->Address, &draw, 0);
+        return;
     }
 
     // The diffuse map: the texture the material's template marks as such (the "base map" of the common shaders, the
@@ -2903,32 +2985,7 @@ static void port_xbox_render_mesh_part(const s_mesh *mesh, const s_part *part, i
         draw.color[0] = draw.color[1] = draw.color[2] = 0.0f;
         draw.color_set = 1;
     }
-    // the pass's state, as the game set it on the shadow device (the pass's code sets these, not the material's)
-    draw.cull_mode = D3DDevice_GetRenderState_CullMode(device);
-    draw.depth_test = D3DDevice_GetRenderState_ZEnable(device);
-    draw.depth_write = D3DDevice_GetRenderState_ZWriteEnable(device);
-
-    // the window the view and projection map onto: the player view's, as the game's viewport was, at its place on the
-    // screen (window_offset: a split screen's views each start at their own surface's corner; xr_game.h)
-    {
-        rectangle2d window;
-        long offset_x = 0, offset_y = 0;
-        if (c_player_view::get_current())
-        {
-            const render_camera *camera = c_player_view::get_current()->get_rasterizer_camera();
-            window = camera->window_pixel_bounds;
-            offset_x = camera->window_offset.x;
-            offset_y = camera->window_offset.y;
-        }
-        else
-        {
-            window.x0 = window.y0 = 0;
-            window.x1 = (short)c_rasterizer::render_globals.width;
-            window.y1 = (short)c_rasterizer::render_globals.height;
-        }
-        xr_game_set_window(window.x0 + offset_x, window.y0 + offset_y, window.x1 + offset_x, window.y1 + offset_y,
-            c_rasterizer::render_globals.width, c_rasterizer::render_globals.height);
-    }
+    port_xbox_draw_state(&draw);
 
     draw.cut_lit = port_xbox_object_lighting ? port_xbox_object_cut_lit : 0;
     // (build 98) its glow, if it has one (not the sky's)
@@ -2944,37 +3001,7 @@ static void port_xbox_render_mesh_part(const s_mesh *mesh, const s_part *part, i
             tag_index & 0xFFFF, mode, (long)draw.blend_mode, draw.texture_header ? "yes" : "no", (long)draw.texture_state, (long)draw.illum_kind,
             (long)(draw.color[0] * 1000.0f), (long)(draw.color[1] * 1000.0f), (long)(draw.color[2] * 1000.0f), (long)draw.color_set,
             (long)part->index_count, *(const unsigned long *)draw.vertices);
-    if (!selection)
-    {
-        draw.indices = indices + part->index_start;
-        draw.index_count = part->index_count;
-        port_xbox_submit_run(&draw, glow);
-        return;
-    }
-    int start = -1;
-    int last = -1;
-    for (int i = 0; i < part->subpart_count; i++)
-    {
-        if (!((1 << (i & 31)) & selection[i >> 5]))
-            continue;
-        const s_subpart *range = &static_cast<const s_subpart *>(mesh->subparts.address)[part->first_subpart + i];
-        if (start != -1 && range->index_start != last + 1)
-        {
-            draw.indices = indices + start;
-            draw.index_count = last - start + 1;
-            port_xbox_submit_run(&draw, glow);
-            start = -1;
-        }
-        if (start == -1)
-            start = range->index_start;
-        last = range->index_count + range->index_start - 1;
-    }
-    if (start != -1)
-    {
-        draw.indices = indices + start;
-        draw.index_count = last - start + 1;
-        port_xbox_submit_run(&draw, glow);
-    }
+    port_xbox_draw_runs(mesh, part, selection, indices, &draw, glow);
 }
 #endif // PORT_XBOX_RENDER
 

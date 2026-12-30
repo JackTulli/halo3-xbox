@@ -160,13 +160,21 @@ into the frame, at one of the `static_*` entry points, reading the albedo back) 
 each surface is drawn once, with its diffuse map (`port_xbox_mesh_draws_at` in the `render_mesh.cpp` hook):
 
 - never at the entry points of passes this renderer does not have: `dynamic_light`, `dynamic_light_cinematic`,
-  `shadow_generate`, `shadow_apply`, `active_camo`, `lightmap_debug_mode`, `water_tessellation`;
+  `shadow_generate`, `shadow_apply`, `lightmap_debug_mode`, `water_tessellation`;
+- at `active_camo`, whatever the material: as the picture behind it (below);
 - never at an entry point the material's template has no shader for (`entry_point_mask`: the game's own test);
 - an opaque material (`alpha_blend_mode` 0) whose template has an albedo shader: at `albedo` only;
 - any other material: at whichever other entry point the game submits it (the transparents' pass, the lighting
   stage for opaque materials without an albedo shader, `default` for the decal-like object parts).
 
-Consequences to know: an object in active camouflage is not drawn at all; a material with no diffuse map is drawn
+**Active camouflage** (build 111, after JeBobs' work in pull request 2; `xr_camo.h`): the picture so far is copied once a
+view, before the first cloaked thing, into a texture of the cache, and each cloaked thing is drawn as that copy, shifted
+by the way its surfaces face, over the distance (the Xbox 360's `active_camo` pass). The copy is the screen's size where the
+cache has that much free, else a half or less of its sides. While somebody fades in or out, the body is drawn first
+and the copy over it. Where the cache has no room at all, a cloaked thing is not drawn. `HALO3_PROBE_CAMO=<seconds>`
+cloaks and uncloaks everybody by turns, for looking at it.
+
+Consequences to know: a material with no diffuse map is drawn
 in a middle grey if opaque and left out if blended (so is any whose texture is not there yet).
 
 ### What the forward pass drops
@@ -229,7 +237,7 @@ Established by reading the code; file and line as of this tree.
   (`c_rasterizer::draw_textured_screen_quad`).
 - Other sources of the texture, by the widget's flags: bit 1 the model widget's render target (nothing to show
   without targets), bit 2 a blurred copy of the display (dropped), bit 3 an emblem (two textures and constants from
-  `emblem_set_render_constants_for_emblem`; drawn here as its first texture only).
+  `emblem_set_render_constants_for_emblem`; since build 111 as the engine draws it, `xr_emblem.h`).
 - `rasterizer_quad_screenspace` and `_explicit` (`:220`, `:248`) feed the same function with the rasterizer globals'
   default (white) texture and a colour: screen fades (`interface.cpp:84`), window dimming
   (`user_interface_window_manager.cpp:562`), letterbox bars (`cinematics.cpp:202`), player effects' screen flashes.
@@ -435,7 +443,8 @@ Ran on xemu, not on a console: everything in the test screen. Not run at all: ev
   own memory in place: both rest on the GPU's reads seeing what the processor's cache holds.
 - **What the Xbox 360's screen shaders compute**: the decompiled game has only their use, not their code. Explicit
   shader 2 (GUI) and the text shader are drawn as texture times vertex colour; the alpha multiplier constant is
-  taken as 1 (our target is plain 8-bit). Emblems (shader 63) are drawn as their first texture only.
+  taken as 1 (our target is plain 8-bit). Emblems (shader 63) have pixel stages of their own since build 111
+  (`xr_emblem.h`, from JeBobs' pull request 2): both textures, in their three colours.
 - **Alpha-only textures**: the Xbox 360 gives one black or white colour as its header says, the NV2A white.
 - **Gamma**: texture colours go to the screen in the Xbox 360's piecewise gamma encoding, which is close to a
   television's, with no conversion.

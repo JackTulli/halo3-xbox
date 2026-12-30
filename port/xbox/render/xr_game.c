@@ -11,8 +11,8 @@ and an address mode, and vertices that carry the colour. What the Xbox 360
 shader pair did with them is not in the decompiled game (the shaders are
 microcode in the map's tags), so the combiner each explicit shader gets here
 is the plain reading of its use: texture times vertex colour. Where that is
-known to fall short (emblems, which blend two textures by constants), the
-case is named below.
+known to fall short, the case is named below. (Emblems, which blend two
+textures by constants: xr_emblem.h.)
 */
 
 #include <math.h>
@@ -29,7 +29,6 @@ that the screen draws name */
 enum
 {
 	SHADER_DEFAULT_SCREEN = 2,
-	SHADER_EMBLEM = 63,
 	SHADER_CUSTOM_BITMAP = 88
 };
 
@@ -47,7 +46,8 @@ enum
 static struct
 {
 	unsigned long draws, skipped;      /* since the last statistics line */
-	unsigned long reported;
+	unsigned long emblems;             /* (build 111) of the screen draws */
+	unsigned long camo_draws, camo_copies;   /* cloaked meshes, and the copies of the picture for them */
 	unsigned long mesh_skipped[MESH_SKIPPED_COUNT];
 	unsigned long mesh_untextured;
 	unsigned long mesh_lit;                /* mesh parts drawn under the lightmap */
@@ -344,6 +344,10 @@ void xr_game_frame_end(void)
 		/* (the mesh unit's own count of the last is the same draws) */
 		(void)mesh_refused;
 		log_untextured();
+		if (game.emblems || game.camo_draws)
+			xr_log("game: %lu emblems; %lu cloaked mesh parts over %lu copies of the picture", game.emblems, game.camo_draws,
+				game.camo_copies);
+		game.emblems = game.camo_draws = game.camo_copies = 0;
 		game.draws = game.skipped = 0;
 		game.mesh_untextured = 0;
 		memset(game.mesh_skipped, 0, sizeof(game.mesh_skipped));
@@ -379,6 +383,8 @@ void xr_game_set_chud_colors(const float colors[3][3])
 {
 	memcpy(chud_colors, colors, sizeof(chud_colors));
 }
+
+#include "xr_emblem.h"
 
 void xr_game_draw_screen(long primitive, const void *vertices, long vertex_count, const void *texture_header,
 	long blend_mode, long filter_mode, long address_mode, long shader)
@@ -418,18 +424,19 @@ void xr_game_draw_screen(long primitive, const void *vertices, long vertex_count
 	/* its address modes: 0 wrap, 1 clamp, 2 mirror, 3 border */
 	state.address_u = state.address_v = address_mode == 0 ? XR_ADDRESS_WRAP : address_mode == 2 ? XR_ADDRESS_MIRROR :
 		address_mode == 3 ? XR_ADDRESS_BORDER : XR_ADDRESS_CLAMP;
-	switch (shader)
+	if (shader == XR_GAME_SHADER_EMBLEM)
 	{
-	case SHADER_EMBLEM:
-		/* NOT DONE: an emblem is two textures (background and foreground)
-		blended by three colours the game sets as shader constants
-		(emblem_set_render_constants_for_emblem). Drawn here as its first
-		texture times the vertex colour, so the place it takes shows. */
-		if (game.reported++ < 1)
-			xr_log("game: emblems are drawn as their background texture only");
-		break;
-	default:
-		break;
+		if (emblem_foreground && emblem_foreground != (const void *)-1)
+			state.second = xr_bitmap_texture(emblem_foreground);
+		if (!state.second)
+		{
+			game.skipped++;
+			return;
+		}
+		state.stages = &emblem_stages;
+		game.emblems++;
+		if (state.blend == XR_BLEND_ALPHA)
+			state.blend = XR_BLEND_PREMULTIPLIED_ALPHA;
 	}
 	/* (build 93) XR_GAME_SHADER_CHUD_SIMPLE: the HUD's chud_simple, its three colours the stages' constants. An
 	alpha-only texture whose colour the header makes 0 (black on the Xbox 360, white as the NV2A's A8) has green and
@@ -3017,6 +3024,8 @@ static void people_marked(const struct xr_game_mesh *source, struct xr_mesh *mes
 }
 
 static int mesh_far;     /* (build 110: below) */
+#include "xr_camo.h"
+
 void xr_game_draw_mesh(const struct xr_game_mesh *source)
 {
 	float scenery_share[3];             /* (xr_moods.h: a building the cutscene sets up) */
@@ -3221,6 +3230,13 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 			body_cast++;
 			xr_shadows_note(&mesh);
 		}
+		return;
+	}
+
+	/* (build 111) a cloaked thing: the picture behind it, and nothing of its material (xr_camo.h) */
+	if (source->camo > 0.0f)
+	{
+		draw_camo(source, &mesh);
 		return;
 	}
 

@@ -766,6 +766,11 @@ static void port_xbox_chud_count(int which, const s_widget_geometry *geometry)
 extern "C" int chud_projection_begin(c_curved_hud_test *curve);
 extern "C" void chud_projection_held(float first, float second, real_point2d *point);
 extern "C" void chud_projection_end(void);
+// (build 111; from JeBobs' pull request 2) The curve the HUD is bent by, as the engine gave it to the Xbox 360's vertex
+// shader: once for a view, before its widgets (chud_initialize_draw_state; c_curved_hud_test::set_constants), not worked out
+// again for every widget. Bytes: a curve object works itself out when it is made.
+static __declspec(align(16)) unsigned char port_xbox_curve[sizeof(c_curved_hud_test)];
+
 static __forceinline void port_xbox_chud_point(c_curved_hud_test *curve, int held, float first, float second,
     real_point2d *point)
 {
@@ -1013,6 +1018,10 @@ static long port_xbox_meter_cuts(long shader, const s_chud_render_data *render, 
     return count;
 }
 
+// (build 111) the emblem's foreground, while an emblem's widget is drawn (its texture is the background)
+static D3DBaseTexture *port_xbox_chud_emblem;
+void port_xbox_set_emblem(D3DBaseTexture *foreground);   // rasterizer_dx9_dynamic_geometry.cpp
+
 static void port_xbox_chud_draw(s_widget_geometry *geometry, const real_matrix4x3 *matrix, bool mirror_x, bool mirror_y,
     long address_mode)
 {
@@ -1141,7 +1150,7 @@ static void port_xbox_chud_draw(s_widget_geometry *geometry, const real_matrix4x
     float origin_y = (float)(g_chud_draw_globals.pixel_bounds.y0 - window->y0);
     float half_x = (float)(g_chud_draw_globals.pixel_bounds.x1 - g_chud_draw_globals.pixel_bounds.x0) * 0.5f;
     float half_y = (float)(g_chud_draw_globals.pixel_bounds.y1 - g_chud_draw_globals.pixel_bounds.y0) * 0.5f;
-    c_curved_hud_test curve;
+    c_curved_hud_test &curve = *(c_curved_hud_test *)port_xbox_curve;
     static rasterizer_vertex_screen vertices[96 * 4];
     // (build 108) A meter (the shield bar, a weapon's charge ...): its stretches. The ammo's grid is a pass of its own.
     s_port_xbox_meter_cut cuts[PORT_XBOX_METER_CUTS];
@@ -1327,6 +1336,7 @@ static void port_xbox_chud_draw(s_widget_geometry *geometry, const real_matrix4x
             if (count)
                 xr_game_draw_screen(13 /* a quad list */, vertices, count, (const void *)texture.get_d3d_texture(),
                     3 /* alpha blended */, 2 /* bilinear */, address_mode,
+                    port_xbox_chud_emblem ? 63 /* (build 111) XR_GAME_SHADER_EMBLEM */ :
                     counts || shader == 23 ? 1000 /* the colour alone, shaped by the texture's alpha */ :
                     simple || meter ? 1001 /* (build 93) chud_simple's colours (XR_GAME_SHADER_CHUD_SIMPLE) */ :
                     2 /* the default screen shader */);
@@ -1898,6 +1908,10 @@ static __forceinline real_vector4d *chud_draw_set_real_vector4d(real_vector4d *v
 
 void c_curved_hud_test::set_constants(long)
 {
+#ifdef PORT_XBOX_RENDER
+    memcpy(port_xbox_curve, this, sizeof(port_xbox_curve));
+    return;
+#endif
     g_rasterizer_device->SetVertexShaderConstantF(24, (const float *)&m_shader_constants[0], 1);
     g_rasterizer_device->SetVertexShaderConstantF(25, (const float *)&m_shader_constants[1], 1);
     g_rasterizer_device->SetVertexShaderConstantF(26, (const float *)&m_shader_constants[2], 1);
@@ -2785,12 +2799,20 @@ extern "C" void chud_bitmap_widget_draw(long user_index, s_chud_draw_widget_data
                     chud_draw_set_sampler_filter_mode(1, 2);
                     geometry.texture_handle = NONE;
                     draw_geometry = true;
+#ifdef PORT_XBOX_RENDER
+                    geometry.texture_handle = *(long *)&background;
+                    port_xbox_chud_emblem = (D3DBaseTexture *)foreground.get_d3d_texture();
+                    port_xbox_set_emblem(port_xbox_chud_emblem);
+#endif
                 }
             }
         }
     }
     if (draw_geometry)
         chud_draw_widget_geometry(&geometry, &basis, horizontal, vertical);
+#ifdef PORT_XBOX_RENDER
+    port_xbox_chud_emblem = NULL;
+#endif
     if (cortana)
         c_rasterizer::set_sampler_texture(1, c_rasterizer_texture_ref(NONE));
 }
