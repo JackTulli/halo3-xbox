@@ -26,7 +26,7 @@ char *port_xbox_getenv(const char *name);
 const unsigned long *nx_gpu_picture(void);
 #endif
 STUB
-echo "#define PAGE_READWRITE 4" > stub/windows.h
+printf "#define PAGE_READWRITE 4\n#define PAGE_WRITECOMBINE 0x400\n" > stub/windows.h
 : > stub/xboxkrnl/xboxkrnl.h
 render=$(cygpath -m "$render" 2>/dev/null || echo "$render")
 FLAGS=(-m32 -O1 -Istub -I"$render" -Wall -Wno-unused-parameter -Wno-format -Wno-deprecated-declarations)

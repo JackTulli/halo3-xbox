@@ -48,6 +48,9 @@ are from reading, not from a picture.
 #include <math.h>
 #include <string.h>
 
+#include <xboxkrnl/xboxkrnl.h>
+#include <windows.h>
+
 #include "xr_internal.h"
 
 /* 16-bit numbers as 0 to 1 */
@@ -778,6 +781,7 @@ int xr_view_eye(const float *m, float eye[3])
 }
 
 #include "xr_lights.h"
+#include "xr_shadows.h"
 
 int xr_mesh_draw(const struct xr_mesh *mesh)
 {
@@ -1188,6 +1192,9 @@ int xr_mesh_draw(const struct xr_mesh *mesh)
 	programs have no room for it) */
 	fog = mesh_fog(mesh, mesh->kind != XR_MESH_SKINNED && !shade, CONSTANT(XR_MESH_CONSTANT_SCREEN_SCALE));
 drawn_with:
+	/* (xr_shadows.h) */
+	if (xr_shadow_marking)
+		xr_state_stencil(mesh->depth != XR_DEPTH_READ_WRITE ? XR_STENCIL_OFF : mesh->object ? XR_STENCIL_MARK_OBJECT : XR_STENCIL_MARK_LEVEL);
 
 	/* (h3_vbcopy.py) this draw's copies written back from the processor's cache before the GPU reads them (a
 	textured draw's bind above has already done it) */
@@ -1269,6 +1276,8 @@ drawn_with:
 	meshes.indices += mesh->index_count;
 	if (xr_light_count > 0 && mesh->light_takes)
 		light_passes(mesh);
+	if (xr_shadow_marking && mesh->caster)
+		xr_shadows_note(mesh);
 	/* (h3_vbcopy.py) */
 	copy_draw_done();
 	return 1;

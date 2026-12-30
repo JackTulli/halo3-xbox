@@ -25,6 +25,7 @@ Built and run by run.sh, inside the build image. Not part of the console build
 double fabs(double value);
 double floor(double value);
 double sqrt(double value);
+double atan2(double y, double x);
 double pow(double base, double exponent);
 
 /* ---------- the push buffer, captured */
@@ -46,7 +47,7 @@ void nx_gpu_end(unsigned long *end)
 /* ---------- memory the "GPU" reads: one arena, its offsets the physical addresses */
 
 #define PHYSICAL_BASE 0x01000000UL
-static unsigned char arena[16384];
+static unsigned char arena[1 << 20];
 static unsigned long arena_used;
 
 void *nx_physical_alloc(unsigned long size, unsigned long physical_address, unsigned long alignment, unsigned long protect)
@@ -105,6 +106,11 @@ void xr_state_program(int value) { program = value; }
 void xr_state_blend(int blend) { (void)blend; }
 void xr_state_depth(int mode) { depth = mode; }
 void xr_state_cull(int value) { cull = value; }
+static unsigned long *stencil_put[16];   /* where the commands stood when a mode was set */
+static int shadows_choice;
+void xr_state_stencil(int mode) { stencil_put[mode] = nx_gpu_put; }
+int port_xbox_shadows_choice(void) { return shadows_choice; }
+int port_xbox_shadows_disc(void) { return 0; }
 void xr_state_alpha_test(long reference) { (void)reference; }
 void xr_state_combine(int combine, int textured) { (void)combine; (void)textured; }
 void xr_state_forget_fetched_vertices(void) {}
@@ -1221,6 +1227,114 @@ static void check_lights(void)
 		light_failures++;
 }
 
+/* ---------- a cube's shadow (xr_shadows.h): its volume is closed and turned one way (seen from any place it covers the whole
+sphere or none of it), is where the light says, and stays closed for a mesh with a side missing */
+
+static int shadow_failures;
+
+void xr_game_shadows_view(int on);         /* (xr_game.h) */
+void xr_game_shadows(void);
+
+static void check_shadows(void)
+{
+	static const float projection[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0.5f, 0.25f, 0.1f, 0, 0, 2 };
+	static const float node[12] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1 };
+	static const unsigned char corners[6][4] = { { 0, 2, 3, 1 }, { 4, 5, 7, 6 }, { 0, 1, 5, 4 }, { 2, 6, 7, 3 }, { 0, 4, 6, 2 }, { 1, 3, 7, 5 } };
+	/* the light from (0.6, 0, 0.8): the middle of the shadow on z = 0 is at x = -0.75; the last is above the cube */
+	static const struct { float at[3]; int inside; } points[] = { { { -0.75f, 0.05f, 0.0f }, 1 }, { { 0.03f, 0.02f, 0.0f }, 0 },
+		{ { -0.75f, 0.4f, 0.0f }, 0 }, { { -1.3f, 0.03f, 0.0f }, 0 }, { { 0.04f, 0.03f, 1.5f }, 0 } };
+	static unsigned short vertices[24][4], list[36];
+	struct xr_mesh mesh;
+	double furthest = 0.0;
+	int face, i, k, open;
+
+	for (face = 0; face < 6; face++)
+	{
+		for (i = 0; i < 4; i++)
+			for (k = 0; k < 3; k++)
+				vertices[face * 4 + i][k] = corners[face][i] >> k & 1 ? 65535 : 0;
+		for (i = 0; i < 6; i++)
+			list[face * 6 + i] = (unsigned short)(face * 4 + "\0\1\2\0\2\3"[i]);
+	}
+	memset(&mesh, 0, sizeof(mesh));
+	mesh.kind = XR_MESH_RIGID;
+	mesh.vertices = vertices;
+	mesh.vertex_count = 24;
+	mesh.vertex_stride = 8;
+	mesh.nodes = node;
+	mesh.node_count = 1;
+	mesh.primitive = XR_TRIANGLES;
+	mesh.indices = list;
+	mesh.view_projection = projection;
+	for (k = 0; k < 3; k++)
+	{
+		mesh.position_scale[k] = 0.5f;
+		mesh.position_shift[k] = -0.25f;
+	}
+	mesh.caster_light[0] = 0.6f;
+	mesh.caster_light[2] = 0.8f;
+	shadows_choice = 1;
+	arena_used = 0;
+	for (open = 0; open < 2; open++)
+	{
+		static unsigned short sent[1024];
+		unsigned long count = 0, *p, point;
+
+		mesh.index_count = open ? 30 : 36;
+		frame++;
+		xr_game_shadows_view(1);
+		xr_shadows_note(&mesh);
+		stencil_put[XR_STENCIL_COUNT_UP] = stencil_put[XR_STENCIL_COUNT_DOWN] = nx_gpu_put;
+		xr_game_shadows();
+		for (p = stencil_put[XR_STENCIL_COUNT_UP]; p < stencil_put[XR_STENCIL_COUNT_DOWN];)
+		{
+			unsigned long header = *p++, words = header >> 18 & 0x7ff;
+
+			for (; words; words--, p++)
+				if ((header & 0x1ffc) == NV097_ARRAY_ELEMENT16 && count + 2 <= 1024)
+					sent[count++] = (unsigned short)*p, sent[count++] = (unsigned short)(*p >> 16);
+				else if ((header & 0x1ffc) == NV097_ARRAY_ELEMENT32 && count < 1024)
+					sent[count++] = (unsigned short)*p;
+		}
+		if (!count || count % 3)
+			shadow_failures++;
+		for (point = 0; point < sizeof(points) / sizeof(points[0]); point++)
+		{
+			double around = 0.0;
+			unsigned long at;
+
+			for (at = 0; at + 3 <= count; at += 3)
+			{
+				double v[3][3], length[3], dot[3];
+
+				for (i = 0; i < 3; i++)
+				{
+					float place[4];
+
+					fetch(XR_SLOT_POSITION, sent[at + i], place);
+					for (k = 0; k < 3; k++)
+						v[i][k] = place[k] - points[point].at[k];
+					length[i] = sqrt(v[i][0] * v[i][0] + v[i][1] * v[i][1] + v[i][2] * v[i][2]);
+				}
+				for (i = 0; i < 3; i++)
+					dot[i] = v[i][0] * v[(i + 1) % 3][0] + v[i][1] * v[(i + 1) % 3][1] + v[i][2] * v[(i + 1) % 3][2];
+				/* (the angle a triangle takes of the sphere around the point) */
+				around += 2.0 * atan2(v[0][0] * (v[1][1] * v[2][2] - v[1][2] * v[2][1]) + v[0][1] * (v[1][2] * v[2][0] -
+					v[1][0] * v[2][2]) + v[0][2] * (v[1][0] * v[2][1] - v[1][1] * v[2][0]), length[0] * length[1] * length[2] +
+					dot[0] * length[2] + dot[1] * length[0] + dot[2] * length[1]) / 12.566370614359172;
+			}
+			if (open && points[point].inside)
+				furthest = worst(furthest, fabs(around - floor(around + 0.5)));
+			else
+				furthest = worst(furthest, fabs(around - points[point].inside));
+		}
+	}
+	shadows_choice = 0;
+	printf("shadows: a cube's, at most %.6f of a sphere off\n", furthest);
+	if (furthest > 0.0001)
+		shadow_failures++;
+}
+
 int main(void)
 {
 	static const unsigned long frames[] = { 0, 37, 200, 333, 479 };
@@ -1241,7 +1355,8 @@ int main(void)
 	check_vertex_colors();
 	check_glow();
 	check_lights();
-	printf("%d cubes, %d fogs, %d speculars, %d colours, %d glows and %d lights failed, %d interpreter errors\n", failures, fog_failures,
-		specular_failures, color_failures, glow_failures, light_failures, run_errors);
-	return failures || fog_failures || specular_failures || color_failures || glow_failures || light_failures || run_errors ? 1 : 0;
+	check_shadows();
+	printf("%d cubes, %d fogs, %d speculars, %d colours, %d glows, %d lights and %d shadows failed, %d interpreter errors\n", failures, fog_failures,
+		specular_failures, color_failures, glow_failures, light_failures, shadow_failures, run_errors);
+	return failures || fog_failures || specular_failures || color_failures || glow_failures || light_failures || shadow_failures || run_errors ? 1 : 0;
 }

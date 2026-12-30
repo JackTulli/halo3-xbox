@@ -96,8 +96,14 @@ enum
     _port_string_label_switch,
     _port_string_label_grenades,
     _port_string_label_equipment,
+    // (build 110) Settings > Screen Settings > STENCIL SHADOWS
+    _port_string_shadows_name = 0x00fe0050,
+    _port_string_shadows_description,
+    _port_string_shadows_off,
+    _port_string_shadows_on,
     // the row's element handle in the pane's list (the map's elements are numbered from 0)
     k_port_fov_element = 0x00fe0001,
+    k_port_shadows_element = 0x00fe0002,
 };
 
 static long port_fov_degrees_string(long degrees)
@@ -118,6 +124,18 @@ extern "C" bool port_xbox_ui_string(long string_id, c_static_wchar_string<1024> 
         return false;
     switch (string_id)
     {
+    case _port_string_shadows_name:
+        string->set(L"STENCIL SHADOWS");
+        return true;
+    case _port_string_shadows_description:
+        string->set(L"Select whether people, weapons and vehicles cast moving shadows on the level. They take some speed.");
+        return true;
+    case _port_string_shadows_off:
+        string->set(L"Off");
+        return true;
+    case _port_string_shadows_on:
+        string->set(L"On");
+        return true;
     case _port_string_fov_name:
         string->set(L"FIELD OF VIEW");
         return true;
@@ -385,6 +403,24 @@ static bool port_fov_controller_input(c_gui_list_widget *list, c_gui_data *data,
         list->get_datasource_name() == _start_menu_string_start_menu_game_items)
         return list->invoke_submenu(_string_id_look_sensitivity, _port_string_fov_values, true);
     return false;
+}
+
+// ---- (build 110) the console port's STENCIL SHADOWS row (port/xbox/src/xbox_shadows.c)
+// Display lists the map's rows (SUBTITLES and BRIGHTNESS) and, after them, the port's STENCIL SHADOWS, made as FIELD OF
+// VIEW is: the port's strings in the map's own list item widgets. A turns it on or off. The choice is the console's (a file
+// beside the profiles) and counts from the next picture on.
+extern "C" int xr_shadows_on(void);
+extern "C" void port_xbox_shadows_choose(int on);
+
+// (the row itself: c_gui_screen_widget.cpp's override)
+static bool port_shadows_controller_input(c_gui_list_widget *list, c_gui_widget *focused, long type, long button)
+{
+    if (!list || !focused || type != _event_type_button_press || button != 0 ||
+        focused->get_element_handle() != k_port_shadows_element ||
+        list->get_datasource_name() != _start_menu_string_start_menu_game_items)
+        return false;
+    port_xbox_shadows_choose(!xr_shadows_on());
+    return true;
 }
 
 typedef bool (*t_magic_string_callback)(void *context, wchar_t *output, long capacity);
@@ -1520,7 +1556,9 @@ bool c_start_menu_settings_display::handle_controller_input_message(const c_cont
     long button = message->get_component();
     if ((unsigned long)controller <= 3 && controller_get(controller)->in_use())
     {
-        if (list && data && type == _event_type_button_press && button == 0)
+        if (port_shadows_controller_input(list, focused, type, button))
+            handled = true;
+        else if (list && data && type == _event_type_button_press && button == 0)
         {
             long value = -1;
             if (data->get_integer_value(list->get_focused_element_handle(), _string_id_value, &value))

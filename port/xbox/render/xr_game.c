@@ -340,6 +340,14 @@ void xr_game_frame_end(void)
 			xr_log("game: %lu terrain parts with their layers' weights, %lu second passes over them (%lu indices again)",
 				terrain_draws, terrain_passes, terrain_indices);
 		}
+		if (xr_shadows_on())
+		{
+			unsigned long drawn, triangles, builds, dropped;
+
+			xr_shadow_statistics(&drawn, &triangles, &builds, &dropped);
+			xr_log("game: shadows: %lu parts of objects threw theirs (%lu triangles, %lu tables made), %lu left out", drawn,
+				triangles, builds, dropped);
+		}
 		{
 			unsigned long light_parts, light_triangles, light_away;
 
@@ -535,6 +543,7 @@ void xr_game_set_map(const char *name)
 
 	sky_dome_now = NULL;
 	sky_map_changes++;
+	xr_shadows_chosen();
 	for (index = 0; name && index < sizeof(sky_domes) / sizeof(sky_domes[0]); index++)
 	{
 		if (strncmp(name, sky_domes[index].map, 32) == 0)
@@ -1987,6 +1996,14 @@ static void draw_camo(const struct xr_game_mesh *source, struct xr_mesh *mesh)
 			(long)mesh->node_count);
 }
 
+/* the player's own body, which first person does not draw, throws its shadow: its meshes are only written down */
+static int shadow_only;
+
+int xr_game_shadow_only(int on)
+{
+	return shadow_only = on && xr_shadow_marking;
+}
+
 void xr_game_draw_mesh(const struct xr_game_mesh *source)
 {
 	/* (fast78) not zeroed here: memset to zero below, before its first use */
@@ -2127,6 +2144,19 @@ void xr_game_draw_mesh(const struct xr_game_mesh *source)
 		mesh.node_count = mesh.kind == XR_MESH_RIGID ? 1 : (unsigned long)source->node_count;
 		mesh.node_first = (unsigned long)source->node_first;
 		mesh.nodes_serial = source->nodes_serial;
+	}
+
+	/* (xr_shadows.h) what throws a shadow, and what of the picture is no part of the level */
+	mesh.object = source->object_light_set || source->first_person;
+	mesh.caster = xr_shadow_marking && !source->alpha_test && !source->illum_kind &&
+		(source->blend_mode <= 0 || source->blend_mode >= XR_BLEND_COUNT) && !(source->camo > 0.0f) &&
+		(source->shadow_light[0] != 0.0f || source->shadow_light[1] != 0.0f || source->shadow_light[2] != 0.0f);
+	memcpy(mesh.caster_light, source->shadow_light, sizeof(mesh.caster_light));
+	if (shadow_only)
+	{
+		if (mesh.caster)
+			xr_shadows_note(&mesh);
+		return;
 	}
 
 	if (!game.material_scale_set)

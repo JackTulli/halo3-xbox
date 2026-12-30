@@ -151,6 +151,7 @@ struct xr_game_mesh
     long object_light_set;
     float object_light[3];
     long object_shade;          // (h3_fpshade) object_sh holds the light's spherical harmonics
+    float shadow_light[3];                                  // (xr_shadows.h)
     float object_sh[3][9];
     float object_light_boost;   // what the game's minimum (light_scale) multiplied the light by (1: none)
     long first_person;          // drawn in the first-person pass (c_player_view::render_first_person)
@@ -807,6 +808,26 @@ static void port_xbox_object_add_lights(float light[3], float sh[3][9], const fl
         const float value = sh[channel][0] / (2.0f * port_xbox_object_scale0);
         light[channel] = port_xbox_gamma(value < most ? value : most);
     }
+}
+
+// The way to the light an object throws its shadow from (port/xbox/render/xr_shadows.h): the first band of its harmonics, green the
+// most as the eye has it, and never flatter than a shadow of two and a half times its height. Zeros: its light comes from all around.
+extern "C" int xr_shadow_marking;
+static void port_xbox_object_shadow_light(const float sh[3][9], float out[3])
+{
+    const float middle = 0.3f * sh[0][0] + 0.59f * sh[1][0] + 0.11f * sh[2][0];
+    const float x = -(0.3f * sh[0][3] + 0.59f * sh[1][3] + 0.11f * sh[2][3]);
+    const float y = -(0.3f * sh[0][1] + 0.59f * sh[1][1] + 0.11f * sh[2][1]);
+    const float z = 0.3f * sh[0][2] + 0.59f * sh[1][2] + 0.11f * sh[2][2];
+    const float length = sqrtf(x * x + y * y + z * z);
+    // (a single light's first band is 1.73 times its middle)
+    if (!(middle > 1.0e-6f) || !(length > 0.3f * middle))
+        return;
+    const float up = z / length > 0.4f ? z / length : 0.4f;
+    const float inverse = 1.0f / sqrtf((x * x + y * y) / (length * length) + up * up);
+    out[0] = x / length * inverse;
+    out[1] = y / length * inverse;
+    out[2] = up * inverse;
 }
 
 static bool port_xbox_object_light_compute(float light[3], float sh[3][9], float *boost, bool first_person)
@@ -2394,6 +2415,9 @@ static void port_xbox_render_mesh_part(const s_mesh *mesh, const s_part *part, i
         draw.object_light_set = port_xbox_object_light(draw.object_light, draw.object_sh, &draw.object_light_boost,
             g_render_first_person_active != 0) ? 1 : 0;
         draw.object_shade = draw.object_light_set;
+        // (before the dynamic lights: a shadow does not turn with a muzzle's flash)
+        if (xr_shadow_marking && draw.object_light_set && g_render_first_person_active == 0)
+            port_xbox_object_shadow_light(draw.object_sh, draw.shadow_light);
         if (port_xbox_light_count > 0 && draw.object_light_set && draw.nodes)
         {
             const float place[3] = { draw.nodes[3], draw.nodes[7], draw.nodes[11] };

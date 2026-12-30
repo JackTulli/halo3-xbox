@@ -222,6 +222,8 @@ struct xr_game_mesh
 	they face (xr_game.c, "shading"); what the game's minimum (light_scale) multiplied the light by (1: nothing); and
 	whether the part is drawn in the first-person pass (the player's weapon and arms) */
 	long object_shade;
+	/* (xr_shadows.h) the way to the light it throws its shadow from, one long; zeros: it throws none */
+	float shadow_light[3];
 	float object_sh[3][9];
 	float object_light_boost;
 	long first_person;
@@ -265,6 +267,11 @@ void xr_game_set_map(const char *name);
 a cutscene may have its own), and view: the exposure itself and the glows' (NULL: not known, all go by the first).
 Before the view's meshes */
 void xr_game_shot_exposure(float stops, const float view[2]);
+/* The optional stencil shadows (xr_shadows.h): before the view's meshes (on: with them, if they are wanted); after its opaque
+ones; and the player's own body, which is written down and not drawn between (1) and (0): (1) returns 0 when there is no need */
+void xr_game_shadows_view(int on);
+void xr_game_shadows(void);
+int xr_game_shadow_only(int on);
 /* The view's dynamic lights over the level (xr_lights.h), one after the other after xr_game_shot_exposure: where, its colour
 at its middle (radiance in the view's exposure, as the engine's shaders have it), how far off half of that is seen, and
 (slope: a cone's, across it to where half is seen; 0: it shines all round) which way. NULL: none, a new view. Returns 0 when

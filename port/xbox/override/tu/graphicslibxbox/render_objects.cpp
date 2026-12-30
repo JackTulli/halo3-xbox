@@ -2621,6 +2621,8 @@ extern "C" void nx_log_quiet(const char *text);
 extern "C" float port_xbox_exposure_stops;
 extern "C" const simple_light *port_xbox_lights;        // (render_mesh.cpp)
 extern "C" long port_xbox_light_count;
+extern "C" void xr_game_shadows_view(int on);
+extern "C" void xr_game_shadows(void);
 extern "C" int xr_game_light(const float position[3], const float color[3], float half, const float ahead[3], float slope);
 float render_player_view_compute_exposure(c_camera_fx_values *camera_fx_values);
 struct render_screen_flash { long type; float intensity; real_argb_color color; };   // (player_effects.cpp)
@@ -2828,6 +2830,7 @@ void c_player_view::render()
     // KEPT: the list of dynamic lights, for render_mesh.cpp's hook. The game gives them the glows' exposure over the view's
     // (render_player_view_compute_exposure_multiplier). Out of the view again, whose own users of it are the Xbox 360's shaders.
     port_xbox_light_count = 0;
+    xr_game_shadows_view(!game_is_ui_shell());
     xr_game_light(NULL, NULL, 0.0f, NULL, 0.0f);
     static long dynamic_lights = -1;
     if (dynamic_lights < 0)
@@ -2953,8 +2956,12 @@ void c_player_view::render()
         // NV2A renderer leaves out for the surfaces it drew at their albedo; what has no albedo shader is drawn here.
         // (Its particles and decals go to the shadow device.)
         render_static_lighting();
+#ifdef PORT_XBOX_RENDER
+        // the optional stencil shadows of the objects, over the opaque level (port/xbox/render/xr_shadows.h)
+        xr_game_shadows();
+#endif
 #ifndef PORT_XBOX_RENDER
-        // DROPPED: the lightmap shadows (NO SHADOWS for now), and the dynamic lights' passes over the lit buffers
+        // DROPPED: the lightmap shadows (the console has those above), and the dynamic lights' passes over the lit buffers
         player_view_render_lightmap_shadows(this);
         D3DSurface *surface0 = render_objects_get_hdr_surface();
         D3DSurface *surface1 = render_objects_get_hdr_surface();

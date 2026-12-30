@@ -397,6 +397,19 @@ this has moved */
 unsigned long xr_state_node_table_writes(void);
 void xr_state_blend(int blend);
 void xr_state_depth(int mode);
+/* the stencil, for the optional shadows (xr_shadows.h): the opaque draws' marks, 0x80 a pixel of an object and 0 one of the
+level; a volume's far sides counted up and near sides down in the low seven bits where they lie behind a pixel of the level (no
+colour written); and drawing only where the count is not nothing */
+enum xr_stencil
+{
+	XR_STENCIL_OFF,
+	XR_STENCIL_MARK_LEVEL,
+	XR_STENCIL_MARK_OBJECT,
+	XR_STENCIL_COUNT_UP,
+	XR_STENCIL_COUNT_DOWN,
+	XR_STENCIL_WHERE_COUNTED
+};
+void xr_state_stencil(int mode);
 void xr_state_cull(int cull);
 /* pixels whose alpha is below reference (0 to 255) are not drawn; -1: off */
 void xr_state_alpha_test(long reference);
@@ -639,6 +652,9 @@ struct xr_mesh
 	long alpha_test;                    /* the reference, 0 to 255; -1 off */
 	int depth;                          /* xr_depth_mode */
 	int cull;                           /* xr_cull */
+	/* (xr_shadows.h) no part of the level; and one that throws a shadow, with the way to its light */
+	int object, caster;
+	float caster_light[3];
 	/* a part of the level: the view's dynamic lights are laid over it (xr_lights.h), its own colour times this; not with
 	light_takes 0 */
 	int light_takes;
@@ -731,6 +747,13 @@ struct xr_light
 };
 extern struct xr_light xr_lights[XR_LIGHTS];
 extern int xr_light_count;
+/* (xr_shadows.h) whether the view's opaque meshes mark the stencil now; a part that throws a shadow; whether shadows are wanted;
+a map was loaded; and since the last call: the parts drawn, their triangles, the tables made, the parts left out */
+extern int xr_shadow_marking;
+void xr_shadows_note(const struct xr_mesh *mesh);
+int xr_shadows_on(void);
+void xr_shadows_chosen(void);
+void xr_shadow_statistics(unsigned long *drawn, unsigned long *triangles, unsigned long *builds, unsigned long *dropped);
 /* the parts a light was laid over, the triangles, and those that faced away, since this was last called */
 void xr_mesh_light_statistics(unsigned long *parts, unsigned long *triangles, unsigned long *away);
 /* the eye of a view and projection; 0: it has none (then eye is 0, 0, 0) */

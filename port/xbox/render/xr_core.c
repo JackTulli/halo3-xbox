@@ -162,7 +162,7 @@ static struct
 	unsigned long program;
 	unsigned long blend;
 	unsigned long depth;
-	unsigned long cull;
+	unsigned long cull, stencil;
 	unsigned long alpha_test;
 	unsigned long combine;
 	unsigned long stage_program;
@@ -220,7 +220,7 @@ static unsigned long brightened(unsigned long outputs)
 static void forget_state(void)
 {
 	memset(&state, 0, sizeof(state));
-	state.program = state.blend = state.depth = state.cull = state.alpha_test = state.combine = UNKNOWN;
+	state.program = state.blend = state.depth = state.cull = state.alpha_test = state.combine = state.stencil = UNKNOWN;
 	state.stage_program = UNKNOWN;
 	memset(state.stage, 0xfe, sizeof(state.stage));
 	memset(state.array_format, 0xfe, sizeof(state.array_format));
@@ -518,6 +518,38 @@ void xr_state_depth(int mode)
 	p = xr_push1(p, NV097_SET_DEPTH_TEST_ENABLE, mode != XR_DEPTH_OFF);
 	if (mode != XR_DEPTH_OFF)
 		p = xr_push1(p, NV097_SET_DEPTH_MASK, mode == XR_DEPTH_READ_WRITE);
+	xr_push_end(p);
+}
+
+void xr_state_stencil(int mode)
+{
+	/* the colour's mask, the stencil's, the function, its reference, its mask, and what a fail of the depth and a pass do:
+	keep 0x1E00, replace 0x1E01, count up 0x8507 and down 0x8508 (past the end they begin again) */
+	static const unsigned long modes[6][7] =
+	{
+		{ 0x01010101UL, 0xFFUL, 0x0207UL, 0x00UL, 0xFFUL, 0x1E00UL, 0x1E00UL },
+		{ 0x01010101UL, 0xFFUL, 0x0207UL, 0x00UL, 0xFFUL, 0x1E00UL, 0x1E01UL },
+		{ 0x01010101UL, 0xFFUL, 0x0207UL, 0x80UL, 0xFFUL, 0x1E00UL, 0x1E01UL },
+		{ 0x00000000UL, 0x7FUL, 0x0202UL, 0x00UL, 0x80UL, 0x8507UL, 0x1E00UL },
+		{ 0x00000000UL, 0x7FUL, 0x0202UL, 0x00UL, 0x80UL, 0x8508UL, 0x1E00UL },
+		{ 0x01010101UL, 0x00UL, 0x0205UL, 0x00UL, 0x7FUL, 0x1E00UL, 0x1E00UL },
+	};
+	const unsigned long *now = modes[mode];
+	unsigned long *p;
+
+	if (state.stencil == (unsigned long)mode)
+		return;
+	state.stencil = (unsigned long)mode;
+	p = xr_push_begin(20);
+	p = xr_push1(p, NV097_SET_STENCIL_TEST_ENABLE, mode != XR_STENCIL_OFF);
+	p = xr_push1(p, NV097_SET_COLOR_MASK, now[0]);
+	p = xr_push1(p, NV097_SET_STENCIL_MASK, now[1]);
+	p = xr_push1(p, NV097_SET_STENCIL_FUNC, now[2]);
+	p = xr_push1(p, NV097_SET_STENCIL_FUNC_REF, now[3]);
+	p = xr_push1(p, NV097_SET_STENCIL_FUNC_MASK, now[4]);
+	p = xr_push1(p, NV097_SET_STENCIL_OP_FAIL, 0x1E00UL);
+	p = xr_push1(p, NV097_SET_STENCIL_OP_ZFAIL, now[5]);
+	p = xr_push1(p, NV097_SET_STENCIL_OP_ZPASS, now[6]);
 	xr_push_end(p);
 }
 
@@ -1433,6 +1465,7 @@ static void push_target(void)
 	p = xr_push1(p, NV097_SET_DEPTH_FUNC, xr_depth_reversed() ? 0x0206 : 0x0203);
 	p = xr_push1(p, NV097_SET_DEPTH_TEST_ENABLE, 0);
 	p = xr_push1(p, NV097_SET_STENCIL_TEST_ENABLE, 0);
+	state.stencil = UNKNOWN;     /* (off with it; its other words go out with the next mode) */
 	p = xr_push1(p, NV097_SET_SURFACE_FORMAT, SURFACE_FORMAT_LINEAR_A8R8G8B8_Z24S8);
 	xr_push_end(p);
 	state.depth = XR_DEPTH_OFF;
