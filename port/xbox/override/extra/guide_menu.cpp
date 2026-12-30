@@ -125,6 +125,8 @@ c_gui_text_widget *first_text(c_gui_widget *widget)
 void text_set(c_gui_widget *widget, const wchar_t *string)
 {
     c_gui_text_widget *text = (c_gui_text_widget *)widget;
+    if (text)
+        text->definition.string_list = NONE; // (or it takes its definition's words again at each update: the line flickers)
     if (text && wcscmp(text->get_text() ? text->get_text() : L"", string) != 0)
         text->set_text(string);
 }
@@ -281,8 +283,10 @@ private:
         for (c_gui_widget *item = gui_widget_find_child_by_name(items, _gui_list_item_widget); item;
              item = gui_widget_get_next_list_item(item, true)) {
             const long index = item->get_element_handle();
+            // (the lists' skin has no look for a row that is off: it lights up as the chosen one does. Those rows stay on,
+            // and nx_liveui.c neither offers nor does what they cannot)
             if (index >= 0 && index < m_item_count)
-                item->set_enabled(m_items[index].enabled != 0);
+                item->set_enabled(m_items[index].enabled || m_page != NX_LIVEUI_PAGE_HOME);
         }
     }
 
@@ -300,8 +304,8 @@ private:
             widen(text, 320, s_view.subtitle);
             length = wcslen(text);
             if (length && s_view.notice[0]) {
-                text[length++] = L'\n';
-                text[length++] = L'\n';
+                text[length++] = L'\r';
+                text[length++] = L'\r';
             }
         }
         widen(text + length, 352 - length, s_view.notice);

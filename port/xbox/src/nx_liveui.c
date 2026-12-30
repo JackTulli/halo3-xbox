@@ -633,7 +633,8 @@ static void build_items(void)
 	default:
 		break;
 	}
-	/* the chosen item again (one that cannot be used just now too), else the nearest enabled one */
+	/* the chosen item again (one that cannot be used just now too), else the nearest: on the first page, whose menu passes
+	over what cannot be used, the nearest that can */
 	for (i = 0; i < ui.item_count; i++)
 	{
 		if (ui.actions[i] == ui.selected_action && ui.args[i] == ui.selected_arg)
@@ -648,7 +649,7 @@ static void build_items(void)
 			ui.selection = ui.item_count - 1;
 		if (ui.selection < 0)
 			ui.selection = 0;
-		for (i = 0; i < ui.item_count && ui.item_count && !ui.items[ui.selection].enabled; i++)
+		for (i = 0; ui.page == NX_LIVEUI_PAGE_HOME && i < ui.item_count && !ui.items[ui.selection].enabled; i++)
 			ui.selection = (ui.selection + 1) % ui.item_count;
 	}
 	if (ui.item_count)
@@ -2314,9 +2315,10 @@ int nx_liveui_view(struct nx_liveui_view *view)
 		{
 			const int ask = ui.page == NX_LIVEUI_PAGE_CONFIRM || ui.page == NX_LIVEUI_PAGE_REMOVE;
 
-			hint_set(view, NX_LIVEUI_BUTTON_A, ui.page == NX_LIVEUI_PAGE_MESSAGE ? "OK" : ask ? "Confirm" :
-				ui.selected_action == ACT_INVITE ? "Invite" : hint && ui.selected_action == ACT_SIGN_IN ? hint :
-				"Select");
+			if (ui.item_count && ui.items[ui.selection].enabled)
+				hint_set(view, NX_LIVEUI_BUTTON_A, ui.page == NX_LIVEUI_PAGE_MESSAGE ? "OK" : ask ? "Confirm" :
+					ui.selected_action == ACT_INVITE ? "Invite" : hint && ui.selected_action == ACT_SIGN_IN ? hint :
+					"Select");
 			if (ui.page != NX_LIVEUI_PAGE_MESSAGE)
 				hint_set(view, NX_LIVEUI_BUTTON_B, ask ? "Cancel" : "Back");
 			if (x_hint())
