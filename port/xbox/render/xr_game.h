@@ -88,6 +88,10 @@ void xr_game_draw_screen(long primitive, const void *vertices, long vertex_count
 xr_game_set_chud_colors's; the alpha the texture's times the vertices') */
 #define XR_GAME_SHADER_CHUD_SIMPLE 1001
 void xr_game_set_chud_colors(const float colors[3][3]);
+/* (build 111; the game's own 63, a player's emblem: the draw's texture is its background) the next one's foreground
+texture, its colours (background, foreground, second foreground) and its emblem_info's flags (xr_emblem.h) */
+#define XR_GAME_SHADER_EMBLEM 63
+void xr_game_set_emblem(const void *foreground_header, const float colors[3][3], long flags);
 /* (build 108) A round counter (the HUD's shader 1 over ui\\chud\\bitmaps\\ballistic_meters): each round of the picture
 has a number, 0 for the first. The converter (h3x_meters.py) stores the picture as 8-bit indices with, in its last
 rows, what each index is (number, green, alpha), and this draws it through a palette made for the amount: the rounds
@@ -240,7 +244,12 @@ struct xr_game_mesh
 	long shine_set, shine_mask, shine_visor;
 	long skin;                    /* (after build 108) a face or an arm: no hard edge anywhere on it */
 	float shine_mirror[2][3], shine_light[3], shine_rough;
+	/* (build 111) active camouflage: how far it is in (0: none), over the body, which is drawn first as any other while
+	it is under 1 */
+	float camo;
 };
+/* an object of this view that will be drawn with it: its bounding sphere in the world; before the first of them is drawn */
+void xr_game_camo_object(const float sphere[4], int first_person);
 
 void xr_game_draw_mesh(const struct xr_game_mesh *mesh);
 /* (build 87) the map now loaded (its header's name: deadlock, guardian, ...), for the sky dome's colours */

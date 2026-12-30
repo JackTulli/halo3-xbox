@@ -556,6 +556,7 @@ int xr_texture_mean_color(const struct xr_texture *texture, float mean[3]);
 /* once a frame, before the draws: applies what the game's pager reported */
 void xr_bitmap_frame_begin(void);
 void xr_texture_cache_usage(unsigned long *bytes, unsigned long *count, unsigned long *evictions);
+unsigned long xr_texture_cache_bytes(void);
 
 /* ---------- meshes (xr_mesh.c) */
 
@@ -565,6 +566,14 @@ enum xr_mesh_kind
 	XR_MESH_RIGID,     /* both as unsigned 16-bit numbers; one node */
 	XR_MESH_SKINNED,   /* as rigid, with four node numbers and four weights a vertex */
 	XR_MESH_KIND_COUNT
+};
+
+/* (build 111) active camouflage: a copy of the picture (its left top corner on the screen, and its texels a pixel, across
+and down), and how far the camouflage is in, 0 to 1 */
+struct xr_camo
+{
+	const struct xr_texture *picture;
+	float corner[2], scale[2], amount;
 };
 
 /* One draw of a mesh's triangles, with one texture. The vertices are read by
@@ -717,6 +726,9 @@ struct xr_mesh
 	int skin;
 	float shine_mirror[2][3], shine_light[3], shine_way[3], shine_rough;
 	int lamp;                     /* (xr_lamps.h) not the part but a dynamic light over it: its number, from 1 */
+	/* (build 111; rigid and skinned) nothing but the picture behind it, shifted by the way its surface faces
+	(xr_camo.h); no texture, light or colour of the above. NULL: not one */
+	const struct xr_camo *camo;
 };
 
 /* (build 98) the view's dynamic lights, the strongest first (xr_game_lights): where, the colour in the display's terms
@@ -813,6 +825,13 @@ so that it is sent only when another was in force; the two constant colours (0xA
 every stage) are sent every time. */
 void xr_state_combiners(unsigned long id, unsigned long count, const unsigned long (*stages)[4], unsigned long final0,
 	unsigned long final1);
+/* (build 111) pixel stages, as xr_state_combiners has them, and each one's two constant colours */
+struct xr_stage_setup
+{
+	unsigned long count, stages[8][4], factors[2][8], final0, final1;
+};
+#define XR_OWN_COMBINERS 0x6100UL
+void xr_state_combiners_own(const struct xr_stage_setup *setup);
 void xr_state_combiner_factors(unsigned long factor0, unsigned long factor1);
 /* (h3_terrain.py) a terrain's combiners (xr_core.c has what they do): pass 0 the first pass with the weights, 1 the
 second; factors: each of the eight stages' two constant colours (0xAARRGGBB), sent when they changed */

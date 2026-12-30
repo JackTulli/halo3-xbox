@@ -637,10 +637,10 @@ bool parse_xml_controller_setting(c_gui_screen_widget *screen, wchar_t *buffer, 
     {
         static const wchar_t *const about[4] =
         {
-            L"Current Setting: Halo 2. X reloads both of your weapons, holding Y picks up a second one, Black switches grenades and White uses equipment.",
-            L"Current Setting: Halo 2 Southpaw. Halo 2's controls with the triggers swapped for the left-handed.",
-            L"Current Setting: Halo 2 Boxer. Halo 2's controls, but you pull the left trigger to melee attack. B throws grenades.",
-            L"Current Setting: Halo 2 Green Thumb. Halo 2's controls, but you press the right stick to melee attack. B zooms.",
+            L"Halo 2. X reloads both of your weapons, holding Y picks up a second one, Black switches grenades and White uses equipment.",
+            L"Halo 2 Southpaw. Halo 2's controls with the triggers swapped for the left-handed.",
+            L"Halo 2 Boxer. Halo 2's controls, but you pull the left trigger to melee attack. B throws grenades.",
+            L"Halo 2 Green Thumb. Halo 2's controls, but you press the right stick to melee attack. B zooms.",
         };
         ustrnzcpy(buffer, about[value - 6], buffer_length > 1024 ? 1024 : buffer_length);
         return true;

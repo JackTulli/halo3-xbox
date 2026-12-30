@@ -255,6 +255,11 @@ int xr_texture_cache_start(unsigned long bytes)
 	return 1;
 }
 
+unsigned long xr_texture_cache_bytes(void)
+{
+	return cache.bytes;
+}
+
 void xr_texture_cache_usage(unsigned long *bytes, unsigned long *count, unsigned long *evictions)
 {
 	*bytes = cache.used;

@@ -341,13 +341,13 @@ static BOOL transfer(HANDLE file, void *buffer, DWORD bytes, DWORD *done, OVERLA
 	/* IO GUARD (nx_pager.c xbox_pager_io_begin): bytes in the pager's addresses are kept in their frames until the
 	drive is done; an overlapped transfer is waited for here (it completes as it would have: the kernel sets its
 	event and queues its completion port's packet) */
-	kept = xbox_pager_io_begin(buffer, bytes, !write);
 	if (overlapped)
 	{
 		LARGE_INTEGER offset;
 		HANDLE event = (HANDLE)((ULONG_PTR)overlapped->hEvent & ~(ULONG_PTR)1);
 		void *context = ((ULONG_PTR)overlapped->hEvent & 1) ? NULL : overlapped;
 
+		kept = xbox_pager_io_begin(buffer, bytes, !write);
 		offset.LowPart = overlapped->Offset;
 		offset.HighPart = (LONG)overlapped->OffsetHigh;
 		overlapped->Internal = (ULONG_PTR)STATUS_PENDING;
@@ -385,32 +385,61 @@ static BOOL transfer(HANDLE file, void *buffer, DWORD bytes, DWORD *done, OVERLA
 		return FALSE;
 	}
 	{
+		/* In pieces no larger than the engine's own transfers (async_helpers.cpp): a campaign save is one call of
+		eight megabytes, more pages than the pager can keep in memory at 64 MB. Not kept, the kernel locked pages that
+		were out: each such lock counts on the entry of physical page 0, which was read-only in the end, and the USB
+		driver's next interrupt, whose table is in that page, stopped the console. */
+		enum { PIECE = 0x20000 };
+		DWORD moved = 0, piece;
 		IO_STATUS_BLOCK io;
 
-		if (write)
-			status = NtWriteFile(file, NULL, NULL, NULL, &io, buffer, bytes, NULL);
-		else
-			status = NtReadFile(file, NULL, NULL, NULL, &io, buffer, bytes, NULL);
-		if (status == STATUS_PENDING)
+		do
 		{
-			NtWaitForSingleObject(file, FALSE, NULL);
-			status = io.Status;
-		}
-		if (kept)
-			xbox_pager_io_end(buffer, bytes, !write);
-		if (!write)
-			xbox_mirror_note_read(buffer, bytes, 0);
+			void *at = (char *)buffer + moved;
+
+			piece = bytes - moved > PIECE ? PIECE : bytes - moved;
+			kept = xbox_pager_io_begin(at, piece, !write);
+			io.Information = 0;
+			if (write)
+				status = NtWriteFile(file, NULL, NULL, NULL, &io, at, piece, NULL);
+			else
+				status = NtReadFile(file, NULL, NULL, NULL, &io, at, piece, NULL);
+			if (status == STATUS_PENDING)
+			{
+				NtWaitForSingleObject(file, FALSE, NULL);
+				status = io.Status;
+			}
+			if (kept)
+				xbox_pager_io_end(at, piece, !write);
+			if (!write)
+				xbox_mirror_note_read(at, piece, 0);
+			if (!NT_SUCCESS(status))
+				break;
+			moved += (DWORD)io.Information;
+		} while (moved < bytes && io.Information == piece);
+		if (done)
+			*done = moved;
 		if (NT_SUCCESS(status))
-		{
-			if (done)
-				*done = (DWORD)io.Information;
 			return TRUE;
-		}
 		if (status == STATUS_END_OF_FILE && !write)
 			return TRUE;
 		set_error_from_status(status);
 		return FALSE;
 	}
+}
+
+/* a line for a transfer that failed (the first 16): the game takes most of them in silence, and one lost piece of a
+checkpoint starts the level again */
+static void transfer_failed(const char *what, DWORD bytes, DWORD done, DWORD error)
+{
+	static LONG failures;
+	char text[160];
+
+	if (InterlockedIncrement(&failures) > 16)
+		return;
+	snprintf(text, sizeof(text), "halo3-xbox: file: a %s of %lu bytes FAILED (error %lu, %lu bytes done)\n", what,
+		(unsigned long)bytes, (unsigned long)error, (unsigned long)done);
+	nx_log_quiet(text);
 }
 
 BOOL port_xbox_ReadFile(HANDLE file, void *buffer, DWORD bytes, DWORD *read, OVERLAPPED *overlapped)
@@ -427,6 +456,8 @@ BOOL port_xbox_ReadFile(HANDLE file, void *buffer, DWORD bytes, DWORD *read, OVE
 
 		ok = transfer(file, buffer, bytes, &done, overlapped, 0);
 		error = GetLastError();
+		if (!ok && error != WIN32_ERROR_IO_PENDING)
+			transfer_failed("read", bytes, done, error);
 		xbox_stall_file(overlapped ? "ReadFile (started)" : "ReadFile", file, bytes, started);
 		SetLastError(error);
 	}
@@ -454,6 +485,8 @@ BOOL port_xbox_WriteFile(HANDLE file, const void *buffer, DWORD bytes, DWORD *wr
 		const BOOL ok = transfer(file, (void *)source, bytes, written, overlapped, 1);
 		const DWORD error = GetLastError();
 
+		if (!ok && error != WIN32_ERROR_IO_PENDING)
+			transfer_failed("write", bytes, written ? *written : 0, error);
 		xbox_stall_file(overlapped ? "WriteFile (started)" : "WriteFile", file, bytes, started);
 		SetLastError(error);
 		return ok;

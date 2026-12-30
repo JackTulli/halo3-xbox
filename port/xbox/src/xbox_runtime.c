@@ -956,6 +956,19 @@ unsigned long xbox_signin_controller(unsigned long controller)
 	return changed;
 }
 
+/* Where to save. The hard disk is the console's one content device (port/sdk/kernel/content.c), so it is chosen at once,
+as the guide does with one device. This was a stub that returned success and named no device: the game took that for no
+storage at all, so it kept no campaign, film or game type of the player's, and asked for a device over and over. */
+unsigned long XShowDeviceSelectorUI(unsigned long user, unsigned long type, unsigned long flags, unsigned long long bytes,
+	unsigned long *device, void *overlapped)
+{
+	(void)user; (void)type; (void)flags; (void)bytes; (void)overlapped;
+	if (!device)
+		return 87;                                     /* ERROR_INVALID_PARAMETER */
+	*device = 1;                                       /* PORT_CONTENT_DEVICE_HARD_DRIVE (content.h) */
+	return 0;
+}
+
 int port_live_enabled(void);                           /* port/sdk/online/live.h */
 
 unsigned long XShowSigninUI(unsigned long panes, unsigned long flags)

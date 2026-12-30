@@ -23,7 +23,8 @@ controllers lack), guide_showing, guide_controller and
 guide_controller_lost are called by port/sdk/xam/xam.c XamInputGetState,
 which also hides the controllers from the game while it shows; opening and
 closing post XN_SYS_UI (port_xam_guide_begin / _end), sign-ins
-XN_SYS_SIGNINCHANGED.
+XN_SYS_SIGNINCHANGED. Its keyboard is the guide's too: XShowKeyboardUI, by
+which the game asks for a service tag or a name.
 
 Threads: the main loop (the controllers), the Live worker (the server's
 answers: connect_done), the render thread (the view, once a frame). One lock
@@ -94,6 +95,16 @@ enum
 
 enum { DIR_NONE, DIR_UP, DIR_DOWN, DIR_LEFT, DIR_RIGHT };
 
+/* the Xbox 360's XOVERLAPPED */
+struct xoverlapped
+{
+	volatile unsigned long result;     /* ERROR_IO_PENDING until it is done */
+	unsigned long high, context;
+	HANDLE event;
+	void *routine;                      /* (the game gives none) */
+	unsigned long routine_context, extended_error;
+};
+
 struct account
 {
 	char gamertag[32];
@@ -125,8 +136,14 @@ static struct
 	int message_back;                   /* a message's OK: the page it returns to */
 
 	/* the keyboard */
-	char entry[NX_LIVEUI_GAMERTAG_MAX + 1];
-	int caps, key, goal_column;
+	char entry[NX_LIVEUI_TEXT_MAX + 1];
+	int limit, caps, key, goal_column;
+	/* the game's question (XShowKeyboardUI): where its answer goes; no overlapped: the entry is a gamertag */
+	struct xoverlapped *asked;
+	unsigned short *asked_result;
+	unsigned long asked_capacity;
+	int asked_tag, marked;              /* a service tag; the text is marked, and typing replaces it */
+	char asked_title[48], asked_text[96];
 
 	/* waiting for the server */
 	char working[96];
@@ -570,15 +587,60 @@ static void message(int kind, const char *text, int back)
 
 /* ---------- opening and closing */
 
-static void close_locked(void)
+static void show_locked(unsigned long user)
 {
+	ui.showing = 1;
+	ui.user = user;
+	ui.for_signin = 0;
+	ui.close_at_us = 0;
+	ui.shown_us = now_us();
+	ui.last_buttons = 0xFFFF;           /* what is held now (the BACK and START that opened it) is not a press */
+	ui.last_trigger = 0xFF;
+	ui.held_dir = DIR_NONE;
+}
+
+/* closes the screen; a question of the game's is answered: with the text typed, or that there is none */
+static void close_with(int accepted)
+{
+	struct xoverlapped *asked = ui.asked;
+
 	if (!ui.showing)
 		return;
 	ui.showing = 0;
 	ui.for_signin = 0;
 	ui.close_at_us = 0;
+	ui.asked = NULL;
+	if (asked && accepted)
+	{
+		unsigned long i;
+
+		for (i = 0; i + 1 < ui.asked_capacity && ui.entry[i]; i++)
+			ui.asked_result[i] = (unsigned char)ui.entry[i];
+		ui.asked_result[i] = 0;
+	}
 	port_xam_guide_end();
-	log_line("closed");
+	if (asked)
+	{
+		/* (its event first read: the game may take the XOVERLAPPED back as soon as the result is there) */
+		const HANDLE event = asked->event;
+		char text[NX_LIVEUI_TEXT_MAX + 64];
+
+		snprintf(text, sizeof(text), "the game's question: %s%s", accepted ? "answered with " : "cancelled",
+			accepted ? ui.entry : "");
+		asked->high = 0;
+		asked->extended_error = accepted ? 0 : 0x800704C7UL;
+		__atomic_store_n(&asked->result, accepted ? 0UL : (unsigned long)ERROR_CANCELLED, __ATOMIC_RELEASE);
+		if (event)
+			SetEvent(event);
+		log_line(text);
+	}
+	else
+		log_line("closed");
+}
+
+static void close_locked(void)
+{
+	close_with(0);
 }
 
 /* (no lock: reads the accounts' files) */
@@ -596,16 +658,10 @@ static int open_screen(unsigned long user, int for_signin)
 		char text[96];
 
 		opened = 1;
-		ui.showing = 1;
-		ui.user = user;
+		show_locked(user);
 		ui.for_signin = for_signin;
-		ui.close_at_us = 0;
-		ui.shown_us = now_us();
 		memcpy(ui.accounts, list, sizeof(list));
 		ui.account_count = count;
-		ui.last_buttons = 0xFFFF;           /* what is held now (the BACK and START that opened it) is not a press */
-		ui.last_trigger = 0xFF;
-		ui.held_dir = DIR_NONE;
 		ui.notice[0] = 0;
 		ui.notice_kind = NX_LIVEUI_NOTE_NONE;
 		if (for_signin && player_status(user) == NX_LIVEUI_STATUS_SIGNED_OUT)
@@ -953,11 +1009,16 @@ static void keyboard_move(int dir)
 
 static void entry_add(char c)
 {
-	int n = (int)strlen(ui.entry);
+	int n;
 
-	if (n >= NX_LIVEUI_GAMERTAG_MAX)
+	if (ui.marked)
+		ui.entry[0] = 0;
+	ui.marked = 0;
+	n = (int)strlen(ui.entry);
+	if (n >= ui.limit)
 	{
-		notice(NX_LIVEUI_NOTE_INFO, "A gamertag has at most 15 characters.");
+		notice(NX_LIVEUI_NOTE_INFO, ui.asked ? "There is no more room. X deletes a character." :
+			"A gamertag has at most 15 characters.");
 		return;
 	}
 	if (c == ' ' && (n == 0 || ui.entry[n - 1] == ' '))
@@ -967,21 +1028,21 @@ static void entry_add(char c)
 	ui.entry[n] = c;
 	ui.entry[n + 1] = 0;
 	/* a capital to start a word, small letters after it */
-	if (c != ' ')
-		ui.caps = 0;
-	else
-		ui.caps = 1;
-	if (ui.notice_kind == NX_LIVEUI_NOTE_INFO)
+	ui.caps = c == ' ' || ui.asked_tag;
+	if (ui.notice_kind == NX_LIVEUI_NOTE_INFO || ui.asked_tag)
 		ui.notice[0] = 0;
 }
 
 static void entry_delete(void)
 {
-	int n = (int)strlen(ui.entry);
+	int n = ui.marked ? 1 : (int)strlen(ui.entry);
 
 	if (n)
 		ui.entry[n - 1] = 0;
-	ui.caps = n <= 1 || ui.entry[n - 2] == ' ';
+	ui.marked = 0;
+	if (ui.notice_kind == NX_LIVEUI_NOTE_INFO || ui.asked_tag)
+		ui.notice[0] = 0;
+	ui.caps = n <= 1 || ui.entry[n - 2] == ' ' || ui.asked_tag;
 }
 
 /* what pressing A on the keyboard's DONE does: trims the name and asks to confirm */
@@ -991,6 +1052,16 @@ static void keyboard_done(void)
 
 	while (n && ui.entry[n - 1] == ' ')
 		ui.entry[--n] = 0;
+	if (ui.asked)
+	{
+		/* (c_player_profile_interface::is_service_tag_validly_formatted; the game itself refuses the reserved ones) */
+		if (ui.asked_tag && !(n == 3 && ui.entry[0] >= 'A' && ui.entry[0] <= 'Z' && ui.entry[1] >= '0' &&
+			ui.entry[1] <= '9' && ui.entry[2] >= '0' && ui.entry[2] <= '9'))
+			notice(NX_LIVEUI_NOTE_ERROR, "It must be a letter and two digits, for example A73.");
+		else
+			close_with(1);
+		return;
+	}
 	if (!n)
 	{
 		notice(NX_LIVEUI_NOTE_ERROR, "Type a gamertag first.");
@@ -1004,6 +1075,8 @@ static void keyboard_done(void)
 static void keyboard_start(void)
 {
 	ui.entry[0] = 0;
+	ui.limit = NX_LIVEUI_GAMERTAG_MAX;
+	ui.asked_tag = ui.marked = 0;
 	ui.caps = 1;
 	ui.key = 0;
 	ui.goal_column = 0;
@@ -1012,6 +1085,60 @@ static void keyboard_start(void)
 	ui.page = NX_LIVEUI_PAGE_KEYBOARD;
 	ui.page_us = now_us();
 	ui.item_count = 0;
+}
+
+#define VKBD_HIGHLIGHT_TEXT 0x20000000UL
+
+static void narrow(char *to, unsigned long size, const unsigned short *from)
+{
+	unsigned long i = 0;
+
+	for (; from && from[i] && i + 1 < size; i++)
+		to[i] = from[i] >= ' ' && from[i] < 127 ? (char)from[i] : from[i] < ' ' ? ' ' : '?';
+	to[i] = 0;
+}
+
+/* The guide's keyboard, for a text the game asks for: the same keyboard. As on the Xbox 360 it answers "pending" at
+once, and the text comes through the XOVERLAPPED when the player is done (ERROR_CANCELLED if they back out). */
+unsigned long XShowKeyboardUI(unsigned long user, unsigned long flags, const unsigned short *text,
+	const unsigned short *title, const unsigned short *description, unsigned short *result, unsigned long capacity,
+	struct xoverlapped *overlapped)
+{
+	char line[160];
+
+	if (user == 0xFF)
+		user = port_xam_last_used_controller();
+	if (user >= PLAYERS || !result || !capacity || !overlapped)
+		return ERROR_INVALID_PARAMETER;
+	lock();
+	if (ui.showing || !port_xam_guide_begin())
+	{
+		unlock();
+		return ERROR_ACCESS_DENIED;
+	}
+	show_locked(user);
+	keyboard_start();
+	ui.limit = capacity - 1 < NX_LIVEUI_TEXT_MAX ? (int)capacity - 1 : NX_LIVEUI_TEXT_MAX;
+	narrow(ui.entry, (unsigned long)ui.limit + 1, text);
+	ui.marked = ui.entry[0] && (flags & VKBD_HIGHLIGHT_TEXT);
+	ui.asked_tag = ui.limit == 3;       /* (the one text of three characters the game asks for) */
+	ui.caps = !ui.entry[0] || ui.marked || ui.asked_tag;
+	narrow(ui.asked_title, sizeof(ui.asked_title), title);
+	if (ui.asked_tag)
+		copy(ui.asked_text, sizeof(ui.asked_text), "One letter, then two digits: A73 or L18");
+	else
+		narrow(ui.asked_text, sizeof(ui.asked_text), description);
+	ui.asked_result = result;
+	ui.asked_capacity = capacity;
+	result[0] = 0;
+	overlapped->high = overlapped->extended_error = 0;
+	overlapped->result = ERROR_IO_PENDING;
+	ui.asked = overlapped;
+	snprintf(line, sizeof(line), "the game asks player %lu for a text of %d: %s (now \"%.40s\")", user + 1, ui.limit,
+		ui.asked_title, ui.entry);
+	unlock();
+	log_line(line);
+	return ERROR_IO_PENDING;
 }
 
 /* B: one page back */
@@ -1024,7 +1151,10 @@ static void back(void)
 		break;
 	case NX_LIVEUI_PAGE_KEYBOARD:
 		ui.notice[0] = 0;
-		go(NX_LIVEUI_PAGE_HOME);
+		if (ui.asked)
+			close_locked();
+		else
+			go(NX_LIVEUI_PAGE_HOME);
 		break;
 	case NX_LIVEUI_PAGE_CONFIRM:
 		ui.page = NX_LIVEUI_PAGE_KEYBOARD;
@@ -1545,8 +1675,9 @@ int nx_liveui_view(struct nx_liveui_view *view)
 			copy(view->subtitle, sizeof(view->subtitle), "The SlopBox Live accounts kept on this console");
 			break;
 		case NX_LIVEUI_PAGE_KEYBOARD:
-			copy(view->title, sizeof(view->title), "Create an account");
-			copy(view->subtitle, sizeof(view->subtitle), "Choose a gamertag: 1 to 15 letters, digits or spaces");
+			copy(view->title, sizeof(view->title), ui.asked ? ui.asked_title : "Create an account");
+			copy(view->subtitle, sizeof(view->subtitle), ui.asked ? ui.asked_text :
+				"Choose a gamertag: 1 to 15 letters, digits or spaces");
 			break;
 		case NX_LIVEUI_PAGE_CONFIRM:
 			copy(view->title, sizeof(view->title), "Create this account?");
@@ -1588,6 +1719,9 @@ int nx_liveui_view(struct nx_liveui_view *view)
 			view->items[i] = ui.items[ui.first + i];
 		view->item_count = i;
 		copy(view->entry, sizeof(view->entry), ui.entry);
+		view->limit = ui.limit;
+		view->asked = ui.asked != NULL;
+		view->marked = ui.marked;
 		view->caps = ui.caps;
 		view->key = ui.key;
 		/* the buttons' hints */

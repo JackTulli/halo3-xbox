@@ -75,8 +75,8 @@ __asm__(
 	ZERO_CXX("?port_ui_hd_text_glyph@@YAPAUD3DTexture@@IIPAUs_port_ui_hd_glyph@@PATreal_rectangle2d@@@Z")
 	/* the Guide's screens and the music player: shown at once, nothing to show (XShowSigninUI signs the waiting
 	controllers in: xbox_runtime.c) */
-	ZERO(XShowCustomMessageComposeUI) ZERO(XShowDeviceSelectorUI) ZERO(XShowFriendRequestUI) ZERO(XShowFriendsUI)
-	ZERO(XShowGamerCardUI) ZERO(XShowKeyboardUI) ZERO(XShowMessageComposeUI) ZERO(XShowPlayerReviewUI)
+	ZERO(XShowCustomMessageComposeUI) ZERO(XShowFriendRequestUI) ZERO(XShowFriendsUI)
+	ZERO(XShowGamerCardUI) ZERO(XShowMessageComposeUI) ZERO(XShowPlayerReviewUI)
 	ZERO(XEnableGuestSignin) ZERO(XMPOverrideBackgroundMusic) ZERO(XMPRestoreBackgroundMusic)
 	"\txorl %eax, %eax\n"
 	"\tret\n"

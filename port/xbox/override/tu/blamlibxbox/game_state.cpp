@@ -1501,12 +1501,15 @@ static __forceinline unsigned char game_state_saved_file_valid(long index)
 void game_state_revert(unsigned long flags)
 {
     bool reverted = false;
+    const char *stopped = "no whole snapshot in its place"; // (the port's: for the log, below)
     if (game_state_globals.active && game_state_saved_file_valid(game_state_globals.index)) {
+        stopped = "its header, options or zone set";
         s_game_state_header header;
         memcpy(&header, &game_state_globals.headers[game_state_globals.index], sizeof(header));
         if (game_state_header_valid(&header)
             && game_state_prepare_game_from_header(&header, true, false, 0)
             && game_state_header_matches(game_state_current_header(), &header)) {
+            stopped = "its bytes: the read, the checksum or the header in them";
             unsigned long base = (flags & 1) << 4;
             unsigned long load_flags = base | 32;
             bool second = ((flags >> 1) & 1) != 0;
@@ -1539,6 +1542,10 @@ void game_state_revert(unsigned long flags)
     if (!reverted) {
         main_globals.reset_map = true;
         main_globals.reset_map_parameter = false;
+        char text[160];
+        csnzprintf(text, sizeof(text), "halo3-xbox: checkpoint revert FAILED, the level starts again: %s (slot %ld)\n",
+            stopped, (long)game_state_globals.index);
+        nx_log_quiet(text);
     }
     if (g_game_state_autosave_rollback_pending)
     {

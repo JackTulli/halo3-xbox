@@ -27,6 +27,12 @@ The console's file system ignores case, as Windows does.
 #define PORT_ERROR_INSUFFICIENT_BUFFER 122UL
 
 BOOL port_xbox_FlushFileBuffers(HANDLE handle);   /* xbox_win32.c */
+/* (as the game's own calls, build/xbox.cmake: the buffers here are the game's, often in the pager's addresses, and the
+library's own two would hand them to the drive unguarded: xbox_win32.c transfer) */
+BOOL port_xbox_ReadFile(HANDLE file, void *buffer, DWORD bytes, DWORD *read, OVERLAPPED *overlapped);
+BOOL port_xbox_WriteFile(HANDLE file, const void *buffer, DWORD bytes, DWORD *written, OVERLAPPED *overlapped);
+#define ReadFile port_xbox_ReadFile
+#define WriteFile port_xbox_WriteFile
 unsigned int port_file_transfer_at(void *file, void *buffer, unsigned int bytes, unsigned long long offset,
 	int write, unsigned int *done);
 

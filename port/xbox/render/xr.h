@@ -217,6 +217,8 @@ enum xr_space
 	XR_SPACE_PIXELS
 };
 
+struct xr_stage_setup;
+
 struct xr_2d_state
 {
 	const struct xr_texture *texture;   /* NULL: none */
@@ -226,6 +228,9 @@ struct xr_2d_state
 	int address_u, address_v;           /* xr_address */
 	int space;                          /* xr_space */
 	float tint[4];                      /* red, green, blue, alpha: multiplies the vertex colours */
+	/* (build 111) a second texture at the same coordinates, for stages of the draw's own (in place of combine) */
+	const struct xr_texture *second;    /* NULL: none */
+	const struct xr_stage_setup *stages; /* (xr_internal.h) NULL: none */
 };
 
 /* no texture, alpha blended, texture * colour, linear, clamped, clip space,
