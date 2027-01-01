@@ -21,22 +21,20 @@ Xbox 360's shaders used, as the game's own processor copy of it works it out
   the scattered light           L = sun / (beta_m + beta_p) * (prefix_m *
                                 (1 + cos^2) + prefix_p * (1 - g^2) *
                                 (1 + g - 2 g cos)^-1.5) * (1 - T)
-  cos                           -(the sun light's direction . the view's); the light's own way, not
-                                the way to the sun: see toward_sun in xr_game.c (build 96)
+  cos                           -(the way the sun's light goes . the view's): 1 toward the sun
 
 and the eye sees the surface times T plus L. The port draws in the display's
 gamma (the lightmaps are baked to texel = (k / 4 * light)^(1 / 2.2):
 h3x_lightmap.py), so the scattered light goes to the display as
 (E * L / (1 - T))^(1 / 2.2), E the view's exposure (port_xbox_view_exposure,
-k / 4), and the surface fades toward it by T: that is the fog unit's linear
+k / 4 times the light gain ^ 2.2), and the surface fades toward it by T: that is the fog unit's linear
 blend in the final combiner (xr_core.c, xr_state_fog).
 
 On the GPU (programs/xr_mesh.vp, xr_mesh_terrain.vp) each vertex works out T
 and the colour: the density at the middle of the way (exact for a density
 that changes linearly; within a few percent over these heights), one
 extinction (the colours' luminance) rather than three, and the display's
-gamma as a square root over a weighted sum of the two lights, which the
-constants below scale to be exact at the view's middle. The skinned and the
+colour as a parabola over the angle's cosine. The skinned and the
 shaded programs have no room for that: their draws take one fog for the
 whole mesh, at its node (xr_fog_at, the model above as it is). The sky's
 stand-in (xr_game.c) takes the light at the end of the way in each direction.
@@ -52,7 +50,6 @@ the scattered light's brightness (1).
 
 #include "xr_internal.h"
 #include "xr_game.h"
-#include "xr_maths.h"
 
 #define LOG2E 1.44269504f
 #define GAMMA (1.0 / 2.2)
@@ -62,12 +59,14 @@ static struct
 	int active;
 	int sky_log;
 	unsigned long sky_calls;
-	float constants[XR_MESH_FOG_CONSTANTS][4];
+	float color[3][3];               /* the scattered light for the display, a parabola over the cosine: one, x, x squared */
 	/* the model, for the processor's own fog */
 	float eye[3];
 	float sun[3];                    /* the sun light's direction (unit) */
 	float bias, thickness;
 	float beta_p, beta_m;            /* the extinctions (the colours' luminance), times the density setting */
+	float sky_p[3], sky_m[3];        /* the same, a colour: the sky's */
+	float exposure;                  /* the view's, with or without fog */
 	float height_p, height_m, sea;
 	float eye_height;                /* the eye over the sea level, at least 0 */
 	double eye_p, eye_m;             /* (build 94) exp(-eye_height / each height): the same for every way of a view */
@@ -127,49 +126,69 @@ static void phases(float cosine, float *rayleigh, float *mie)
 	if (base < 1e-4f)
 		base = 1e-4f;
 	*rayleigh = 1.0f + cosine * cosine;
-	*mie = 1.0f / (base * xr_sqrtf(base));
+	*mie = (float)pow((double)base, -1.5);
 }
 
-/* the scattered light in a direction (unit), for the display: 0 to 1 a channel */
-static void light_toward(const float *direction, float *color)
+/* exposed light as the display shows it, 0 to 1. The Xbox 360's last pass takes x = 0.66943294 of it (its exposure's factor:
+render_player_view_compute_exposure), up to 1, to 1.5 x - 0.5 x^3: as it is where it is dark, white from one and a half times
+white on. Skies and the haze before them are bright enough for it to show. */
+static float shown(float linear)
 {
-	const float cosine = -(fog.sun[0] * direction[0] + fog.sun[1] * direction[1] + fog.sun[2] * direction[2]);
+	const float x = linear * 0.66943294f;
+
+	return x <= 0.0f ? 0.0f : x >= 1.0f ? 1.0f : (float)pow((double)(x * (1.5f - 0.5f * x * x)), GAMMA);
+}
+
+/* the scattered light at an angle to the sun's (its cosine), for the display: 0 to 1 a channel */
+static void light_at(float cosine, float *color)
+{
 	float rayleigh, mie;
 	int channel;
 
 	phases(cosine, &rayleigh, &mie);
 	for (channel = 0; channel < 3; channel++)
 	{
-		const float linear = fog.rayleigh[channel] * rayleigh + fog.mie[channel] * mie;
-		const float display = linear > 0.0f ? (float)xr_pow((double)linear, GAMMA) : 0.0f;
-
-		color[channel] = display > 1.0f ? 1.0f : display;
+		color[channel] = shown(fog.rayleigh[channel] * rayleigh + fog.mie[channel] * mie);
 	}
 }
 
-/* the transmittance along the way from the eye, of length distance (and direction unit), to its end */
-static float transmittance(const float *direction, float distance)
+/* the same in a direction (unit) */
+static void light_toward(const float *direction, float *color)
+{
+	light_at(-(fog.sun[0] * direction[0] + fog.sun[1] * direction[1] + fog.sun[2] * direction[2]), color);
+}
+
+/* how much air is on the way from the eye, of length distance (and direction unit): Mie's, Rayleigh's */
+static void air_on_way(const float *direction, float distance, float *mie, float *rayleigh)
 {
 	float s = distance + fog.bias, eye_height, end_height, difference, integral_p, integral_m;
 
 	s = s < 0.0f ? 0.0f : s > fog.thickness ? fog.thickness : s;
-	if (s <= 0.0f)
-		return 1.0f;
 	eye_height = fog.eye_height;
 	end_height = fog.eye[2] + direction[2] * distance - fog.sea;
 	end_height = end_height < 0.0f ? 0.0f : end_height;
 	difference = end_height - eye_height;
 	if (difference * difference > 0.001f)
 	{
-		integral_p = (float)((fog.eye_p - xr_exp(-end_height / fog.height_p)) * fog.height_p / difference * s);
-		integral_m = (float)((fog.eye_m - xr_exp(-end_height / fog.height_m)) * fog.height_m / difference * s);
+		integral_p = (float)((fog.eye_p - exp(-end_height / fog.height_p)) * fog.height_p / difference * s);
+		integral_m = (float)((fog.eye_m - exp(-end_height / fog.height_m)) * fog.height_m / difference * s);
 	}
 	else
 	{
-		integral_p = (float)xr_exp(-end_height / fog.height_p) * s;
-		integral_m = (float)xr_exp(-end_height / fog.height_m) * s;
+		integral_p = (float)exp(-end_height / fog.height_p) * s;
+		integral_m = (float)exp(-end_height / fog.height_m) * s;
 	}
-	return (float)xr_exp(-(double)(fog.beta_p * integral_p + fog.beta_m * integral_m));
+	*mie = integral_p;
+	*rayleigh = integral_m;
+}
+
+/* the transmittance along it to its end */
+static float transmittance(const float *direction, float distance)
+{
+	float mie, rayleigh;
+
+	air_on_way(direction, distance, &mie, &rayleigh);
+	return (float)exp(-(double)(fog.beta_p * mie + fog.beta_m * rayleigh));
 }
 
 static unsigned long channel_byte(float value)
@@ -207,25 +226,15 @@ static int refused_view(const char *what, const float *values, int count)
 	return 0;
 }
 
-/* (build 98) the view's eye, fog or none */
-static float view_eye[3];
-
-const float *xr_view_eye(void)
-{
-	return view_eye;
-}
-
 void xr_game_atmosphere(const float *values, int valid, const float *eye, const float *forward, float exposure)
 {
-	static const float weights[3] = { 0.2126f, 0.7152f, 0.0722f };
-	float sun_length, light, scale, a, b, rayleigh, mie, cosine;
-	float rayleigh_display[3], mie_display[3];
+	static const float side = 0.87f;
+	float sun_length, light, scale, low[3], middle[3], high[3];
 	int channel;
 
 	fog.views++;
 	fog.active = 0;
-	if (eye && all_finite(eye, 3))
-		memcpy(view_eye, eye, sizeof(view_eye));
+	fog.exposure = exposure > 0.0f && all_finite(&exposure, 1) ? exposure : 1.0f;
 	if (!fog_enabled() || !valid || !values || !eye || !forward)
 		return;
 	if (!all_finite(values, 24))
@@ -242,11 +251,14 @@ void xr_game_atmosphere(const float *values, int valid, const float *eye, const 
 	beta_m (3), beta_p (3), the Rayleigh prefix (3), the Mie prefix (3), g, sea level, beta_p's height scale,
 	beta_m's height scale */
 	sun_length = xr_sqrtf((values[3] * values[3] + values[4] * values[4] + values[5] * values[5]));
+	/* fog.sun is the way the light goes in every cosine here; the tag's vector points at the sun. (From build 84 it
+	was used as it is, and the haze was brightest away from the sun; upstream's build 96 found it on Sandtrap: the
+	game's scattering function takes the camera first and the surface second, render_lightmap_shadows.cpp) */
 	if (sun_length > 1e-6f)
 	{
-		fog.sun[0] = values[3] / sun_length;
-		fog.sun[1] = values[4] / sun_length;
-		fog.sun[2] = values[5] / sun_length;
+		fog.sun[0] = -values[3] / sun_length;
+		fog.sun[1] = -values[4] / sun_length;
+		fog.sun[2] = -values[5] / sun_length;
 	}
 	else
 	{
@@ -254,19 +266,14 @@ void xr_game_atmosphere(const float *values, int valid, const float *eye, const 
 		fog.sun[1] = 0.0f;
 		fog.sun[2] = -1.0f;
 	}
-	/* (build 96) fog.sun is the way the light goes in every cosine here; the tag's vector points at the sun, so a
-	level that asks for the original's haze (brightest toward the sun) has it turned round: xr_game.c's table */
-	if (xr_game_level_fog_toward_sun())
-		for (channel = 0; channel < 3; channel++)
-			fog.sun[channel] = -fog.sun[channel];
 	fog.bias = values[6];
 	fog.thickness = values[7] > 0.1f ? values[7] : 0.1f;
 	fog.g = values[20] < 0.0f ? 0.0f : values[20] > 0.95f ? 0.95f : values[20];
 	fog.sea = values[21];
 	fog.height_p = values[22] > 0.01f ? values[22] : 0.01f;
 	fog.height_m = values[23] > 0.01f ? values[23] : 0.01f;
-	fog.beta_m = luminance(values + 8) * density_setting() * xr_game_level_fog_density();
-	fog.beta_p = luminance(values + 11) * density_setting() * xr_game_level_fog_density();
+	fog.beta_m = luminance(values + 8) * density_setting();
+	fog.beta_p = luminance(values + 11) * density_setting();
 	if (fog.beta_m < 0.0f)
 		fog.beta_m = 0.0f;
 	if (fog.beta_p < 0.0f)
@@ -276,15 +283,17 @@ void xr_game_atmosphere(const float *values, int valid, const float *eye, const 
 	memcpy(fog.eye, eye, sizeof(fog.eye));
 	fog.eye_height = fog.eye[2] - fog.sea;
 	fog.eye_height = fog.eye_height < 0.0f ? 0.0f : fog.eye_height;
-	fog.eye_p = xr_exp(-fog.eye_height / fog.height_p);
-	fog.eye_m = xr_exp(-fog.eye_height / fog.height_m);
+	fog.eye_p = exp(-fog.eye_height / fog.height_p);
+	fog.eye_m = exp(-fog.eye_height / fog.height_m);
 	light = (exposure > 0.0f ? exposure : 1.0f) * light_setting();
 	for (channel = 0; channel < 3; channel++)
 	{
 		const float sum = values[8 + channel] + values[11 + channel];
 
+		fog.sky_m[channel] = values[8 + channel] * density_setting();
+		fog.sky_p[channel] = values[11 + channel] * density_setting();
 		/* ((build 87) times the level's own fog light, a channel: xr_game.c) */
-		scale = sum > 1e-7f ? light * xr_game_level_fog_light(channel) * values[channel] / sum : 0.0f;
+		scale = sum > 1e-7f ? light * values[channel] / sum : 0.0f;
 		fog.rayleigh[channel] = scale * values[14 + channel];
 		fog.mie[channel] = scale * values[17 + channel] * (1.0f - fog.g * fog.g);
 		if (fog.rayleigh[channel] < 0.0f)
@@ -293,66 +302,20 @@ void xr_game_atmosphere(const float *values, int valid, const float *eye, const 
 			fog.mie[channel] = 0.0f;
 	}
 
-	/* the programs' colours: each light's weight its luminance, and each channel sqrt(weight * light), so that
-	(rayleigh_phase * colour_r + mie_phase * colour_m) / sqrt(weights' sum) is the square root of the light where one
-	of them is alone; then scaled, a channel, to the gamma's own answer in the view's middle */
-	a = 0.0f;
-	b = 0.0f;
+	/* the programs' colour: a parabola through the light at three angles (host-checked against the light itself:
+	within 10 steps of 255 for a g up to 0.4, where the square roots over a weighted sum it replaced were 25 off) */
+	light_at(-side, low);
+	light_at(0.0f, middle);
+	light_at(side, high);
 	for (channel = 0; channel < 3; channel++)
 	{
-		a += weights[channel] * fog.rayleigh[channel];
-		b += weights[channel] * fog.mie[channel];
+		fog.color[0][channel] = middle[channel];
+		fog.color[1][channel] = (high[channel] - low[channel]) / (2.0f * side);
+		fog.color[2][channel] = (high[channel] + low[channel] - 2.0f * middle[channel]) / (2.0f * side * side);
 	}
-	a = a > 1e-9f ? a : 1e-9f;
-	b = b > 1e-9f ? b : 1e-9f;
-	for (channel = 0; channel < 3; channel++)
+	if (!all_finite(&fog.color[0][0], 9) || !all_finite(fog.rayleigh, 3) || !all_finite(fog.mie, 3))
 	{
-		rayleigh_display[channel] = xr_sqrtf((a * fog.rayleigh[channel]));
-		mie_display[channel] = xr_sqrtf((b * fog.mie[channel]));
-	}
-	cosine = -(fog.sun[0] * forward[0] + fog.sun[1] * forward[1] + fog.sun[2] * forward[2]);
-	phases(cosine, &rayleigh, &mie);
-	for (channel = 0; channel < 3; channel++)
-	{
-		const float linear = fog.rayleigh[channel] * rayleigh + fog.mie[channel] * mie;
-		const float exact = linear > 0.0f ? (float)xr_pow((double)linear, GAMMA) : 0.0f;
-		const float near = (rayleigh_display[channel] * rayleigh + mie_display[channel] * mie) /
-			xr_sqrtf((a * rayleigh + b * mie));
-		float ratio = near > 1e-6f ? exact / near : 1.0f;
-
-		ratio = ratio < 0.25f ? 0.25f : ratio > 4.0f ? 4.0f : ratio;
-		rayleigh_display[channel] *= ratio;
-		mie_display[channel] *= ratio;
-	}
-
-	/* c[59] to c[64] (programs/xr_mesh.vp) */
-	fog.constants[0][0] = -eye[0];
-	fog.constants[0][1] = -eye[1];
-	fog.constants[0][2] = -eye[2];
-	fog.constants[0][3] = fog.bias;
-	fog.constants[1][0] = -fog.sun[0];
-	fog.constants[1][1] = -fog.sun[1];
-	fog.constants[1][2] = -fog.sun[2];
-	fog.constants[1][3] = 1.0f;
-	fog.constants[2][0] = 0.5f;
-	fog.constants[2][1] = 0.5f * (eye[2] - fog.sea > 0.0f ? eye[2] - fog.sea : 0.0f) - 0.5f * fog.sea;
-	fog.constants[2][2] = -LOG2E / fog.height_p;
-	fog.constants[2][3] = -LOG2E / fog.height_m;
-	fog.constants[3][0] = -fog.beta_p * LOG2E;
-	fog.constants[3][1] = -fog.beta_m * LOG2E;
-	fog.constants[3][2] = -2.0f * fog.g;
-	fog.constants[3][3] = 1.0f + fog.g;
-	for (channel = 0; channel < 3; channel++)
-	{
-		fog.constants[4][channel] = rayleigh_display[channel];
-		fog.constants[5][channel] = mie_display[channel];
-	}
-	fog.constants[4][3] = a;
-	fog.constants[5][3] = b;
-	if (!all_finite(&fog.constants[0][0], XR_MESH_FOG_CONSTANTS * 4) || !all_finite(fog.rayleigh, 3) ||
-		!all_finite(fog.mie, 3))
-	{
-		refused_view("the fog's constants", &fog.constants[0][0], XR_MESH_FOG_CONSTANTS * 4);
+		refused_view("the fog's colour", &fog.color[0][0], 9);
 		return;
 	}
 	fog.active = 1;
@@ -394,16 +357,6 @@ void xr_game_atmosphere(const float *values, int valid, const float *eye, const 
 	}
 }
 
-/* (build 108) the way to the air's sun, as its tag has it (xr_flare.h) */
-void xr_fog_sun_direction(float direction[3])
-{
-	const float sign = xr_game_level_fog_toward_sun() ? -1.0f : 1.0f;
-
-	direction[0] = sign * fog.sun[0];
-	direction[1] = sign * fog.sun[1];
-	direction[2] = sign * fog.sun[2];
-}
-
 unsigned long xr_fog_view(void)
 {
 	return fog.views;
@@ -414,9 +367,45 @@ int xr_fog_active(void)
 	return fog.active;
 }
 
-const float *xr_fog_constants(void)
+/* the programs' constants (xr_mesh.vp: c[59] to c[64], then c[89]) for a view and projection and the frame buffer's
+scales (x, y): the way from the eye in the view's own axes comes from the clip-space position the program has anyway
+(the projection's middle is the view's). The same answer while they stay the same. */
+const float *xr_fog_constants(const float *view_projection, const float *screen_scale)
 {
-	return &fog.constants[0][0];
+	static float constants[XR_MESH_FOG_CONSTANTS + 1][4], last[18];
+	static unsigned long last_views;
+	int axis, channel;
+
+	if (last_views == fog.views && !memcmp(last, view_projection, 16 * sizeof(float)) &&
+		!memcmp(last + 16, screen_scale, 2 * sizeof(float)))
+		return &constants[0][0];
+	last_views = fog.views;
+	memcpy(last, view_projection, 16 * sizeof(float));
+	memcpy(last + 16, screen_scale, 2 * sizeof(float));
+	for (axis = 0; axis < 3; axis++)
+	{
+		const float *row = view_projection + 4 * (axis < 2 ? axis : 3);
+		const float square = row[0] * row[0] + row[1] * row[1] + row[2] * row[2];
+		const float over = square > 1e-12f ? 1.0f / xr_sqrtf(square) : 0.0f;
+
+		constants[0][axis] = axis < 2 ? (screen_scale[axis] != 0.0f ? over / screen_scale[axis] : 0.0f) : over;
+		constants[1][axis] = 0.5f * over * row[2];
+		constants[XR_MESH_FOG_CONSTANTS][axis] =
+			-over * (fog.sun[0] * row[0] + fog.sun[1] * row[1] + fog.sun[2] * row[2]);
+	}
+	constants[0][3] = fog.bias;
+	constants[1][3] = 0.5f * (fog.eye[2] - fog.sea + fog.eye_height);
+	constants[2][0] = -fog.beta_p * LOG2E;
+	constants[2][1] = -fog.beta_m * LOG2E;
+	constants[2][2] = -LOG2E / fog.height_p;
+	constants[2][3] = -LOG2E / fog.height_m;
+	for (channel = 0; channel < 3; channel++)
+	{
+		constants[3][channel] = fog.color[0][channel];
+		constants[4][channel] = fog.color[1][channel];
+		constants[5][channel] = fog.color[2][channel];
+	}
+	return &constants[0][0];
 }
 
 unsigned long xr_fog_at(const float *point)
@@ -440,9 +429,32 @@ unsigned long xr_fog_at(const float *point)
 		channel_byte(color[2]);
 }
 
-float xr_fog_sky_through(const float *direction)
+/* A surface of the level's own sky, as far away as skies are: its light (linear, a colour) behind the air, for the display.
+As the game has it, the air takes red, green and blue each by its own measure, which makes a far sky blue or red. (What is
+near goes by their mean, transmittance: the programs have room for one.) */
+unsigned long xr_fog_sky_surface(const float *direction, const float *light)
 {
-	return fog.active ? transmittance(direction, fog.thickness - fog.bias) : 1.0f;
+	const float length = xr_sqrtf((direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]));
+	float unit[3], air_p = 0.0f, air_m = 0.0f, phase_m = 0.0f, phase_p = 0.0f;
+	unsigned long color = 0xFFUL;
+	int channel;
+
+	if (fog.active && length > 1e-6f)
+	{
+		for (channel = 0; channel < 3; channel++)
+			unit[channel] = direction[channel] / length;
+		air_on_way(unit, 8000.0f, &air_p, &air_m);
+		phases(-(fog.sun[0] * unit[0] + fog.sun[1] * unit[1] + fog.sun[2] * unit[2]), &phase_m, &phase_p);
+	}
+	for (channel = 0; channel < 3; channel++)
+	{
+		const float through = fog.active ? (float)exp(-(double)(fog.sky_p[channel] * air_p + fog.sky_m[channel] * air_m)) : 1.0f;
+		const float linear = fog.exposure * light[channel] * through +
+			(1.0f - through) * (fog.rayleigh[channel] * phase_m + fog.mie[channel] * phase_p);
+
+		color = color << 8 | channel_byte(shown(linear));
+	}
+	return color;
 }
 
 unsigned long xr_fog_sky(const float *direction, unsigned long background)

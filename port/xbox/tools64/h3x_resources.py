@@ -40,6 +40,7 @@ import time
 from collections import Counter, defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
 import h3x_alias  # noqa: E402
 import h3x_cut  # noqa: E402
 import h3x_geometry  # noqa: E402
@@ -52,10 +53,12 @@ import h3x_display  # noqa: E402
 import h3x_tint  # noqa: E402
 import h3x_textures  # noqa: E402
 import h3x_albedo  # noqa: E402  (build 98: ../tools, as h3x_display and h3x_tint)
+import h3x_sky  # noqa: E402  (../tools, too)
 import h3x_tagpack  # noqa: E402
 import h3x_trim
 import h3x_many  # noqa: E402
 import h3x_objcut  # objects cut out (fit64; build 104: ../tools, as h3x_albedo)  # noqa: E402
+import h3x_particles  # noqa: E402  (the particles' palettes, port/xbox/tools)
 from h3x_map import HEADER_SIZE, MAXIMUM_FILE_SIZE, PAGE, MapError, MapFile  # noqa: E402
 
 DEFLATE_CODEC = bytes.fromhex("7eda2ab480cf49059343a8bda0c7b36c")
@@ -78,7 +81,8 @@ def page_flags(m, parts, page_count, log):
     for part in parts:
         if part.new_page is None:
             continue
-        mine = part.type >= 0 and m.resource_type(part.type)["identifier"] in PROCESSOR_TYPES
+        mine = part.type >= 0 and (m.resource_type(part.type)["identifier"] in PROCESSOR_TYPES or
+                                   m.draws_from_copies and is_copied(m, part))
         processor[part.new_page] = processor.get(part.new_page, True) and mine
     flags = [1 | (PROCESSOR_PAGE if processor.get(index) else 0) for index in range(page_count)]
     log(f"pages for the processor alone (flag {PROCESSOR_PAGE:#x}): {sum(1 for f in flags if f & PROCESSOR_PAGE)} of "
@@ -91,6 +95,12 @@ TAG_MEMORY_END = 0xBFC00000   # g_cache_tag_memory_end (tu/blamlibxbox/cache_fil
 # retail header's digest (+0x330); the console sends these (port/xbox/override/tu/blamlibxbox/cache_files.cpp).
 RETAIL_DIGEST_AT = 0x2FBC
 RETAIL_DIGEST_MAGIC = b"H3XD"
+# A 64 MB level whose largest area does not fit (--draw-from-copies; SMALL_CONSOLE.md, "Geometry drawn from copies"):
+# its models' and its own geometry go to the pager's part too, marked PROCESSOR_PAGE, and the header says how many KB of
+# memory the pages the GPU still reads in place need at the most (nx_pager.c xbox_pager_copies_map)
+COPIES_AT = 0x2FB0
+COPIES_MAGIC = b"H3XG"
+COPIED_GROUPS = ("mode", "sbsp", "sLdT")   # not the particle models ('pmdf'): xr_particles.c reads those in place
 
 
 def retail_digest(header):
@@ -247,6 +257,27 @@ def collect_parts(m):
     return parts, owners
 
 
+def is_copied(m, part):
+    return (part.type >= 0 and part.group in COPIED_GROUPS and
+            m.resource_type(part.type)["identifier"] == h3x_geometry.GEOMETRY_TYPE)
+
+
+def memory_for_the_rest(m, parts, pages, flags):
+    """KB of the pages not marked PROCESSOR_PAGE that can be required at once: a zone set's with the global ones, and
+    with any one cutscene's or designer zone's."""
+    pages_of = defaultdict(set)
+    for part in parts:
+        if part.resource >= 0 and part.new_page is not None and not flags[part.new_page] & PROCESSOR_PAGE:
+            pages_of[part.resource].add(part.new_page)
+    sets = defaultdict(list)
+    for label, index, required, optional, streamed in m.manifests():
+        sets[label].append(set().union(*(pages_of[r] for r in required if r in pages_of)))
+    always = set().union(*sets["global"])
+    beside = [set()] + sets["cinematic zones"] + sets["designer zones"] + sets["designer zones (b)"]
+    return max(sum(round_up(pages[p].size, 4096) for p in always | zone | other)
+               for zone in sets["zone sets, zones only"] or [set()] for other in beside) // 1024
+
+
 def assign_classes(m, parts, options):
     """Gives each part its alignment and the key of the pages it may share."""
     types = [m.resource_type(i) for i in range(m.types.count)]
@@ -278,6 +309,8 @@ def assign_classes(m, parts, options):
         else:
             users = tuple(required_by.get(part.resource, ()))
             part.key = (0 if users else 1, "required" if users else "not required", part.type, users)
+            if m.draws_from_copies and is_copied(m, part):
+                part.key += ("copied",)     # (no page with a particle model)
     return types
 
 
@@ -387,7 +420,7 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
     h3x_display.mark_fades(textures, options, log)
     h3x_relief.prepare(m, textures, parts, retail, options, log)     # (build 98)
     h3x_terrain.prepare(m, textures, parts, retail, options, log)
-    h3x_albedo.prepare(m, textures, parts, retail, options, log)    # (build 98)
+    h3x_albedo.prepare(m, textures, parts, retail, options, log)
     cuts = h3x_cut.plan(m, textures, options, fixups)
     if h3x_terrain.short_of_hosts(parts, [c for c in cuts if c.resource not in dropped], options, log):
         cuts = h3x_cut.plan(m, textures, options, fixups)
@@ -396,21 +429,31 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
     by_segment = {(part.segment, part.tier): part for part in parts}
     gone = set()
     displayed = []
+    options.host_lists = {}     # a bake's host resource -> the zone manifests that are to load it
     composites, tag_patches = h3x_terrain.make(m, textures, parts, retail, [c for c in cuts if c.resource not in dropped],
                                                options, log)
-    # (build 98) the common shaders' baked albedos, in the hosts the terrain left
+    # the common shaders' baked albedos, in the hosts the terrain left
     albedos, albedo_patches = h3x_albedo.make(m, textures, parts, retail, [c for c in cuts if c.resource not in dropped],
                                               options, log, taken=set(composites))
     composites.update(albedos)
     tag_patches += albedo_patches
+    tag_patches += h3x_albedo.water_colours(m, textures, parts, retail, log)
+    tag_patches += h3x_albedo.gels(m, textures, parts, retail, log)
+    shine = h3x_albedo.shine(m, textures, parts, retail, options, log)
+    # the skies' pictures (h3x_sky.py), in the hosts those two left
+    panoramas, sky_patches = h3x_sky.make(m, textures, parts, retail, [c for c in cuts if c.resource not in dropped],
+                                          options, log, taken=set(composites))
+    composites.update(panoramas)
+    tag_patches += sky_patches
     tag_patches += h3x_tint.patches(m, options, log)    # (build 96)
+    palettes = h3x_particles.find(m, textures) if options.layout == "console" else {}
     # (h3x_many.py) with --jobs above 1 the textures are made by several processes first, and only put in place here
     work, segments = [], set()
     for cut in cuts:
         segment = cut.texture.record["segment"]
         primary, secondary = by_segment.get((segment, 0)), by_segment.get((segment, 1))
         if not cut.method or cut.method == "none" or cut.resource in dropped or cut.resource in composites or \
-                primary is None or segment in segments:
+                cut.resource in palettes or primary is None or segment in segments:
             continue
         segments.add(segment)
         work.append((cut, lambda part=primary: retail.part(part), (lambda part=secondary: retail.part(part)) if secondary else None))
@@ -419,6 +462,20 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
         if cut.resource in dropped:
             cut.method, cut.reason, cut.new_primary = "none", "", 0
             continue
+        segment = cut.texture.record["segment"]
+        if cut.resource in palettes and cut.method != "none" and (segment, 0) in by_segment:
+            primary, secondary = by_segment[(segment, 0)], by_segment.get((segment, 1))
+            shape = h3x_cut.Shape(cut.texture)
+            primary.data, shape.width, shape.height, shape.word = h3x_particles.make(m, cut.texture, (
+                retail.part(primary), retail.part(secondary) if secondary else None))
+            shape.levels, shape.method, shape.native = 1, "native", ("A8R8G8B8 (a particle palette)", "decode")
+            primary.length = len(primary.data)
+            cut.shapes, cut.method, cut.new_primary = [shape], "native", primary.length
+            if secondary is not None:
+                gone.add(id(secondary))
+            tag_patches += h3x_cut.patches(m, cut, fixups)
+            tag_patches.append((cut.texture.data_at + 0x15, b"\x01"))    # (its colours are the display's now, below)
+            continue
         if cut.resource in composites:
             # a terrain material's colour texture, held by a tag the console never draws (h3x_terrain.py)
             data, width, height, levels, word = composites[cut.resource][:5]
@@ -426,11 +483,14 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
             shape.width, shape.height, shape.levels, shape.word, shape.method = width, height, levels, word, "native"
             shape.native = ("DXT1 (a terrain's colours)", "bake")
             cut.shapes, cut.method, cut.new_primary, cut.cls = [shape], "native", len(data), "terrain"
-            if len(composites[cut.resource]) > 5:    # (build 98) a common shader's baked albedo
+            if len(composites[cut.resource]) > 5:       # (a common shader's baked albedo)
                 shape.native, cut.cls = composites[cut.resource][5], "albedo"
             cut.authored = cut.uncounted = {cut.texture.data_at}    # the host's bitmap_data stays as it is
             primary = by_segment[(cut.texture.record["segment"], 0)]
             primary.data, primary.length = data, len(data)
+            lists = options.host_lists[cut.resource]
+            m.require(cut.resource, lists)
+            primary.key = (0, "required", primary.type, lists)
             secondary = by_segment.get((cut.texture.record["segment"], 1))
             if secondary is not None:
                 gone.add(id(secondary))
@@ -438,7 +498,6 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
             continue
         if not cut.method:
             continue
-        segment = cut.texture.record["segment"]
         primary, secondary = by_segment.get((segment, 0)), by_segment.get((segment, 1))
         if primary is None:
             raise MapError(f"{cut.texture.tag_name}: no primary part")
@@ -456,10 +515,10 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
             gone.add(id(secondary))
         tag_patches += h3x_cut.patches(m, cut, fixups)
         # (h3x_display.py) its colours are the display's now: marked xRGB, as the renderer reads it
-        if cut.method == "native" and getattr(cut.texture, "to_display", False) and \
-                not getattr(cut.texture, "display_shared", False):
+        if cut.method == "native" and getattr(cut.texture, "to_display", False):
             tag_patches.append((cut.texture.data_at + 0x15, b"\x01"))
             displayed.append(cut.texture.tag_name.split(chr(92))[-1])
+    tag_patches += shine(cuts)
     if getattr(options, "first_person_models", None):
         lines = options.first_person_models
         log(f"first-person colour maps at {options.fp_side} a side (--fp-side, --fp-budget {options.fp_budget:g} MB), textures and "
@@ -470,6 +529,8 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
     if getattr(options, "half_pairs_dropped", None):
         log(f"--half-pairs none: no data for {len(options.half_pairs_dropped)} half pairs: "
             + ", ".join(sorted(set(options.half_pairs_dropped))))
+    if palettes:
+        log(f"particles: {len(palettes)} palettes written as 256 colours a row")
     if displayed:
         log(f"--linear-colours display: {len(displayed)} textures written in the display's terms and marked xRGB: "
             + ", ".join(sorted(displayed)))
@@ -498,6 +559,8 @@ def drop_resources(m, parts, options, log):
         tags, more = flock_tags(m, log)
         patches += more
         groups.append(("the flocks' own tags", tags))
+    if options.drop_painted_skies and options.sky_panorama:
+        groups.append(("the painted skies' own tags", h3x_sky.own_tags(m, log)))
     if options.drop_unplaced_fp:
         groups.append(("first-person graphs of weapons not on the map", unplaced_weapon_graphs(m, options, log)))
     if h3x_objcut.wanted(options):
@@ -730,8 +793,8 @@ def strip_geometry(m, parts, retail, options, log, dropped=()):
     """Stage 3 (h3x_geometry.py, which has the rules): vertex data the console never reads is taken out of the
     render geometry. As h3x_geometry.apply(), but for the resources --drop leaves without data: those keep only
     the changes to their tables (a fix-up list may be shared with a resource that stays)."""
-    strips = h3x_geometry.plan(m, h3x_geometry.collect(m), options)
     by_segment = {(part.segment, part.tier): part for part in parts}
+    strips = h3x_geometry.plan(m, h3x_geometry.collect(m), options, h3x_geometry.reader(by_segment, retail))
     # --one-permutation: the permutations that now name their region's default meshes (h3x_trim.py)
     tag_patches = list(h3x_geometry.PERMUTATION_PATCHES)
     for line in h3x_geometry.PERMUTATION_LINES:
@@ -875,6 +938,10 @@ def write_map(m, parts, pages, options, log, tag_patches=()):
     kept_digest = retail_digest(m.header)
     header[0x49C:0x2FFC] = bytes(0x2FFC - 0x49C)        # trailing_fields and the tag resource file header
     header[RETAIL_DIGEST_AT:RETAIL_DIGEST_AT + 64] = RETAIL_DIGEST_MAGIC + kept_digest
+    if m.draws_from_copies:
+        kb = memory_for_the_rest(m, parts, pages, flags) + 1024    # (room for the holes between them)
+        header[COPIES_AT:COPIES_AT + 8] = COPIES_MAGIC + struct.pack(">I", kb)
+        log(f"--draw-from-copies: the geometry in the pager's part; {kb} KB of memory for the pages read in place")
     # a new identity: the hard disk's cached copy of the retail map must not pass for this file
     resource_hash = hashlib.sha1(contents[1]).digest()
     tags_hash = hashlib.sha1(contents[2]).digest()
@@ -1016,10 +1083,10 @@ def main():
                              "or 0 (left as in the retail map). Classes: " + ", ".join(sorted(h3x_policy.DEFAULTS)) +
                              ". With --layout xbox360 the classes count only when this option is given")
     h3x_geometry.add_arguments(parser)
+    parser.add_argument("--draw-from-copies", action="store_true",
+                        help="a 64 MB level whose largest area does not fit: its geometry is kept on the hard disk and drawn "
+                             "from copies (SMALL_CONSOLE.md)")
     h3x_lightmap.add_arguments(parser)
-    parser.add_argument("--display-also", action="append", default=[], metavar="GLOB",
-                        help="with --linear-colours display: a linear colour texture to take there though its bitmap_data "
-                             "is shared with one that stays linear (its curve is then left; repeatable)")
     parser.add_argument("--fade-mips", action="append", default=[], metavar="GLOB",
                         help="a texture whose smaller levels are made from its largest, not Bungie's (a noise as strong in "
                              "every level shows its tiling as a grid; repeatable)")
@@ -1030,7 +1097,12 @@ def main():
     h3x_relief.add_arguments(parser)
     h3x_tint.add_arguments(parser)
     h3x_albedo.add_arguments(parser)    # (build 98)
+    parser.set_defaults(albedo_bake="off")     # (the 64 MB maps are made without; recipes._LEAN128 turns it on)
     h3x_objcut.add_arguments(parser)
+    h3x_sky.add_arguments(parser)
+    parser.add_argument("--drop-painted-skies", action="store_true",
+                        help="with --sky-panorama: no data for the skies' own models and the pictures only they use (the "
+                             "console paints the sky from the panorama and never draws them)")
     parser.add_argument("--ui-halve", type=int, default=0, metavar="N",
                         help="interface bitmaps are halved N more times after --ui-side, while their longer side is over 32 "
                              "(the console shows 640x480, the art was drawn for 1280x720); meter masks by box filter only")
@@ -1104,6 +1176,10 @@ def main():
                              "groups (prt3, decs, lens, ...; commas or repeated) keeps level 0 alone where its "
                              "mipmaps take a 4 KB page of their own")
     # (look64, 2026-12-03)
+    parser.add_argument("--sharper", type=float, default=0.0, metavar="N",
+                        help="a texture made smaller is made from its largest level by a Catmull-Rom filter and an unsharp "
+                             "mask of strength N, 0 to 1 (h3x_sharper.py; needs $H3X_TEXELS_LIB), in place of the retail "
+                             "texture's own smaller levels; the interface's are not (default 0: off)")
     parser.add_argument("--dxt1", choices=("off", "opaque", "auto"), default="off",
                         help="a DXT5 or DXT3 texture written in the console's layout becomes DXT1 (half the bytes, the "
                              "same colours, alpha 255): opaque: when its alpha is 255 in every level it keeps; auto: "
@@ -1177,6 +1253,7 @@ def main():
             f"({', '.join(m.shared_file(i)['file'] for i in range(m.shared.count)) or 'none'})")
         sources = Sources(m, maps_dir, salt)
         parts, owners = collect_parts(m)
+        m.draws_from_copies = options.draw_from_copies
         types = assign_classes(m, parts, options)
         cuts, tag_patches, strips, lit = [], [], [], {}
         if options.keep_pages:

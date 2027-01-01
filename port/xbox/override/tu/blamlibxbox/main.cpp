@@ -222,6 +222,7 @@ struct scenario;
 
 // The added functions have no surviving dev-build names or paired dev bodies.
 
+#include "game/game_engine_variant.h"
 #include "game/game_options.h"
 
 
@@ -3142,7 +3143,7 @@ extern "C" {
 }
 
 // tmp/probe_tour: HALO3_PROBE_TOUR=<seconds> tours a campaign level for testing, one step every <seconds> of real time
-// that the game runs (a load's time does not count, nothing happens while a cinematic plays): for each zone-set switch
+// that the game runs (a load's time does not count; a cinematic is skipped): for each zone-set switch
 // trigger volume in turn player 0 is put inside the volume (as a player walking in: the game switches to its commit zone
 // set when the volume is enabled), then a checkpoint is saved (as game_save_update's main_save_map) and reverted (as
 // main_revert_map); after the volumes every zone set in turn is switched to directly (main_switch_zone_set, the
@@ -3150,6 +3151,7 @@ extern "C" {
 #include <stdlib.h>
 #include "cseries/cseries.h"
 #include "cutscene/cinematic_globals_types.h"
+#include "cutscene/cinematics.h"
 #include "scenario/scenario_trigger_volume.h"
 #include "scenario/scenario_trigger_volumes.h"
 extern "C" void nx_log_quiet(const char *text);
@@ -3412,23 +3414,17 @@ static void main_probe_camera_update()
 {
     static int spots = -1;
     static float spot[32][6];
-    static short zone[32];
-    static long current, asked = -1;
     static long seconds;
     static unsigned long started_ms;
     static long logged = -1;
     if (spots == -1) {
         spots = 0;
-        for (int part = 1; part <= 8; part++) {
+        for (long line = 1; line < 10; line++) { // (a setting holds 239 characters: more spots in HALO3_PROBE_CAMERA2 to 9)
             char name[24];
-            if (part == 1)
-                csnzprintf(name, sizeof(name), "HALO3_PROBE_CAMERA");
-            else
-                csnzprintf(name, sizeof(name), "HALO3_PROBE_CAMERA%d", part);
+            csnzprintf(name, sizeof(name), line > 1 ? "HALO3_PROBE_CAMERA%ld" : "HALO3_PROBE_CAMERA", line);
             const char *setting = getenv(name);
             while (setting != 0 && spots < 32) {
                 int count = 0;
-                zone[spots] = -1;
                 for (; count < 6; count++) {
                     while (*setting == ' ' || *setting == ',' || *setting == '/' || *setting == ';')
                         setting++;
@@ -3436,10 +3432,6 @@ static void main_probe_camera_update()
                     spot[spots][count] = (float)strtod(setting, &end);
                     if (end == setting)
                         break;
-                    if (count == 0 && *end == ':') {
-                        zone[spots] = (short)spot[spots][0];
-                        spot[spots][0] = (float)strtod(end + 1, &end);
-                    }
                     setting = end;
                 }
                 if (count < 6)
@@ -3466,28 +3458,10 @@ static void main_probe_camera_update()
         }
     }
     if (started_ms == 0)
-        started_ms = now != 0 ? now : 1;
-    long index = current;
-    if ((now - started_ms) / 1000UL >= (unsigned long)seconds) {
-        index = (current + 1) % spots;
-        if (zone[index] >= 0 && zone[index] != global_zone_set_index && zone[index] < global_scenario->zone_sets.count) {
-            if (asked != index) {
-                asked = index;
-                main_switch_zone_set(zone[index]);
-            }
-            return;
-        }
-        asked = -1;
-        started_ms = now != 0 ? now : 1;
-        current = index;
-    } else if (logged == -1 && zone[index] >= 0 && zone[index] != global_zone_set_index && zone[index] < global_scenario->zone_sets.count) {
-        started_ms = now != 0 ? now : 1;
-        if (asked != index) {
-            asked = index;
-            main_switch_zone_set(zone[index]);
-        }
-        return;
-    }
+        started_ms = now != 0 ? now : 1; // (now | 1 lay ahead of an even now: the first step was the last spot)
+    const long step = (long)((now - started_ms) / 1000UL / (unsigned long)seconds);
+    // (HALO3_PROBE_CAMERA_STAY=1: the last spot holds; else the first follows it)
+    const long index = getenv("HALO3_PROBE_CAMERA_STAY") != 0 && step >= spots ? spots - 1 : step % spots;
     const long unit = main_probe_tour_player_unit();
     if (unit == -1)
         return;
@@ -3525,6 +3499,55 @@ static void main_probe_camera_update()
     }
 }
 
+// HALO3_PROBE_SQUADS=<actors>: at each stop of the tour, before its checkpoint, the scenario's squads nearest to the player
+// are placed (as the ai_place script command) until about that many actors are: a fight without the level's scripts
+#include "ai/squads.h"
+#include "ai/squad_definitions.h"
+static void main_probe_squads_place()
+{
+    const char *setting = getenv("HALO3_PROBE_SQUADS");
+    const long wanted = setting != 0 ? atol(setting) : 0;
+    const long unit = main_probe_tour_player_unit();
+    static unsigned char placed[1024 / 8];
+    long actors = 0, squads = 0;
+    char text[160];
+    if (wanted <= 0 || unit == -1)
+        return;
+    memset(placed, 0, sizeof(placed));
+    long resource_lock = tag_resources_lock_game();
+    real_point3d eye;
+    object_get_origin(unit, &eye);
+    while (actors < wanted) {
+        long nearest = -1, nearest_count = 0;
+        float nearest_distance = 60.0f * 60.0f;
+        for (long index = 0; index < global_scenario->squads.count && index < 1024; index++) {
+            const squad_definition *squad = &((const squad_definition *)global_scenario->squads.address)[index];
+            if ((placed[index >> 3] & (1 << (index & 7))) || squad->fire_team_block.count <= 0)
+                continue;
+            const fire_team_definition *team = &((const fire_team_definition *)squad->fire_team_block.address)[0];
+            if (team->starting_locations.count <= 0)
+                continue;
+            const real_point3d *at = (const real_point3d *)&((const actor_starting_location_definition *)team->starting_locations.address)[0].position;
+            const float dx = at->x - eye.x, dy = at->y - eye.y, dz = at->z - eye.z;
+            const float distance = dx * dx + dy * dy + dz * dz;
+            if (distance < nearest_distance) {
+                nearest_distance = distance;
+                nearest = index;
+                nearest_count = team->starting_locations.count;
+            }
+        }
+        if (nearest == -1)
+            break;
+        placed[nearest >> 3] |= (unsigned char)(1 << (nearest & 7));
+        squad_create(nearest, -1, -1, -1, false, true, true);
+        actors += nearest_count;
+        squads++;
+    }
+    tag_resources_unlock_game(resource_lock);
+    csnzprintf(text, sizeof(text), "halo3-xbox: probe squads: %ld squads of some %ld actors placed\n", squads, actors);
+    nx_log_quiet(text);
+}
+
 static void main_probe_tour_update()
 {
     static long period_ms = -2;
@@ -3542,7 +3565,8 @@ static void main_probe_tour_update()
         if (const char *first = getenv("HALO3_PROBE_TOUR_FIRST"))
             stop = atol(first) > 0 ? atol(first) : 0;
     }
-    if (period_ms < 0 || global_scenario == 0 || !game_in_progress())
+    // (from the game's first tick: a revert before it finds no player)
+    if (period_ms < 0 || global_scenario == 0 || !game_in_progress() || (!started && game_time_get() == 0))
         return;
     const unsigned long now = GetTickCount();
     const long stops = global_scenario->zone_sets.count;
@@ -3560,6 +3584,11 @@ static void main_probe_tour_update()
     last_ms = now;
     s_cinematic_globals_definition *cinematic = tls_cinematic_globals();
     if (cinematic != 0 && cinematic->in_progress) {
+        if (cinematic_can_skip() && !cinematic->skip) { // (as the player's button: players.cpp)
+            cinematic->skip = true;
+            cinematic->start_time = game_time_get();
+            cinematic->skip_end_time = game_time_get() + 10;
+        }
         next_ms = now + (unsigned long)period_ms;
         return;
     }
@@ -3610,9 +3639,12 @@ static void main_probe_tour_update()
                 stop + 1, stops, stop, global_zone_set_index);
         main_switch_zone_set(stop);
     } else if (step == 1) {
+        main_probe_squads_place();
         main_globals.reset_requested = true;
         csnzprintf(text, sizeof(text), "halo3-xbox: tour: stop %ld of %ld: checkpoint save requested (zone set %ld)\n", stop + 1, stops,
             global_zone_set_index);
+    } else if (getenv("HALO3_PROBE_SQUADS") != 0) {
+        csnzprintf(text, sizeof(text), "halo3-xbox: tour: stop %ld of %ld: the fight goes on, no revert\n", stop + 1, stops);
     } else {
         main_globals.revert_requested = true;
         csnzprintf(text, sizeof(text), "halo3-xbox: tour: stop %ld of %ld: checkpoint revert requested (zone set %ld)\n", stop + 1,
@@ -3676,6 +3708,150 @@ static void main_probe_game_won_update()
     game_won();
 }
 
+// map-change probe, port: HALO3_PROBE_CYCLE="<seconds> <map> <map> ..." (with HALO3_PROBE_MAP=<the longest name of them>)
+// starts the next multiplayer map of the list that many seconds into each: a test of what a map leaves behind.
+void main_menu_build_game_options(game_options *options);
+static void main_probe_cycle_update()
+{
+    static unsigned long next_ms;
+    static const char *at;
+    static long count;
+    const char *setting = getenv("HALO3_PROBE_CYCLE");
+    char *map = const_cast<char *>(getenv("HALO3_PROBE_MAP"));
+    if (setting == 0 || map == 0 || global_scenario == 0 || !game_in_progress() || main_game_globals.game_change_in_progress)
+        return;
+    const unsigned long now = GetTickCount(), period = strtoul(setting, 0, 10) * 1000UL;
+    if (next_ms == 0)
+        next_ms = now + period;
+    if ((long)(now - next_ms) < 0)
+        return;
+    next_ms = 0;
+    if (at == 0 || *at == 0)
+        at = strchr(setting, ' ');
+    if (at == 0)
+        return;
+    while (*at == ' ')
+        at++;
+    while (*at != 0 && *at != ' ')
+        *map++ = *at++;
+    *map = 0;
+    char text[100];
+    csnzprintf(text, sizeof(text), "halo3-xbox: probe: map change %ld\n", ++count);
+    nx_log_quiet(text);
+    // (not main_menu_launch: from the menu itself that goes back to its first screen)
+    game_options options;
+    main_menu_build_game_options(&options);
+    game_options_validate_variants(&options);
+    main_game_set_pending_options(&options);
+}
+
+// network probe, port: HALO3_PROBE_NET=host|join, from the main menu: hosts a custom game as System Link and starts it
+// once another player is in the lobby, or looks for System Link games and joins the first one found. With a line in the
+// log every two seconds (in the game: where each player is), two machines test hosting, finding, joining and playing.
+// HALO3_PROBE_NET=alone: hosts, starts without anyone else, ends the game after 20 seconds and stays in the lobby, where the
+// carnage report opens. HALO3_PROBE_NET_END=<seconds>: a host ends its game after that long too; nobody looks for a game again
+// afterwards, so the log shows who is still in the lobby.
+// HALO3_PROBE_NET=live: hosts on Xbox LIVE (an open party) and waits for the players it invites; =party: the same, and no game
+// starts; =wait: only the log.
+#include "interface/gui_pregame_setup_manager.h"
+#include "interface/gui_network_session_advertisement_types.h"
+#include "interface/user_interface_memory_allocation.h"
+#include "interface/user_interface_networking.h"
+#include "interface/user_interface_session.h"
+#include "networking/logic/network_search.h"
+#include "networking/logic/network_search_globals.h"
+#include "game/game_engine_end_condition.h"
+static void main_probe_net_update()
+{
+    static unsigned long next_ms, join_ms;
+    static bool hosting, mapped;
+    const char *setting = getenv("HALO3_PROBE_NET");
+    const unsigned long now = GetTickCount();
+    if (setting == 0 || *setting == 0 || global_scenario == 0 || !game_in_progress() || (long)(now - next_ms) < 0)
+        return;
+    next_ms = now + 2000;
+    const bool shell = game_is_ui_shell(), alone = *setting == 'a', party = *setting == 'p', live = party || *setting == 'l';
+    const bool host = alone || live || *setting == 'h';
+    const char *end_text = getenv("HALO3_PROBE_NET_END");
+    const unsigned long end_ms = end_text != 0 && *end_text != 0 ? 1000 * strtoul(end_text, 0, 10) : alone ? 20000 : 0;
+    static unsigned long play_ms;
+    static bool ended;
+    if (!shell) {
+        if (play_ms == 0)
+            play_ms = now;
+        else if (host && !ended && end_ms != 0 && now - play_ms > end_ms) {
+            ended = true;
+            nx_log_quiet("halo3-xbox: probe: net: ends the game\n");
+            game_engine_end_game(game_engine_end_condition_game_end_rounds);
+        }
+    }
+    const long players = user_interface_squad_exists() ? user_interface_squad_get_player_count() : 0;
+    long found = 0;
+    if (shell && host) {
+        if (!hosting) {
+            hosting = gui_pregame_setup_manager_initialize_squad_for_mode(_gui_game_mode_multiplayer)
+                && user_interface_networking_set_session_advertisement(
+                    live ? _network_advertise_xbox_live_open : _network_advertise_system_link);
+        } else if (!mapped) {
+            game_options options; // Slayer on Guardian
+            game_engine_variant_initialize_default(&options.game_variant, _game_engine_slayer);
+            options.map_variant.create_default((e_map_id)320);
+            mapped = user_interface_squad_set_map(_campaign_id_none, (e_map_id)320)
+                && user_interface_squad_set_game_variant(&options.game_variant, false)
+                && user_interface_squad_set_map_variant(&options.map_variant, false);
+        } else if (!ended && !party && (alone || players > user_interface_squad_get_local_player_count())) {
+            user_interface_squad_start_countdown_timer((e_controller_index)0, 6, 4);
+        }
+    } else if (shell && *setting == 'j' && players <= 1 && (play_ms == 0 || end_ms == 0)) {
+        s_available_squad_globals *search = &g_network_search_globals;
+        if (search->slots == 0) {
+            search->maximum = 25;
+            search->flags = 0;
+            search->active = 0;
+            search->allocator = &g_user_interface_allocation;
+        }
+        network_search_begin(0);
+        for (long index = 0; index < search->count; index++) {
+            const s_available_session *session = network_search_session(index);
+            if (session == 0)
+                continue;
+            const s_network_squad_status_data_game_details *details = &session->status.details;
+            if (found++ == 0 && (join_ms == 0 || now - join_ms > 30000)) {
+                join_ms = now;
+                user_interface_join_remote_session(false, (e_network_session_class)details->session_class,
+                    &details->session_id, &details->secure_address, &details->session_key);
+            }
+        }
+    } else if (shell && *setting == 'j' && g_network_search_globals.slots != 0) {
+        // (joined: the search gives the menus' memory back before a game starts, as the game browser's screen does)
+        char line[120];
+        csnzprintf(line, sizeof(line), "halo3-xbox: probe: net: the search ended; its sessions were at %08lx, %lu bytes\n",
+            (unsigned long)g_network_search_globals.slots, g_network_search_globals.maximum * sizeof(s_available_session));
+        nx_log_quiet(line);
+        network_search_end();
+        g_network_search_globals.maximum = 0;
+        g_network_search_globals.allocator = 0;
+    }
+    char text[200];
+    e_session_game_start_error start_error = (e_session_game_start_error)0;
+    const long start = shell ? (long)user_interface_get_session_game_start_status(&start_error, 0) : 0;
+    csnzprintf(text, sizeof(text), "halo3-xbox: probe: net %s: %s, lobby %ld (network mode %ld), games found %ld, start %ld (%ld)",
+        setting, shell ? "menu" : "in a game", players,
+        players > 0 ? (long)network_squad_session_get_session_class() : -1L, found, start, (long)start_error);
+    if (!shell) {
+        c_data_iterator<player_datum> iterator;
+        iterator.begin(tls_player_data());
+        while (iterator.next() && strlen(text) < 160) {
+            real_point3d at = { 0.0f, 0.0f, 0.0f };
+            if (iterator.get_datum()->unit_index != -1)
+                object_get_origin(iterator.get_datum()->unit_index, &at);
+            csnzprintf(text + strlen(text), sizeof(text) - strlen(text), " (%.1f %.1f %.1f)", at.x, at.y, at.z);
+        }
+    }
+    csnzprintf(text + strlen(text), sizeof(text) - strlen(text), "\n");
+    nx_log_quiet(text);
+}
+
 // @address 0x1a8a08 ?main_loop_process_global_state_changes@@YAXXZ
 void main_loop_process_global_state_changes()
 {
@@ -3689,6 +3865,8 @@ void main_loop_process_global_state_changes()
     main_probe_camo_update();
     main_probe_camera_update(); // port (build 84)
     main_probe_game_won_update(); // port (night camp 01)
+    main_probe_cycle_update();
+    main_probe_net_update();
     if (main_globals.request3 != 0)
         main_globals.request3 = 0;
     main_update_startup_menu_launch();
@@ -4250,7 +4428,7 @@ extern "C" void main_halt_and_spin_forever(void)
             memset(&overlapped, 0, sizeof(overlapped));
             keyboard_active = online_guide_show_virtual_keyboard_ui(_controller0, 2, L"", L"Help us out!",
                                   L"Please enter a description of what you were doing right before this event occurred.  "
-                                  L"You can plug a USB keyboard into your Xbox 360 to help enter text, or you can use your controller.",
+                                  L"You can plug a USB keyboard into your Xbox to help enter text, or you can use your controller.",
                                   keyboard_result, sizeof(keyboard_result) / sizeof(keyboard_result[0]),
                                   &overlapped) == 997;
         }

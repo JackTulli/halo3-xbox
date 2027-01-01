@@ -14,18 +14,21 @@ asks its sound cache for a chunk that the bank has, the cache
 (xbox_sound_cache.cpp) hands it a token naming the bank's data instead of
 reading the map; any other sound is refused at once, as a full cache would
 refuse it. The XAudio engine (port/sdk/audio/xaudio_engine.cpp) keeps time
-for every voice as before, mixes the voices that hold a token into one
-48 kHz stereo frame (the direct path's speaker volumes the game set, folded
-to two speakers) and hands it to the output (nx_audio.c: the audio
-processor's voice in the emulator, AC97 on a console).
+for every voice as before and hands each one that holds a token to a voice
+of the sound chip (the MCPX: rxdk/rx_audio.cpp), block by block. The chip
+decodes the ADPCM, resamples it, sets the volume (the direct path's speaker
+volumes the game set, folded to two speakers) and mixes.
 
 Two kinds of sound in each bank. RESIDENT sounds (footsteps, gunfire,
 explosions, impacts, the menus' clicks...: short, many at once, wanted at
 once) are held in memory, in two sets. Consoles of 128 MB load the full one
 into the game's own sound cache block (xbox_sound_cache_given: 928 KB of
 its 1 MB, which held only tokens; a full set too large for it falls back to
-the small one); a console of 64 MB (the pool in the lower 64 MB:
-xbox_pool_leaves_low_memory) loads the small one into the system's heap:
+the small one). A console of 64 MB has no room for either: it plays the full
+set too, but reads each sound from the disc when the game asks for it, as a
+streamed one. Its rings (26 of 16 KB) keep what fits them whole until
+another sound needs the room, so gunfire and footsteps are read once. Its tables, up to 230 KB, are in paged
+memory (nx_pager.c); without that it plays the small set from the heap:
 footsteps, gunfire and the menu's clicks, one permutation each, 11025 Hz
 mono.
 
@@ -33,12 +36,7 @@ STREAMED sounds (music, mission and cinematic dialogue, the multiplayer
 announcer, the AI's combat dialogue, ambience, vehicle engines, looping
 objects: long, few at once) are never held whole: each voice that plays one
 reads it from the disc as it plays, through a ring of its own (12 rings of 32 KB in the game's sound cache block
-on a console of 128 MB, 8 in the heap without it, HALO3_XBOX_SOUND_STREAMS; the menu's music
-through 2 of 16 KB on a console of 64 MB). (build 98) A block with more room
-than its map's bank needs gives it to more rings, to 24 (22 in a match); and a
-console of 64 MB streams a level's sounds too, through up to 6 rings of 16 KB:
-the announcer, engines, loops, and of the full set's resident sounds those its
-small set leaves out (explosions, impacts, ...). A
+on a console of 128 MB, 8 in the heap without it, HALO3_XBOX_SOUND_STREAMS). A
 streamed sound's token claims a ring when the game asks for it and the
 cache keeps the sound pending (the game waits for it, as it waits for a
 read from the disc) until the ring has its first blocks; a queued packet
@@ -50,21 +48,23 @@ fails and the game stops that sound. The streamed sounds' tables (bank
 version 2) are in the heap, the AI's combat dialogue's only when the
 kernel's free memory stays above HALO3_XBOX_SOUND_RESERVE_KB with them.
 
+On a console of 128 MB what the reader has read stays in memory (THE BANK KEPT
+IN MEMORY below), as much as the map leaves room for: most of a multiplayer
+map's bank, 4 MB of a campaign level's.
+
 Settings: HALO3_XBOX_AUDIO (1 sound, 0 none: the game then runs without an
 XAudio engine at all), HALO3_XBOX_VOLUME (0 to 200, 100 as the game mixes),
-HALO3_XBOX_SOUND_SET (auto, full, small), HALO3_XBOX_AUDIO_PATH (auto, apu,
-ac97), HALO3_XBOX_SOUND_STREAMS (rings on a console of 128 MB, 2 to 12; (night camp 06) 12 in the sound cache block,
+HALO3_XBOX_SOUND_SET (auto, full, small: on a console of 64 MB the set in
+the heap), HALO3_XBOX_SOUND_STREAMS (rings on a console of 128 MB, 2 to 12; (night camp 06) 12 in the sound cache block,
 8 in the heap),
 HALO3_XBOX_SOUND_RESERVE_KB (2560: the kernel's free memory the streamed
 sound's rings and tables leave when they are in the heap),
 HALO3_XBOX_SOUND_BLOCK_KB (the game's sound cache block on a console of
 128 MB, 1024 to 4096, 1792: the streamed sound's tables and rings go in it,
 in the game's pool, not the kernel's memory; 1024 puts them in the heap as
-before), HALO3_XBOX_SOUND_VOICES (the voices mixed
-in a frame at most, the loudest; 0 all; without it (build 98) as many as
-their cost allows, 8 to 32: xaudio_engine.cpp, xs_voices_allowed); for tests,
-HALO3_XBOX_SOUND_CAPTURE
-(ip:port: the mix as UDP datagrams too), HALO3_XBOX_SOUND_AUDIT (1: the
+before), HALO3_XBOX_SOUND_MEMORY_MAPS ("riverworld=16896 ...": KB of the
+bank kept in memory, for each map), HALO3_XBOX_SOUND_MEMORY_KB (for the maps
+not in that list); for tests, HALO3_XBOX_SOUND_AUDIT (1: the
 log names the sound tags the game asked for, played or refused).
 */
 
@@ -75,29 +75,23 @@ log names the sound tags the game asked for, played or refused).
 #include <stdlib.h>
 #include <string.h>
 
-#include <lwip/sockets.h>
-#include <lwip/inet.h>
-
 #include "nx.h"
 #include "xbox_sound.h"
 
 int port_audio_getenv(const char *name, char *value, unsigned capacity);
 int xbox_pool_leaves_low_memory(void);
-/* (xaudio_engine.cpp: what the mix cost since the last call) */
-void xaudio_xs_statistics(unsigned long long *loop_cycles, unsigned long long *window_cycles, unsigned long *samples,
-	unsigned long *skipped_samples, unsigned long *skipped, unsigned long *over_budget, unsigned long *calls,
-	unsigned long *bands);
 
 #define BANK_MAGIC 0x42533348UL /* "H3SB" */
-#define VOICE_BUDGET -1 /* HALO3_XBOX_SOUND_VOICES: the voices mixed in a frame at most, the loudest of the last frame's; -1: by their cost */
 #define STREAM_STREAMED 1
 #define STREAM_SMALL 2
 #define STREAM_FULL 4
 #define STREAM_PRIORITY_SHIFT 4 /* bits 4-5 of a streamed stream's flags: its claim on a ring, 1 (ambience) to 3 */
+#define STREAM_OVER_RADIO 0x80  /* the next stream, its data right behind, is the same line over the radio */
 #define STREAM_PROMPT 0x40      /* worth playing only on time (a weapon's switch, a vehicle's door): CLAIM_PROMPT_MS */
-#define MAX_SLOTS 24
-#define SMALL_RINGS 6           /* (build 98) a level's on a console of 64 MB, and the kernel's free memory they leave */
-#define SMALL_RESERVE_KB 640
+#define MAX_SLOTS 26            /* (a console of 128 MB: 12 at most) */
+#define REFILL_MS 300           /* a ring is read on when this much of it is left (or a quarter): a read costs the disc a
+                                   seek, and the pager's reads wait for it, so few and large ones */
+#define TABLES_BYTES (384UL * 1024) /* its bank's tables at most (Sierra 117's are 221 KB) */
 #define CLAIMS 64
 #define IDLE_FRAMES 32          /* (engine frames of 256 at 48 kHz: 0.17 s) a ring its voice left this long is free */
 #define CLAIM_FRAMES 750        /* (4 s) a ring claimed for a sound that never started is free */
@@ -138,7 +132,7 @@ typedef struct
 	long stream;
 	const void *owner;          /* the voice that reads it; NULL: claimed for a sound about to start */
 	unsigned char *ring;
-	unsigned long capacity, first, count, want, generation, last_frame, blocks, rate, block_bytes;
+	unsigned long capacity, first, count, want, generation, last_frame, blocks, rate, block_bytes, offset;
 	int priority, whole;
 } stream_slot;
 
@@ -147,8 +141,8 @@ typedef struct
 typedef struct
 {
 	volatile unsigned long ticket;
-	unsigned long stream, block, serial, start_tick;
-	int priority;
+	xbox_sound_token token;     /* what it is for */
+	unsigned long block, start_tick;
 	volatile long state;        /* 0 waiting for a ring, 1 its ring is being filled, 2 ready, -1 failed */
 	volatile long slot;
 	volatile unsigned long generation;
@@ -156,7 +150,8 @@ typedef struct
 
 static struct
 {
-	int wanted, playing, small, volume, voices;
+	int wanted, playing, small, volume;
+	unsigned char *tables; /* the paged block of a console of 64 MB (xbox_sound_tables_given), or NULL */
 	CRITICAL_SECTION lock;
 	char name[32], pending[32];
 	HANDLE file;
@@ -178,7 +173,7 @@ static struct
 	volatile int reading;
 	volatile unsigned long frame;
 	/* the five seconds' account */
-	unsigned long window_frames, voices_total, voices_peak, refused_blocks;
+	unsigned long window_frames, refused_blocks;
 	unsigned long reads, read_bytes, read_ms, read_ms_max, claims_made, claims_failed, claims_late, stolen, rings_peak;
 	unsigned long engine_voices, engine_bytes;
 	unsigned long long window_start;
@@ -186,14 +181,6 @@ static struct
 
 static stream_claim claims[CLAIMS];
 static volatile unsigned long claim_next;
-
-static const int step_table[89] = {
-	7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107,
-	118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
-	1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894,
-	6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794,
-	32767 };
-static const signed char index_table[16] = { -1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8 };
 
 /* the kernel's free memory, KB (the log's account of what each piece took) */
 static unsigned long free_kb(void)
@@ -244,16 +231,9 @@ int xbox_sound_wanted(void)
 			sound.volume = 512;
 		setting("HALO3_XBOX_SOUND_SET", value, sizeof(value), "auto");
 		sound.small = !strcmp(value, "small") || (strcmp(value, "full") && !xbox_pool_leaves_low_memory());
-		sound.voices = (int)setting_number("HALO3_XBOX_SOUND_VOICES", VOICE_BUDGET, -1, 64);
 		known = 1;
 	}
 	return sound.wanted;
-}
-
-/* the voices mixed in a frame at most, the loudest (0: all; -1: by their cost): xaudio_engine.cpp xs_budget */
-int xbox_sound_voice_budget(void)
-{
-	return sound.voices;
 }
 
 int xbox_sound_playing(void)
@@ -265,6 +245,21 @@ int xbox_sound_small(void)
 {
 	xbox_sound_wanted();
 	return sound.small;
+}
+
+/* ---------- a console of 64 MB: the bank's tables in paged memory (xbox_sound_cache.cpp sound_cache_new) */
+
+unsigned long xbox_sound_tables_bytes(void)
+{
+	char value[16];
+
+	return xbox_sound_wanted() && sound.small && !(setting("HALO3_XBOX_SOUND_SET", value, sizeof(value), "") &&
+		!strcmp(value, "small")) ? TABLES_BYTES : 0;
+}
+
+void xbox_sound_tables_given(void *block)
+{
+	sound.tables = block;
 }
 
 /* ---------- the game's sound cache block
@@ -454,11 +449,25 @@ static const bank_stream *stream_get(unsigned long stream)
 	return sound.streamed && stream < sound.streamed_loaded ? &sound.streamed[stream] : NULL;
 }
 
-static int stream_priority(const bank_stream *stream)
+/* the stream is read as it plays: a streamed one, and every one when the resident set is not in memory (a console of
+64 MB). The tables may be paged out, so past the token's making (the game's sound thread) nothing looks at them: the
+token says all of its stream */
+static int is_streamed(const xbox_sound_token *token)
 {
-	int priority = (stream->flags >> STREAM_PRIORITY_SHIFT) & 3;
+	return (token->flags & STREAM_STREAMED) || !sound.resident;
+}
 
-	return priority ? priority : 3; /* (a version 1 bank's music) */
+static int stream_priority(const xbox_sound_token *token)
+{
+	int priority = (token->flags >> STREAM_PRIORITY_SHIFT) & 3;
+
+	/* (a version 1 bank's music; the resident set's sounds, read like the rest: over the ambience) */
+	return priority ? priority : (token->flags & STREAM_STREAMED) ? 3 : 2;
+}
+
+static unsigned long stream_blocks(const xbox_sound_token *token)
+{
+	return (token->samples + XBOX_SOUND_BLOCK_FRAMES - 1) / XBOX_SOUND_BLOCK_FRAMES;
 }
 
 static int slot_covers(const stream_slot *slot, unsigned long block)
@@ -473,23 +482,22 @@ static int slot_reaches(const stream_slot *slot, unsigned long block)
 }
 
 /* (under the lock) a ring for a stream from a block: its voice's, NULL for a claim */
-static void slot_start(stream_slot *slot, unsigned long stream, unsigned long block, const void *owner, int priority)
+static void slot_start(stream_slot *slot, const xbox_sound_token *token, unsigned long block, const void *owner)
 {
-	const bank_stream *s = stream_get(stream);
-
-	slot->stream = (long)stream;
+	slot->stream = (long)token->stream;
 	slot->owner = owner;
-	slot->block_bytes = 36UL * s->channels;
+	slot->offset = token->offset;
+	slot->block_bytes = 36UL * token->channels;
 	slot->capacity = sound.ring_bytes / slot->block_bytes;
-	slot->blocks = (s->samples + XBOX_SOUND_BLOCK_FRAMES - 1) / XBOX_SOUND_BLOCK_FRAMES;
-	slot->rate = s->rate ? s->rate : 22050;
+	slot->blocks = stream_blocks(token);
+	slot->rate = token->data_rate ? token->data_rate : 22050;
 	slot->whole = slot->blocks <= slot->capacity;
 	slot->first = slot->whole ? 0 : block;
 	slot->want = block;
 	slot->count = 0;
 	slot->generation++;
 	slot->last_frame = sound.frame;
-	slot->priority = priority;
+	slot->priority = stream_priority(token);
 }
 
 static void slot_free(stream_slot *slot)
@@ -500,26 +508,26 @@ static void slot_free(stream_slot *slot)
 	slot->generation++;
 }
 
-/* (under the lock) a ring for a sound of this priority: a free one, one its voice has left or whose claim was never
-   played, else the least of those below the priority (taken from a lower sound: it goes silent), else none */
-static stream_slot *slot_take(int priority)
+/* (under the lock) a ring for a token's stream: of those free, those their voice has left and those whose claim was
+   never played, the one used the longest ago (what a ring holds whole may be asked for again); else the least of those
+   below its priority (taken from a lower sound: it goes silent), else none */
+static stream_slot *slot_take(const xbox_sound_token *token)
 {
+	const int priority = stream_priority(token);
 	stream_slot *best = NULL;
+	unsigned long oldest = 0;
 	int i, used = 0;
 
 	for (i = 0; i < sound.slot_count; i++)
-		if (sound.slots[i].stream < 0)
-		{
-			best = &sound.slots[i];
-			break;
-		}
-	for (i = 0; i < sound.slot_count && !best; i++)
 	{
 		stream_slot *s = &sound.slots[i];
-		unsigned long age = sound.frame - s->last_frame;
+		unsigned long age = s->stream < 0 ? 0xFFFFFFFFUL : sound.frame - s->last_frame;
 
-		if ((s->owner && age > IDLE_FRAMES) || (!s->owner && age > CLAIM_FRAMES))
+		if (age > (s->stream < 0 || s->owner ? IDLE_FRAMES : CLAIM_FRAMES) && age > oldest)
+		{
 			best = s;
+			oldest = age;
+		}
 	}
 	if (!best)
 	{
@@ -587,32 +595,22 @@ static stream_slot *slot_find(const void *owner, unsigned long stream, unsigned 
 /* under the lock: what the reader reads next for a ring (0: nothing), as blocks from `from` */
 static unsigned long slot_room(const stream_slot *slot, unsigned long *from)
 {
-	unsigned long next = slot->first + slot->count, room = slot->capacity - slot->count, ahead, to_end;
+	unsigned long next = slot->first + slot->count, room = slot->capacity - slot->count, ahead;
 
 	*from = next;
 	if (next >= slot->blocks)
 		return 0;
 	if (room > slot->blocks - next)
 		room = slot->blocks - next;
-	/* up to the ring's end: a read does not wrap */
-	to_end = slot->capacity - next % slot->capacity;
-	if (room > to_end)
-		room = to_end;
-	if (slot->whole || !room)
-		return room;
-	/* reads of half the ring at least (a console's DVD drive spends ~0.1 s on each seek), unless the ring is down to a
-	   quarter of it, the read goes to the ring's end, or the stream ends: when one starts, a quarter of the ring
-	   (0.33 s of stereo music, 0.66 s of mono at 22050 Hz, more at lower rates) is still there to play */
 	ahead = next - (slot->want > slot->first ? slot->want : slot->first);
-	if (room < slot->capacity / 2 && ahead >= slot->capacity / 4 && next + room < slot->blocks &&
-		!(room == to_end && room >= slot->capacity / 4))
+	if (!slot->whole && ahead >= slot->capacity / 4 && ahead * XBOX_SOUND_BLOCK_FRAMES * 1000 / slot->rate >= REFILL_MS)
 		return 0;
 	return room;
 }
 
 /* ---------- claims */
 
-static unsigned long claim_new(unsigned long stream, unsigned long block, int priority)
+static unsigned long claim_new(const xbox_sound_token *token, unsigned long block)
 {
 	unsigned long ticket = __sync_add_and_fetch(&claim_next, 1);
 	stream_claim *c;
@@ -625,10 +623,8 @@ static unsigned long claim_new(unsigned long stream, unsigned long block, int pr
 		return 0;
 	c->ticket = 0;
 	__sync_synchronize();
-	c->stream = stream;
+	c->token = *token;
 	c->block = block;
-	c->serial = sound.serial;
-	c->priority = priority;
 	c->start_tick = GetTickCount();
 	c->slot = -1;
 	c->generation = 0;
@@ -672,19 +668,17 @@ static void claims_update(void)
 	{
 		stream_claim *c = &claims[i];
 		unsigned long ticket = c->ticket, need;
-		const bank_stream *s;
 		stream_slot *slot = NULL;
 		long state = c->state, j;
 
 		if (!ticket || state == 2 || state < 0)
 			continue;
-		s = stream_get(c->stream);
-		if (c->serial != sound.serial || !s || !(s->flags & STREAM_STREAMED) || !sound.slot_count)
+		if (c->token.serial != sound.serial || !sound.slot_count)
 			state = -1;
 		else if (state == 1)
 		{
 			slot = &sound.slots[c->slot];
-			if (slot->stream != (long)c->stream || slot->generation != c->generation)
+			if (slot->stream != (long)c->token.stream || slot->generation != c->generation)
 			{
 				slot = NULL;
 				state = 0; /* (its ring was taken: another) */
@@ -696,7 +690,7 @@ static void claims_update(void)
 			{
 				stream_slot *t = &sound.slots[j];
 
-				if (t->stream != (long)c->stream)
+				if (t->stream != (long)c->token.stream)
 					continue;
 				/* a voice that plays on into the block (a long sound's next chunk): ready now */
 				if (t->owner && !t->whole && c->block >= t->want)
@@ -709,9 +703,9 @@ static void claims_update(void)
 			}
 			if (state == 0 && !slot)
 			{
-				slot = slot_take(c->priority);
+				slot = slot_take(&c->token);
 				if (slot)
-					slot_start(slot, c->stream, c->block, NULL, c->priority);
+					slot_start(slot, &c->token, c->block, NULL);
 			}
 			if (slot)
 			{
@@ -719,7 +713,7 @@ static void claims_update(void)
 				c->generation = slot->generation;
 				state = 1;
 			}
-			else if (state == 0 && now - c->start_tick > ((s->flags & STREAM_PROMPT) ? CLAIM_PROMPT_MS : CLAIM_WAIT_MS))
+			else if (state == 0 && now - c->start_tick > ((c->token.flags & STREAM_PROMPT) ? CLAIM_PROMPT_MS : CLAIM_WAIT_MS))
 				state = -1;
 		}
 		if (state == 1)
@@ -746,6 +740,122 @@ static void claims_update(void)
 
 /* ---------- the streams' reader */
 
+static int read_at(HANDLE file, unsigned long offset, void *into, unsigned long bytes)
+{
+	LARGE_INTEGER at;
+	DWORD read = 0;
+
+	at.QuadPart = offset;
+	return SetFilePointerEx(file, at, NULL, FILE_BEGIN) && ReadFile(file, into, bytes, &read, NULL) && read == bytes;
+}
+
+/* THE BANK KEPT IN MEMORY (a console of 128 MB: HALO3_XBOX_SOUND_MEMORY_MAPS, a
+map's KB, HALO3_XBOX_SOUND_MEMORY_KB for the others but the menu, 0; taken from the map's own
+memory when it loads). Each 64 KB of the bank the reader has read stays until another needs its place, the one not
+heard for the longest first, so a sound heard again costs the disc nothing. Where half the bank or more fits
+(multiplayer), the reader fills the places still free while no ring wants anything: some seconds into the game little
+or nothing is read any more (of a campaign's bank that would be mostly the other areas' sounds). The reader's alone; reset with the reader idle (xbox_sound_map_loaded waits for it). */
+#define KEPT_BYTES (64UL * 1024)
+#define KEPT_BLOCKS 4096 /* 256 MB of bank: The Covenant's is 134 */
+#define KEPT_PLACES 512  /* 32 MB of memory */
+static struct
+{
+	unsigned char *memory;
+	unsigned long places, filled, bank_bytes, clock, next, drive_reads, drive_bytes;
+	unsigned short place_of[KEPT_BLOCKS]; /* a block's place + 1; 0: not in memory */
+	unsigned short holds[KEPT_PLACES];    /* a place's block + 1; 0: none */
+	unsigned long used[KEPT_PLACES];
+} kept;
+
+unsigned long xbox_sound_kept_bytes(const char *name)
+{
+	unsigned long bytes = xbox_map_memory_kb(port_xbox_getenv("HALO3_XBOX_SOUND_MEMORY_MAPS"), name);
+
+	if (!bytes && !strstr(name, "mainmenu"))
+		bytes = (unsigned long)setting_number("HALO3_XBOX_SOUND_MEMORY_KB", 0, 0, 32768);
+	/* (at 720p a megabyte less: the pool is smaller there, and four multiplayer maps would not fit) */
+	if (nx_video_physical_height() > 480 && bytes > 4096 && !strstr(name, "mainmenu"))
+		bytes -= 1024;
+	bytes = xbox_sound_wanted() ? (bytes << 10) & ~(KEPT_BYTES - 1) : 0;
+	return bytes < KEPT_PLACES * KEPT_BYTES ? bytes : KEPT_PLACES * KEPT_BYTES;
+}
+
+/* the next bank's memory (NULL: none); the last map's is the game's again, its bank closed */
+void xbox_sound_kept_given(void *block, unsigned long bytes)
+{
+	kept.memory = block;
+	kept.places = block ? bytes / KEPT_BYTES : 0;
+}
+
+static void kept_reset(HANDLE file)
+{
+	kept.bank_bytes = file != INVALID_HANDLE_VALUE ? GetFileSize(file, NULL) : 0;
+	kept.clock = kept.next = kept.filled = 0;
+	memset(kept.place_of, 0, sizeof(kept.place_of));
+	memset(kept.holds, 0, sizeof(kept.holds));
+	memset(kept.used, 0, sizeof(kept.used));
+}
+
+/* a block of the bank in memory, or NULL (it cannot be read) */
+static const unsigned char *kept_block(HANDLE file, unsigned long block)
+{
+	unsigned long place = kept.place_of[block], from = block * KEPT_BYTES, bytes, i;
+
+	if (!place)
+	{
+		for (i = 1; i < kept.places; i++)
+			if (kept.used[i] < kept.used[place])
+				place = i;
+		if (kept.holds[place])
+			kept.place_of[kept.holds[place] - 1] = 0;
+		else
+			kept.filled++;
+		kept.holds[place] = 0;
+		bytes = kept.bank_bytes - from < KEPT_BYTES ? kept.bank_bytes - from : KEPT_BYTES;
+		kept.drive_reads++;
+		kept.drive_bytes += bytes;
+		if (!read_at(file, from, kept.memory + place * KEPT_BYTES, bytes))
+			return NULL;
+		kept.holds[place] = (unsigned short)(block + 1);
+		kept.place_of[block] = (unsigned short)++place;
+	}
+	kept.used[place - 1] = ++kept.clock;
+	return kept.memory + (place - 1) * KEPT_BYTES;
+}
+
+static int bank_read(HANDLE file, unsigned long offset, unsigned char *into, unsigned long bytes)
+{
+	if (!kept.places || offset + bytes > kept.bank_bytes || kept.bank_bytes > KEPT_BLOCKS * KEPT_BYTES)
+	{
+		kept.drive_reads++;
+		kept.drive_bytes += bytes;
+		return read_at(file, offset, into, bytes);
+	}
+	while (bytes)
+	{
+		const unsigned long at = offset % KEPT_BYTES;
+		const unsigned long part = bytes < KEPT_BYTES - at ? bytes : KEPT_BYTES - at;
+		const unsigned char *block = kept_block(file, offset / KEPT_BYTES);
+
+		if (!block)
+			return 0;
+		memcpy(into, block + at, part);
+		offset += part;
+		into += part;
+		bytes -= part;
+	}
+	return 1;
+}
+
+/* a place is free and block kept.next is the next to fetch ahead */
+static int kept_fill_wanted(void)
+{
+	while (kept.next * KEPT_BYTES < kept.bank_bytes && kept.next < KEPT_BLOCKS && kept.place_of[kept.next])
+		kept.next++;
+	return kept.places * KEPT_BYTES * 2 >= kept.bank_bytes && kept.filled < kept.places &&
+		kept.next * KEPT_BYTES < kept.bank_bytes && kept.next < KEPT_BLOCKS;
+}
+
 static unsigned long __stdcall reader_thread(void *parameter)
 {
 	stack_paint painted;
@@ -758,7 +868,7 @@ static unsigned long __stdcall reader_thread(void *parameter)
 	for (;;)
 	{
 		stream_slot *slot = NULL;
-		unsigned long from = 0, room = 0, generation = 0, bytes = 0, offset = 0, best = 0xFFFFFFFFUL;
+		unsigned long from = 0, room = 0, generation = 0, bytes = 0, head = 0, offset = 0, best = 0xFFFFFFFFUL;
 		unsigned char *into = NULL;
 		HANDLE file;
 		int i;
@@ -823,36 +933,46 @@ static unsigned long __stdcall reader_thread(void *parameter)
 		}
 		if (slot)
 		{
-			const bank_stream *s = stream_get((unsigned long)slot->stream);
-
 			generation = slot->generation;
 			bytes = room * slot->block_bytes;
-			offset = s->offset + from * slot->block_bytes;
+			offset = slot->offset + from * slot->block_bytes;
 			into = slot->ring + (from % slot->capacity) * slot->block_bytes;
+			head = (slot->capacity - from % slot->capacity) * slot->block_bytes; /* to the ring's end; the rest from its start */
+			if (head > bytes)
+				head = bytes;
 			sound.reading = 1; /* (a map's load waits for this before it frees the rings) */
 		}
 		file = sound.file;
+		if (!slot && file && kept_fill_wanted())
+			sound.reading = 1;
 		LeaveCriticalSection(&sound.lock);
 		if (!slot)
 		{
+			if (sound.reading)
+			{
+				/* (a block that cannot be read is passed over: its sounds read it themselves) */
+				kept_block(file, kept.next++);
+				EnterCriticalSection(&sound.lock);
+				sound.reading = 0;
+				LeaveCriticalSection(&sound.lock);
+			}
 			Sleep(10);
 			continue;
 		}
 		/* outside the lock: the blocks read are past the ring's count, which the mixer does not look at */
 		{
 			DWORD read = 0, took, start = GetTickCount();
-			LARGE_INTEGER at;
 
-			at.QuadPart = offset;
-			if (!SetFilePointerEx(file, at, NULL, FILE_BEGIN) || !ReadFile(file, into, bytes, &read, NULL))
-				read = 0;
+			if (bank_read(file, offset, into, head) && (head == bytes || bank_read(file, offset + head, slot->ring, bytes - head)))
+				read = bytes;
 			took = GetTickCount() - start;
 			EnterCriticalSection(&sound.lock);
 			if (slot->generation == generation && read == bytes && slot->first + slot->count == from)
 				slot->count += room;
 			sound.reading = 0;
-			sound.reads++;
-			sound.read_bytes += read;
+			sound.reads += kept.drive_reads;
+			sound.read_bytes += kept.drive_bytes;
+			kept.drive_reads = kept.drive_bytes = 0;
 			sound.read_ms += took;
 			if (took > sound.read_ms_max)
 				sound.read_ms_max = took;
@@ -862,16 +982,15 @@ static unsigned long __stdcall reader_thread(void *parameter)
 	return 0;
 }
 
-void xbox_sound_prefetch(const void *owner, unsigned long stream, unsigned long block, int ahead)
+void xbox_sound_prefetch(const void *owner, const xbox_sound_token *token, unsigned long block, int ahead)
 {
-	const bank_stream *s;
+	const unsigned long stream = token->stream;
 	stream_slot *slot;
 
-	if (!sound.slot_count)
+	if (!sound.slot_count || !is_streamed(token))
 		return;
 	EnterCriticalSection(&sound.lock);
-	s = stream_get(stream);
-	if (!s || !(s->flags & STREAM_STREAMED) || !sound.slot_count)
+	if (token->serial != sound.serial || !sound.slot_count)
 	{
 		LeaveCriticalSection(&sound.lock);
 		return;
@@ -883,9 +1002,9 @@ void xbox_sound_prefetch(const void *owner, unsigned long stream, unsigned long 
 		slot = slot_find(owner, stream, block, 0);
 		if (!slot || !(slot_reaches(slot, block) || (slot->owner == owner && block >= slot->want)))
 		{
-			slot = slot_take(stream_priority(s));
+			slot = slot_take(token);
 			if (slot)
-				slot_start(slot, stream, block, NULL, stream_priority(s));
+				slot_start(slot, token, block, NULL);
 		}
 	}
 	else
@@ -894,9 +1013,9 @@ void xbox_sound_prefetch(const void *owner, unsigned long stream, unsigned long 
 		if (!slot)
 		{
 			/* (a sound that started without a claim: its ring now, its first blocks silent until they are read) */
-			slot = slot_take(stream_priority(s));
+			slot = slot_take(token);
 			if (slot)
-				slot_start(slot, stream, block, owner, stream_priority(s));
+				slot_start(slot, token, block, owner);
 		}
 		if (slot)
 		{
@@ -910,97 +1029,29 @@ void xbox_sound_prefetch(const void *owner, unsigned long stream, unsigned long 
 
 /* ---------- blocks */
 
-/* IMA ADPCM by tables: a sample's difference (signed) and the next step index, by step index x 16 + code -- the
-   reference decoder's shifts and sums done once for all 89 x 16 cases (made by xbox_sound_output_start), so a sample
-   costs two lookups and a clamp without branches, about half the instructions it took (the same samples: checked
-   against the shifts and sums on 2 million random blocks, scratchpad sound2/adpcmtest.c) */
-static int adpcm_difference[89 * 16];
-static unsigned char adpcm_next[89 * 16];
-
-static void adpcm_tables(void)
-{
-	int index, code;
-
-	for (index = 0; index < 89; index++)
-		for (code = 0; code < 16; code++)
-		{
-			int step = step_table[index], diff = step >> 3, next = index + index_table[code];
-
-			if (code & 4)
-				diff += step;
-			if (code & 2)
-				diff += step >> 1;
-			if (code & 1)
-				diff += step >> 2;
-			adpcm_difference[index * 16 + code] = (code & 8) ? -diff : diff;
-			adpcm_next[index * 16 + code] = (unsigned char)(next < 0 ? 0 : next > 88 ? 88 : next);
-		}
-}
-
-static void decode_block(const unsigned char *in, unsigned channels, short *out)
-{
-	unsigned c;
-
-	for (c = 0; c < channels; c++, in += 36)
-	{
-		const unsigned char *code = in + 4, *end = code + XBOX_SOUND_BLOCK_FRAMES / 2;
-		int predictor = (short)(in[0] | in[1] << 8);
-		unsigned state = (unsigned)in[2] * 16; /* (the step index x 16) */
-		short *to = out + c;
-
-		/* (two samples a byte, the low nibble first) */
-		for (; code < end; code++, to += 2 * channels)
-		{
-			const unsigned two = *code;
-
-			predictor += adpcm_difference[state + (two & 15)];
-			predictor = predictor > 32767 ? 32767 : predictor < -32768 ? -32768 : predictor;
-			state = (unsigned)adpcm_next[state + (two & 15)] * 16;
-			to[0] = (short)predictor;
-			predictor += adpcm_difference[state + (two >> 4)];
-			predictor = predictor > 32767 ? 32767 : predictor < -32768 ? -32768 : predictor;
-			state = (unsigned)adpcm_next[state + (two >> 4)] * 16;
-			to[channels] = (short)predictor;
-		}
-	}
-}
-
 /* (under the lock: the engine's frame holds it) */
-int xbox_sound_block(const void *owner, unsigned long stream, unsigned long block, short *out)
+const unsigned char *xbox_sound_block(const void *owner, const xbox_sound_token *token, unsigned long block)
 {
-	const bank_stream *s = stream_get(stream);
-
-	if (!s || block * XBOX_SOUND_BLOCK_FRAMES >= s->samples)
-		return 0;
-	if (s->flags & STREAM_STREAMED)
+	if (token->serial != sound.serial || block * XBOX_SOUND_BLOCK_FRAMES >= token->samples)
+		return NULL;
+	if (is_streamed(token))
 	{
-		stream_slot *slot = slot_find(owner, stream, block, 1);
+		stream_slot *slot = slot_find(owner, token->stream, block, 1);
 
 		if (!slot || !slot_covers(slot, block))
 		{
 			sound.refused_blocks++;
-			return 0;
+			return NULL;
 		}
 		slot->last_frame = sound.frame;
-		decode_block(slot->ring + (block % slot->capacity) * slot->block_bytes, s->channels, out);
-		return 1;
+		return slot->ring + (block % slot->capacity) * slot->block_bytes;
 	}
-	if (stream >= sound.stream_count || s->offset < sound.resident_at)
-		return 0;
-	decode_block(sound.resident + (s->offset - sound.resident_at) + block * 36UL * s->channels, s->channels, out);
-	return 1;
+	if (token->offset < sound.resident_at)
+		return NULL;
+	return sound.resident + (token->offset - sound.resident_at) + block * 36UL * token->channels;
 }
 
 /* ---------- the bank */
-
-static int read_at(HANDLE file, unsigned long offset, void *into, unsigned long bytes)
-{
-	LARGE_INTEGER at;
-	DWORD read = 0;
-
-	at.QuadPart = offset;
-	return SetFilePointerEx(file, at, NULL, FILE_BEGIN) && ReadFile(file, into, bytes, &read, NULL) && read == bytes;
-}
 
 static void bank_close(void)
 {
@@ -1023,6 +1074,7 @@ static void bank_close(void)
 	sound.streamed = NULL;
 	sound.stream_count = sound.streamed_loaded = sound.total_streams = 0;
 	sound.keys = NULL;
+	sound.resident = NULL;
 	sound.key_count = 0;
 	sound.stream_keys[0] = sound.stream_keys[1] = NULL;
 	sound.stream_key_count[0] = sound.stream_key_count[1] = 0;
@@ -1099,22 +1151,11 @@ static int index_load(HANDLE file, const bank_header *header, int use_small, uns
 	*with_chatter = 0;
 	if (header->version < 2 || !header->streamed_count)
 		return 0;
-	if (use_small && header->streamed_small_key_count)
+	if (use_small)
 	{
 		key_count[0] = header->streamed_small_key_count;
 		keys_at[0] = header->streamed_small_keys_at;
 		table_count = header->streamed_core_count;
-	}
-	else if (use_small)
-	{
-		/* (build 98) a level's on a console of 64 MB: the core keys, and the full set's for the resident sounds the
-		small set leaves out (xbox_sound_map_loaded has them streamed) */
-		key_count[0] = header->core_key_count;
-		keys_at[0] = header->core_keys_at;
-		key_count[1] = header->full_key_count;
-		keys_at[1] = header->full_keys_at;
-		table_count = header->streamed_core_count;
-		lists = 2;
 	}
 	else
 	{
@@ -1143,7 +1184,7 @@ static int index_load(HANDLE file, const bank_header *header, int use_small, uns
 	keys_bytes[1] = lists == 2 ? key_count[1] * sizeof(bank_key) : 0;
 	bytes = table_bytes + keys_bytes[0] + keys_bytes[1];
 	in_region = bytes + 16 <= region_room; /* port (night camp 02): the block's room needs no reserve */
-	if (reserve_kb && !in_region && free_kb() * 1024UL < (reserve_kb * 1024UL) + bytes + rings_bytes)
+	if (!use_small && !in_region && free_kb() * 1024UL < (reserve_kb * 1024UL) + bytes + rings_bytes)
 		return 0;
 	sound.index = in_region ? sound.region + region_used : malloc(bytes + 4);
 	sound.index_in_region = in_region;
@@ -1171,6 +1212,56 @@ static int index_load(HANDLE file, const bank_header *header, int use_small, uns
 	return 1;
 }
 
+/* a console of 64 MB: every table of the bank into the paged block, the combat dialogue's left out if they are too
+large for it; 0 if they do not fit. (Read through a small buffer: the pager's memory is not read into straight.) */
+static int tables_load(HANDLE file, const bank_header *header)
+{
+	unsigned long at[5], bytes[5], used = 0, done;
+	int parts = 5, i;
+	unsigned char *buffer;
+
+	at[0] = header->streams_at;
+	bytes[0] = header->stream_count * sizeof(bank_stream);
+	at[1] = header->full_keys_at;
+	bytes[1] = header->full_key_count * sizeof(bank_key);
+	at[2] = header->streamed_at;
+	bytes[2] = header->streamed_count * sizeof(bank_stream);
+	at[3] = header->core_keys_at;
+	bytes[3] = header->core_key_count * sizeof(bank_key);
+	at[4] = header->chatter_keys_at;
+	bytes[4] = header->chatter_key_count * sizeof(bank_key);
+	if (bytes[0] + bytes[1] + bytes[2] + bytes[3] + bytes[4] > TABLES_BYTES)
+		parts = 4;
+	if (header->version < 2 || bytes[0] + bytes[1] + bytes[2] + bytes[3] > TABLES_BYTES)
+		return 0;
+	buffer = malloc(16384);
+	if (!buffer)
+		return 0;
+	for (i = 0; i < parts; i++)
+		for (done = 0; done < bytes[i]; )
+		{
+			const unsigned long part = bytes[i] - done < 16384 ? bytes[i] - done : 16384;
+
+			if (!read_at(file, at[i] + done, buffer, part))
+			{
+				free(buffer);
+				return 0;
+			}
+			memcpy(sound.tables + used, buffer, part);
+			used += part;
+			done += part;
+		}
+	free(buffer);
+	sound.index_bytes = used;
+	sound.streamed = (bank_stream *)(sound.tables + bytes[0] + bytes[1]);
+	sound.streamed_loaded = header->streamed_count;
+	sound.stream_keys[0] = (bank_key *)(sound.tables + bytes[0] + bytes[1] + bytes[2]);
+	sound.stream_key_count[0] = header->core_key_count;
+	sound.stream_keys[1] = parts == 5 ? (bank_key *)(sound.tables + bytes[0] + bytes[1] + bytes[2] + bytes[3]) : NULL;
+	sound.stream_key_count[1] = parts == 5 ? header->chatter_key_count : 0;
+	return 1;
+}
+
 void xbox_sound_map_loaded(const char *name)
 {
 	char path[96], text[400];
@@ -1178,7 +1269,7 @@ void xbox_sound_map_loaded(const char *name)
 	bank_header header;
 	unsigned long streams_bytes, keys_at, keys_bytes, key_count, resident_at, resident_bytes, i, streamed = 0;
 	unsigned long free_before, reserve_kb, rings_bytes;
-	int use_small, small_streams, wanted_rings, with_chatter = 0, indexed = 0;
+	int use_small, wanted_rings, with_chatter = 0, indexed = 0;
 
 	if (!sound.playing)
 	{
@@ -1218,35 +1309,40 @@ void xbox_sound_map_loaded(const char *name)
 		rings_ready(0, 0);
 		return;
 	}
+	kept_reset(file);
+	if (sound.tables && tables_load(file, &header))
+	{
+		const int rings = rings_ready(MAX_SLOTS, 0);
+
+		EnterCriticalSection(&sound.lock);
+		sound.header = header;
+		sound.streams = (bank_stream *)sound.tables;
+		sound.stream_count = header.stream_count;
+		sound.total_streams = sound.stream_count + sound.streamed_loaded;
+		sound.keys = (bank_key *)(sound.tables + header.stream_count * sizeof(bank_stream));
+		sound.key_count = header.full_key_count;
+		sound.file = file;
+		strncpy(sound.name, name, sizeof(sound.name) - 1);
+		LeaveCriticalSection(&sound.lock);
+		snprintf(text, sizeof(text), "halo3-xbox: sound: bank %s, every sound of it read as it plays: %lu streams, "
+			"%lu+%lu+%lu keys, %lu KB of tables in paged memory; %d rings of %lu KB; %lu KB of the bank's %lu kept in "
+			"memory (HALO3_XBOX_SOUND_MEMORY_MAPS); the kernel's free memory %lu KB before, %lu KB after\n", path, sound.total_streams, sound.key_count, sound.stream_key_count[0],
+			sound.stream_key_count[1], sound.index_bytes / 1024, rings, sound.ring_bytes / 1024, kept.places * (KEPT_BYTES / 1024),
+			kept.bank_bytes / 1024, free_before, free_kb());
+		nx_print(text);
+		return;
+	}
 	/* one block: the streams' table, the set's keys, the set's resident data. The full set goes in the rest of the
 	game's sound cache block (xbox_sound_cache_given: the 1 MB of a 128 MB console, which held only tokens); a full
 	set too large for it falls back to the small one, which goes in the heap */
 	use_small = sound.small;
-	/* port (night camp 02): the rings at the end of the sound cache block. (build 98) For each map (no ring is in use
-	here: bank_close): 12, or as many as the block has room for behind the map's full set and its streamed tables */
-	if (!sound.small && sound.region && sound.ring_bytes)
+	/* port (night camp 02): the rings at the end of the sound cache block, decided once (their addresses stay) */
+	if (!sound.small && sound.region && !sound.region_rings && sound.ring_bytes)
 	{
-		int rings = (int)setting_number("HALO3_XBOX_SOUND_STREAMS", 0, 0, MAX_SLOTS); /* (night camp 06) 8 were too few */
+		int rings = (int)setting_number("HALO3_XBOX_SOUND_STREAMS", 12, 2, 12); /* (night camp 06) 8 were too few */
 
-		if (rings < 2)
-		{
-			unsigned long need = header.stream_count * sizeof(bank_stream) + header.full_key_count * sizeof(bank_key) +
-				header.full_bytes + 64;
-
-			if (header.version >= 2)
-				need += header.streamed_count * sizeof(bank_stream) +
-					(header.core_key_count + header.chatter_key_count) * sizeof(bank_key);
-			rings = need < sound.region_bytes ? (int)((sound.region_bytes - need) / sound.ring_bytes) : 0;
-			rings = rings > MAX_SLOTS ? MAX_SLOTS : rings < 12 ? 12 : rings;
-		}
-		while (rings && sound.region_bytes < (unsigned long)rings * sound.ring_bytes + (rings > 12 ? 0 : BANK_ROOM_MIN))
+		while (rings && sound.region_bytes < (unsigned long)rings * sound.ring_bytes + BANK_ROOM_MIN)
 			rings--;
-		/* (the rings of the map before are given up: rings_ready hands out this map's) */
-		EnterCriticalSection(&sound.lock);
-		for (i = 0; i < MAX_SLOTS; i++)
-			if (ring_in_region(sound.slots[i].ring))
-				sound.slots[i].ring = NULL;
-		LeaveCriticalSection(&sound.lock);
 		sound.region_rings = rings;
 		if (rings)
 		{
@@ -1294,39 +1390,19 @@ void xbox_sound_map_loaded(const char *name)
 	for (i = 0; i < header.stream_count; i++)
 		if (((bank_stream *)sound.memory)[i].flags & STREAM_STREAMED)
 			streamed++;
-	/* (build 98) a level's streamed sound on a console of 64 MB, unless HALO3_XBOX_SOUND_STREAMS is 0 */
-	small_streams = use_small && header.version >= 2 && !header.streamed_small_key_count && header.core_key_count ?
-		(int)setting_number("HALO3_XBOX_SOUND_STREAMS", SMALL_RINGS, 0, MAX_SLOTS) : 0;
-	reserve_kb = small_streams ? (unsigned long)setting_number("HALO3_XBOX_SOUND_RESERVE_KB", SMALL_RESERVE_KB, 1, 32768) :
-		use_small ? 0 : (unsigned long)setting_number("HALO3_XBOX_SOUND_RESERVE_KB", 2560, 0, 32768);
+	reserve_kb = use_small ? 0 : (unsigned long)setting_number("HALO3_XBOX_SOUND_RESERVE_KB", 2560, 0, 32768);
 	/* (night camp 06) by default as many as the block has (12), 8 when they would be in the heap */
-	wanted_rings = small_streams ? small_streams : use_small ? 2 : (int)setting_number("HALO3_XBOX_SOUND_STREAMS",
-		sound.region_rings > 8 ? sound.region_rings : 8, 0, MAX_SLOTS);
-	if (!use_small && wanted_rings < 2)
-		wanted_rings = sound.region_rings > 8 ? sound.region_rings : 8;
-	/* (build 105) a campaign level (its name begins with its number) has 20 voices and more in a big fight: up to 8 rings
-	more in the heap */
-	if (!use_small && name[0] >= '0' && name[0] <= '9' && setting_number("HALO3_XBOX_SOUND_STREAMS", 0, 0, MAX_SLOTS) < 2)
-		wanted_rings = wanted_rings + 8 > MAX_SLOTS ? MAX_SLOTS : wanted_rings + 8;
+	wanted_rings = use_small ? 2 : (int)setting_number("HALO3_XBOX_SOUND_STREAMS",
+		sound.region_rings > 8 ? sound.region_rings : 8, 2, 12);
 	/* port (night camp 02): the heap's part (the block's rings cost the kernel nothing) */
 	rings_bytes = (unsigned long)(wanted_rings > sound.region_rings ? wanted_rings - sound.region_rings : 0) *
 		sound.ring_bytes;
 	sound.stream_count = header.stream_count;
-	if (header.version >= 2 && (!use_small || small_streams || header.streamed_small_key_count))
+	if (header.version >= 2)
 	{
-		/* (a small console's tables need room for three of its rings; the others come if the memory has them) */
-		indexed = index_load(file, &header, use_small, reserve_kb, small_streams ? 3 * sound.ring_bytes : rings_bytes,
-			&with_chatter);
+		indexed = index_load(file, &header, use_small, reserve_kb, rings_bytes, &with_chatter);
 		if (indexed)
 			streamed += sound.streamed_loaded;
-		if (indexed && small_streams)
-			for (i = 0; i < header.stream_count; i++)
-			{
-				bank_stream *s = &((bank_stream *)sound.memory)[i];
-
-				if (!(s->flags & (STREAM_STREAMED | STREAM_SMALL)))
-					s->flags |= STREAM_STREAMED | STREAM_PROMPT | (2 << STREAM_PRIORITY_SHIFT);
-			}
 	}
 	/* (the rings are empty and the reader idle: bank_close above) */
 	if (streamed && !rings_ready(wanted_rings, reserve_kb))
@@ -1379,13 +1455,24 @@ int xbox_sound_token_make(unsigned long tag_index, unsigned long chunk_offset, x
 		if (list == 2)
 			return 0;
 	}
-	token->ticket = 0;
+	/* a streamed sound claims a ring for its first blocks (the cache keeps it pending until they are in), unless one has
+	the whole of it */
+	if (is_streamed(token) && sound.slot_count)
 	{
-		const bank_stream *s = stream_get(token->stream);
+		EnterCriticalSection(&sound.lock);
+		for (list = 0; list < sound.slot_count; list++)
+		{
+			stream_slot *slot = &sound.slots[list];
 
-		/* a streamed sound claims a ring for its first blocks (the cache keeps it pending until they are in) */
-		if (s && (s->flags & STREAM_STREAMED) && sound.slot_count)
-			token->ticket = claim_new(token->stream, token->first / XBOX_SOUND_BLOCK_FRAMES, stream_priority(s));
+			if (slot->stream == (long)token->stream && slot->whole && slot->count == slot->blocks)
+			{
+				slot->last_frame = sound.frame;
+				break;
+			}
+		}
+		LeaveCriticalSection(&sound.lock);
+		if (list == sound.slot_count)
+			token->ticket = claim_new(token, token->first / XBOX_SOUND_BLOCK_FRAMES);
 	}
 	return 1;
 }
@@ -1417,6 +1504,9 @@ static int key_token(const bank_key *keys, unsigned long count, unsigned long ta
 			token->native_rate = key->rate;
 			token->data_rate = stream->rate;
 			token->channels = stream->channels;
+			token->offset = stream->offset;
+			token->samples = stream->samples;
+			token->flags = stream->flags;
 			token->serial = sound.serial;
 			token->ticket = 0;
 			return 1;
@@ -1429,14 +1519,23 @@ static int key_token(const bank_key *keys, unsigned long count, unsigned long ta
 	return 0;
 }
 
+int xbox_sound_token_radio(xbox_sound_token *token)
+{
+	if (!(token->flags & STREAM_OVER_RADIO))
+		return 0;
+	token->flags &= ~(unsigned long)STREAM_OVER_RADIO;
+	token->offset += stream_blocks(token) * 36 * token->channels;
+	token->stream++;
+	token->ticket = 0;
+	return 1;
+}
+
 int xbox_sound_token_current(const xbox_sound_token *token)
 {
 	return token->serial == sound.serial && sound.streams && token->stream < sound.total_streams;
 }
 
 /* ---------- the engine's frame */
-
-static volatile unsigned long long engine_cycles; /* the XAudio engine's frames and the mix, alone (fill_and_capture) */
 
 void xbox_sound_frame_begin(void)
 {
@@ -1449,27 +1548,25 @@ void xbox_sound_engine_memory(unsigned long voices, unsigned long bytes)
 	sound.engine_bytes = bytes;
 }
 
-void xbox_sound_frame_end(unsigned long voices_mixed)
+void xbox_sound_frame_end(void)
 {
 	sound.frame++;
 	LeaveCriticalSection(&sound.lock);
 	sound.window_frames++;
-	sound.voices_total += voices_mixed;
-	if (voices_mixed > sound.voices_peak)
-		sound.voices_peak = voices_mixed;
+	if (!output_stack.low)
+		stack_paint_below(&output_stack, 14 * 1024);
 	/* every five seconds (937.5 frames of 256 at 48 kHz): what the sound cost */
 	if (sound.window_frames >= 938)
 	{
-		unsigned long played, late, output_bytes, reads, read_kb, read_ms, read_max, made, failed, claims_late;
-		unsigned long stolen, peak;
-		unsigned long long cycles, now = __builtin_ia32_rdtsc(), window = now - sound.window_start;
-		static unsigned long long last_cycles, last_engine;
-		unsigned long long engine = engine_cycles;
+		unsigned long reads, read_kb, read_ms, read_max, made, failed, claims_late, stolen, peak;
+		unsigned long long now = __builtin_ia32_rdtsc(), window = now - sound.window_start;
+		static struct nx_sound_account last;
+		struct nx_sound_account chip;
 		unsigned long reader_used;
-		char text[560];
+		char text[768];
 		int i, filled = 0, in_use = 0, reader_alive;
 
-		nx_audio_statistics(&played, &late, &cycles, &output_bytes);
+		nx_sound_account(&chip);
 		EnterCriticalSection(&sound.lock);
 		for (i = 0; i < sound.slot_count; i++)
 			if (sound.slots[i].stream >= 0)
@@ -1493,112 +1590,37 @@ void xbox_sound_frame_end(unsigned long voices_mixed)
 		if (!window)
 			window = 1;
 		snprintf(text, sizeof(text),
-			"halo3-xbox: sound: 5 s: %lu frames, voices mixed %lu.%lu a frame (at most %lu), the engine's frames and the mix "
-			"%lu.%lu%% of the processor (the output's thread in all %lu.%lu%%), played %lu frames, late %lu, streamed blocks "
-			"missing %lu, in the rings %d blocks; streams: %d of %d rings in use (at most %lu), %lu claims (%lu failed, "
-			"%lu late, %lu rings taken from lower sounds), %lu reads of %lu KB (%lu ms in all, the longest %lu ms)\n",
-			sound.window_frames, sound.voices_total / sound.window_frames, sound.voices_total * 10 / sound.window_frames % 10,
-			sound.voices_peak, (unsigned long)((engine - last_engine) * 100 / window),
-			(unsigned long)((engine - last_engine) * 1000 / window % 10),
-			(unsigned long)((cycles - last_cycles) * 100 / window),
-			(unsigned long)((cycles - last_cycles) * 1000 / window % 10), played, late,
-			sound.refused_blocks, filled, in_use, sound.slot_count, peak, made, failed, claims_late, stolen, reads,
-			read_kb, read_ms, read_max);
+			"halo3-xbox: sound: 5 s: %lu frames in %lu.%lu%% of the processor; the chip's voices: at most %lu busy, %lu "
+			"sounds found none, %lu ran dry, %lu blocks too many; it put out peaks of %lu and %lu (of 32768); streamed blocks "
+			"missing %lu, in the rings %d blocks; streams: %d of %d rings in use (at most %lu), %lu claims (%lu failed, %lu "
+			"late, %lu rings taken from lower sounds), %lu reads of %lu KB (%lu ms in all, the longest %lu ms)\n",
+			chip.frames - last.frames, (unsigned long)((chip.cycles - last.cycles) * 100 / window),
+			(unsigned long)((chip.cycles - last.cycles) * 1000 / window % 10), chip.busy_most, chip.refused - last.refused,
+			chip.late - last.late, chip.dropped - last.dropped, chip.peak[0] >> 8, chip.peak[1] >> 8, sound.refused_blocks,
+			filled, in_use, sound.slot_count, peak, made, failed, claims_late, stolen, reads, read_kb, read_ms, read_max);
 		nx_log_quiet(text);
-		{
-			unsigned long long loop_cycles, window_cycles;
-			unsigned long samples, skipped_samples, skipped, over_budget, calls, bands[5];
-
-			xaudio_xs_statistics(&loop_cycles, &window_cycles, &samples, &skipped_samples, &skipped, &over_budget,
-				&calls, bands);
-			snprintf(text, sizeof(text),
-				"halo3-xbox: sound: the mix: the voices' sample loops %lu.%lu%% of the processor (their blocks, fetched and "
-				"decoded, %lu.%lu%%), %lu thousand frames of 48 kHz mixed and %lu thousand left silent (blocks not read "
-				"yet); of %lu calls %lu too quiet to mix and %lu over the voice budget (%d); loudness of the rest, from "
-				"-12/-24/-36/-48/-60 dB: %lu/%lu/%lu/%lu/%lu\n",
-				(unsigned long)(loop_cycles * 100 / window), (unsigned long)(loop_cycles * 1000 / window % 10),
-				(unsigned long)(window_cycles * 100 / window), (unsigned long)(window_cycles * 1000 / window % 10),
-				(samples - skipped_samples) / 1000, skipped_samples / 1000, calls, skipped, over_budget, sound.voices,
-				bands[0], bands[1], bands[2], bands[3], bands[4]);
-			nx_log_quiet(text);
-		}
 		EnterCriticalSection(&sound.lock);
 		reader_used = reader_stack.low ? stack_used(&reader_stack) : reader_stack_kept;
 		reader_alive = sound.reader != NULL;
 		LeaveCriticalSection(&sound.lock);
 		snprintf(text, sizeof(text),
-			"halo3-xbox: sound: memory: the engine's %lu voices %lu KB, bank %lu KB, streamed tables %lu KB, rings %d x %lu "
-			"KB, output %lu KB, reader %s; stack used: the output's thread %lu KB, the reader's %lu KB; the kernel's free "
+			"halo3-xbox: sound: memory: the engine's %lu voices %lu KB, bank %lu KB, streamed tables %lu KB, %d rings of up to "
+			"%lu KB, the chip's %lu KB, reader %s; stack used: the output's thread %lu KB, the reader's %lu KB; the kernel's free "
 			"memory %lu KB\n",
 			sound.engine_voices, sound.engine_bytes / 1024, sound.memory ? sound.memory_bytes / 1024 : 0UL,
-			sound.index_bytes / 1024, sound.slot_count, sound.ring_bytes / 1024, output_bytes / 1024,
+			sound.index_bytes / 1024, sound.slot_count, sound.ring_bytes / 1024, chip.bytes / 1024,
 			reader_alive ? "running (16 KB stack)" : "none", (stack_used(&output_stack) + 1023) / 1024,
 			(reader_used + 1023) / 1024, free_kb());
 		nx_log_quiet(text);
-		last_cycles = cycles;
-		last_engine = engine;
+		last = chip;
 		sound.window_start = now;
 		sound.window_frames = 0;
-		sound.voices_total = 0;
-		sound.voices_peak = 0;
 		sound.refused_blocks = 0;
 	}
 }
 
-/* HALO3_XBOX_SOUND_CAPTURE=<ip>:<port> (tests; off unless set): every frame of the mix, as the output gets it, also
-goes out as a UDP datagram (a 4-byte count, then 256 frames of 16-bit stereo), so a test rig hears exactly what the
-console mixed whatever its emulator's own sound does (scratchpad sound/capture_receiver.py) */
-static void (*engine_fill)(short *stereo, unsigned long frames);
-static int capture_socket = -1;
-static struct sockaddr_in capture_to;
-static unsigned long capture_count;
-
-static void fill_and_capture(short *stereo, unsigned long frames)
+int xbox_sound_output_start(void (*tick)(void))
 {
-	unsigned long done;
-	unsigned long long start;
-
-	if (!output_stack.low)
-		stack_paint_below(&output_stack, 20 * 1024);
-	start = __builtin_ia32_rdtsc();
-	engine_fill(stereo, frames);
-	engine_cycles += __builtin_ia32_rdtsc() - start;
-	if (capture_socket < 0)
-		return;
-	for (done = 0; done < frames; done += 256)
-	{
-		unsigned char packet[4 + 256 * 4];
-
-		memcpy(packet, &capture_count, 4);
-		memcpy(packet + 4, stereo + done * 2, 256 * 4);
-		lwip_sendto(capture_socket, packet, sizeof(packet), 0, (const struct sockaddr *)&capture_to, sizeof(capture_to));
-		capture_count++;
-	}
-}
-
-static void (*capture_start(void (*fill)(short *stereo, unsigned long frames)))(short *, unsigned long)
-{
-	char value[48], *colon;
-
-	/* (the engine's own time is measured in every case: fill_and_capture sends only when the setting asks) */
-	engine_fill = fill;
-	if (!setting("HALO3_XBOX_SOUND_CAPTURE", value, sizeof(value), "") || !(colon = strchr(value, ':')))
-		return fill_and_capture;
-	*colon = 0;
-	capture_socket = lwip_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-	if (capture_socket < 0)
-		return fill_and_capture;
-	memset(&capture_to, 0, sizeof(capture_to));
-	capture_to.sin_family = AF_INET;
-	capture_to.sin_port = htons((unsigned short)atoi(colon + 1));
-	capture_to.sin_addr.s_addr = inet_addr(value);
-	nx_print("halo3-xbox: sound: the mix also goes to HALO3_XBOX_SOUND_CAPTURE\n");
-	return fill_and_capture;
-}
-
-int xbox_sound_output_start(void (*fill)(short *stereo, unsigned long frames))
-{
-	char path[16];
 	unsigned long free_before;
 	int i;
 
@@ -1606,15 +1628,13 @@ int xbox_sound_output_start(void (*fill)(short *stereo, unsigned long frames))
 		return 1;
 	if (!xbox_sound_wanted())
 		return 0;
-	adpcm_tables();
 	InitializeCriticalSection(&sound.lock);
 	sound.ring_bytes = sound.small ? 16384 : 32768;
 	for (i = 0; i < MAX_SLOTS; i++)
 		sound.slots[i].stream = -1;
 	sound.window_start = __builtin_ia32_rdtsc();
-	setting("HALO3_XBOX_AUDIO_PATH", path, sizeof(path), "auto");
 	free_before = free_kb();
-	if (!nx_audio_start(capture_start(fill), path, sound.small))
+	if (!nx_sound_start(tick, sound.small))
 	{
 		nx_print("halo3-xbox: sound: no output: no sound\n");
 		return 0;
@@ -1624,8 +1644,8 @@ int xbox_sound_output_start(void (*fill)(short *stereo, unsigned long frames))
 		char text[200];
 
 		snprintf(text, sizeof(text), "halo3-xbox: sound: on, the %s set (HALO3_XBOX_SOUND_SET), volume %d of 256; the "
-			"kernel's free memory %lu KB before the output, %lu KB after (its buffers and thread)\n",
-			sound.small ? "small" : "full", sound.volume, free_before, free_kb());
+			"kernel's free memory %lu KB before the chip's voices, %lu KB after (and their thread)\n",
+			sound.small && !sound.tables ? "small" : "full", sound.volume, free_before, free_kb());
 		nx_print(text);
 	}
 	if (sound.pending[0])

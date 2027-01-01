@@ -1,3 +1,7 @@
 # The options the shipping mainmenu.map was converted with. (With --npot=rows after them they give that map's bytes
 # again: textures made powers of two are the converter's default since 2026-12-01.)
+# the menus' pictures at the screen's scale (drawn for 1280x720): halved once, never more
+--ui-side=2048
 --ui-halve=1
+# the Matchmaking lobby's Earth fills half the screen (768 in retail)
+--side=levels\ui\mainmenu\objects\matchmaking_earth\bitmaps\earth_color=512

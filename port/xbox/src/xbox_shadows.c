@@ -16,7 +16,24 @@ port_storage_data_write). Until somebody chooses, the disc's own setting counts 
 #include "../../sdk/runtime/port_abi.h"
 #include "../../sdk/kernel/storage.h"
 
+int xbox_memory_small(void);                 /* nx_kernel.c */
+
 #define SHADOWS_FILE "stencil_shadows.txt"
+
+/* the disc's own setting */
+int port_xbox_shadows_disc(void)
+{
+	const char *text = port_xbox_getenv("HALO3_XBOX_SHADOWS");
+
+	return text && (text[0] == '1' || text[0] == 's' || text[0] == 'S');
+}
+
+/* does the menu have the row? Not on a console of 64 MB: the 812 KB they take (render/xr_shadows.h) are not there in a level,
+and the main menu's map does not fit any more when start-up keeps them out of the game's pool */
+int port_xbox_shadows_offered(void)
+{
+	return !xbox_memory_small();
+}
 
 static int choice = -2;                      /* -2: not read yet; -1: nobody chose */
 

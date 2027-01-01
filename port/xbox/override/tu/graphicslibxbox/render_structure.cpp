@@ -70,6 +70,14 @@
 #include "scenario/scenario.h"
 #include "structures/structure_bsp_tag.h"
 #include "render/lighting_interface.h"
+#include "geometry/geometry_sampling_types.h"
+#include "geometry/geometry_sampling.h"
+#include "objects/object_header.h"
+#include "objects/objects.h"
+#include "objects/object_definitions.h"
+#include "models/model_types.h"
+#include "models/render_model_definitions.h"
+#include "visibility/visible_items_types.h"
 #include "cache/cache_file_tag_resource_runtime_interface.h"
 #include "cache/geometry_storage.h"
 #include "structures/structure_runtime_resources.h"
@@ -136,7 +144,7 @@ extern "C" { long port_xbox_drawing_bsp = -1; }
 #include "visibility/visibility_projections_and_volumes.h"
 #include "visibility/visibility_region_types.h"
 
-// (port/xbox, build 102: nx_pace.c) 1, down to 0.7 while the campaign's frames are slow
+// (port/xbox, build 102: nx_pace.c) 1, down to 0.7 while the frames are slow
 extern "C" float nx_draw_ease;
 #endif
 
@@ -1743,9 +1751,11 @@ unsigned char g_breakable_surface_stencil_ref;
 //   1  a buffer of lightmap coordinates of the instance's own (two 16-bit numbers a vertex), for the level's lightmap;
 //   2  a buffer of light a vertex (static_per_vertex_lighting): 20 bytes a vertex, of which the console's map
 //      converter makes the second word the lightmap's colour (h3x_lightmap.py; blue, green, red, alpha at byte 4);
-//   3  one light for the whole instance (a probe: 36 half floats, the first of each colour's nine its constant term).
-// The scales are the level lightmap's (coefficients_map_scale[0] and [1]).
+//   3  one light for the whole instance (a probe: 36 half floats, the first of each colour's nine its constant term), or,
+//      for one that the lightmap has nothing for, the engine's default: the probe in the sky's model.
+// The scale is the level lightmap's (coefficients_map_scale[0]).
 extern "C" {
+const void *xr_copy(const void *data, unsigned long bytes);   // where to draw a buffer from: port/xbox/render/xr_copies.c
 struct port_xbox_instance_light_data
 {
     long kind;
@@ -1753,22 +1763,36 @@ struct port_xbox_instance_light_data
     long stride;
     long count;
     float color[3];
-    float scale0, scale1;
+    float scale0;
 };
 port_xbox_instance_light_data port_xbox_instance_light;
+float port_xbox_area_light(float scale0);     // (render_mesh.cpp)
 }
 
-extern "C" { extern long port_xbox_unlit_instance; }
+// (c_lighting_interface::setup_default_lighting's: the first visible sky's, else the sampler's)
+static void port_xbox_default_light(float color[3])
+{
+    const long sky_index = c_visible_items::m_items.skies.count != 0 ? c_visible_items::m_items.skies.entries[0] : NONE;
+    const long object = sky_index != NONE ? OBJECT_GET(sky_index, object_datum, _object_mask_all)->definition_index : NONE;
+    const long model = object != NONE ? ((const s_object_definition *)tag_get('obje', object))->model.index : NONE;
+    const long render_model = model != NONE ? ((const s_model_definition *)tag_get('hlmt', model))->render_model_index : NONE;
+    const render_model_definition *sky = render_model != NONE ? (const render_model_definition *)tag_get('mode', render_model) : NULL;
+    const s_geometry_sample &other = c_geometry_sampler::m_default_lightprobe_sample;
+    color[0] = sky ? sky->ravi_red[0] : other.red[0];
+    color[1] = sky ? sky->ravi_green[0] : other.green[0];
+    color[2] = sky ? sky->ravi_blue[0] : other.blue[0];
+}
+
 static void port_xbox_instance_light_set(const s_scenario_lightmap_bsp_data *structure_lighting, const s_render_geometry *object_lighting,
     long instance_index, const structure_instanced_geometry_instance *instance)
 {
     port_xbox_instance_light_data *light = &port_xbox_instance_light;
     light->kind = 0;
-    port_xbox_unlit_instance = instance_index;
     if (!structure_lighting || instance_index < 0 || instance_index >= structure_lighting->instanced_geometry_lighting.count)
         return;
     light->scale0 = structure_lighting->coefficients_map_scale[0].scale;
-    light->scale1 = structure_lighting->coefficients_map_scale[1].scale;
+    port_xbox_default_light(light->color);
+    light->kind = 3;
     const s_structure_lighting_cluster *cluster =
         &((const s_structure_lighting_cluster *)structure_lighting->instanced_geometry_lighting.address)[instance_index];
     const c_rasterizer_vertex_buffer *buffer = NULL;
@@ -1806,49 +1830,19 @@ static void port_xbox_instance_light_set(const s_scenario_lightmap_bsp_data *str
         if (buffer && buffer->get_d3d_buffer())
             light->kind = 1;
     }
-    if (light->kind)
+    if (light->kind != 3)
     {
-        light->vertices = (const void *)((size_t)buffer->get_d3d_buffer()->Format.BaseAddress << 2);
         light->stride = buffer->get_vertex_stride();
         light->count = buffer->get_vertex_count();
+        // (a word a vertex, whatever the stride says of its halves)
+        light->vertices = xr_copy((const void *)((size_t)buffer->get_d3d_buffer()->Format.BaseAddress << 2),
+            light->count * (light->stride < 4 ? 4 : light->stride));
+        if (!light->vertices)
+            light->kind = 3;
     }
 }
 
-extern "C" bool port_xbox_material_draws(const geometry_material *materials, long material_index, long mode);   // render_mesh.cpp
-
-// (build 102) HALO3_XBOX_UNLIT_LOG=1 (a test setting): the instances drawn without a light of their own, each once, and
-// why: the three places a light may be (a buffer of light a vertex, a probe, lightmap coordinates) and the counts
-extern "C" void xr_log(const char *format, ...);
-extern "C" { long port_xbox_unlit_instance = -1; }
-extern "C" void port_xbox_unlit_log(long vertex_count)
-{
-    static int wanted = -1;
-    static long seen[64], seen_count = 0;
-    if (wanted < 0)
-    {
-        const char *text = port_xbox_getenv("HALO3_XBOX_UNLIT_LOG");
-        wanted = text && text[0] == '1';
-    }
-    if (!wanted || port_xbox_unlit_instance < 0)
-        return;
-    const long key = port_xbox_drawing_bsp << 16 | port_xbox_unlit_instance;
-    for (long index = 0; index < seen_count; index++)
-        if (seen[index] == key)
-            return;
-    if (seen_count >= 64)
-        return;
-    seen[seen_count++] = key;
-    const s_scenario_lightmap_bsp_data *data = scenario_lightmap_find_bsp(global_scenario->lightmap.index, port_xbox_drawing_bsp);
-    const s_structure_lighting_cluster *cluster = data && port_xbox_unlit_instance < data->instanced_geometry_lighting.count ?
-        &((const s_structure_lighting_cluster *)data->instanced_geometry_lighting.address)[port_xbox_unlit_instance] : 0;
-    const structure_bsp *bsp = get_structure_bsp_for_rendering(port_xbox_drawing_bsp);
-    const structure_instanced_geometry_instance *instance = bsp ?
-        &((const structure_instanced_geometry_instance *)bsp->instanced_geometry_instances.address)[port_xbox_unlit_instance] : 0;
-    xr_log("unlit: BSP %ld instance %ld: kind %ld, a vertex %ld, probe %ld, coordinates %ld; the light's %ld vertices, the mesh's %ld",
-        port_xbox_drawing_bsp, port_xbox_unlit_instance, port_xbox_instance_light.kind, cluster ? (long)cluster->primary : -9L,
-        cluster ? (long)cluster->secondary : -9L, instance ? (long)instance->lightmap_texcoords_index : -9L,
-        port_xbox_instance_light.kind ? port_xbox_instance_light.count : 0L, vertex_count);
-}
+extern "C" bool port_xbox_material_draws(const geometry_material *materials, long material_index, long mode);   // PORT_XBOX: render_mesh.cpp
 
 namespace {
 void render_structure_draw_instance_part(s_render_structure_instance_part_context &context, long part_index, long mode, long count)
@@ -1888,11 +1882,10 @@ void render_structure_draw_instance_part(s_render_structure_instance_part_contex
         const structure_instanced_geometry_instance *instance = context.instance;
         const structure_instanced_geometry_definition *definition = context.definition;
         long definition_index = context.definition_index;
-        // PORT_XBOX (build 102): nothing is drawn of this material at this entry point (render_mesh.cpp): its matrix,
-        // lighting and state need not be set. (Glass that breaks keeps its cracks' pass.)
+        // PORT_XBOX: a surface not drawn at this entry point (the cracks of glass that breaks are drawn after it: below)
         {
-            long material_index = ((const s_render_part *)context.mesh->parts.address)[instance_part->part_index].render_method_index;
-            if (material_index != -1 && materials[material_index].breakable_surface_index == 255 &&
+            const long material_index = ((const s_render_part *)context.mesh->parts.address)[instance_part->part_index].render_method_index;
+            if (material_index != NONE && materials[material_index].breakable_surface_index == 255 &&
                 !port_xbox_material_draws(materials, material_index, mode))
                 return;
         }
@@ -1950,7 +1943,6 @@ void render_structure_draw_instance_part(s_render_structure_instance_part_contex
         port_xbox_instance_light_set(context.lightmap, geometry, instance_index, instance);
         render_method_submit_draw_mesh_part(key, geometry, mesh, (const s_part *)part, mode, selection, materials);
         port_xbox_instance_light.kind = 0;
-        port_xbox_unlit_instance = -1;
         if (materials[part->render_method_index].breakable_surface_index != 255 && (instance->flags & 2) == 0)
         {
             rasterizer_set_stencil_mode_with_ref(c_rasterizer::_stencil_mode_decal_read, g_breakable_surface_stencil_ref);
@@ -2252,7 +2244,7 @@ void c_structure_renderer::render_cluster_mesh_part(long mesh_part, e_entry_poin
         {
             unsigned long *selection = 0;
             const geometry_material *material = &materials[part->render_method_index];
-            // PORT_XBOX (build 102): as for the instances above
+            // PORT_XBOX: as for the instances above
             if (material->breakable_surface_index == 255 && !port_xbox_material_draws(materials, part->render_method_index, entry_point))
                 return;
             if (material->breakable_surface_index != 255)
@@ -2334,7 +2326,7 @@ struct port_xbox_decorators
     float origin[3], step[3];
     float eye[3];
     float fade_scale, fade_offset;
-    float light_scale0, light_scale1;
+    float light_scale0, light_scale;
     float shade[2];
 };
 void xr_game_draw_decorators(const port_xbox_decorators *group);
@@ -2439,7 +2431,8 @@ void c_structure_renderer::render_decorators()
                 const c_rasterizer_vertex_buffer *instance_buffer = render_geometry_get_vertex_buffer(
                     &bsp->decorator_instance_buffer, group.instance_buffer_index);
                 if (!vertices || !vertices->get_d3d_buffer() || !instance_buffer || !instance_buffer->get_d3d_buffer() ||
-                    instance_buffer->get_vertex_stride() != 16 || geometry.compression_info.count <= 0 ||
+                    instance_buffer->get_vertex_stride() != 16 || instance_buffer->get_vertex_count() == 0 ||
+                    geometry.compression_info.count <= 0 ||
                     model->instance_starting_mesh_index < 0 || model->instance_starting_mesh_index >= geometry.meshes.count ||
                     set->texture.index == NONE)
                     continue;
@@ -2456,9 +2449,10 @@ void c_structure_renderer::render_decorators()
                     continue;
                 port_xbox_decorators draw;
                 memset(&draw, 0, sizeof(draw));
-                draw.vertices = (const void *)((size_t)vertices->get_d3d_buffer()->Format.BaseAddress << 2);
                 draw.vertex_stride = vertices->get_vertex_stride();
                 draw.vertex_count = vertices->get_vertex_count();
+                draw.vertices = xr_copy((const void *)((size_t)vertices->get_d3d_buffer()->Format.BaseAddress << 2),
+                    draw.vertex_count * draw.vertex_stride);
                 draw.index_count = subpart->index_count;
                 draw.compression[0] = compression->x.upper - compression->x.lower;
                 draw.compression[1] = compression->y.upper - compression->y.lower;
@@ -2493,7 +2487,7 @@ void c_structure_renderer::render_decorators()
                 if (lighting)
                 {
                     draw.light_scale0 = lighting->coefficients_map_scale[0].scale;
-                    draw.light_scale1 = lighting->coefficients_map_scale[1].scale;
+                    draw.light_scale = port_xbox_area_light(draw.light_scale0);
                 }
                 draw.shade[0] = set->pixel_constants_13.i;
                 draw.shade[1] = set->pixel_constants_13.j;

@@ -1,8 +1,7 @@
 /*
 XBOX_ZERO.C
 
-Host hooks the console does without, answered in one place: invites and
-lobby codes, keyboard and mouse, DLC packages, Waves effects, voice chat, the in-game Guide,
+Host hooks the console does without, answered in one place: keyboard and mouse, DLC packages, Waves effects, voice chat, the in-game Guide,
 minidumps, and the PC renderer's Vulkan frontend (port_vk_*: the null device,
 port/sdk/d3d/null_device.cpp, calls it; the console's renderer draws from the
 game's seams instead, port/xbox/RENDERER.md).
@@ -41,10 +40,7 @@ __asm__(
 	ZERO(port_vk_memory_placed) ZERO(port_vk_shader_forget)
 	ZERO(port_vk_shader_pack_index) ZERO(port_vk_texels_written) ZERO(port_vk_presented_extent)
 	ZERO(port_vk_frame_count) ZERO(port_vk_last_frame) ZERO(port_vk_export_read)
-	/* (Xbox Live itself is upstream's live.c over nx_live.c; its invites and lobby codes, invite.c, are not built) */
-	ZERO(port_invite_received)
-	ZERO(port_invite_accepted) ZERO(port_invite_presence) ZERO(port_invite_presence_session)
-	ZERO(port_invite_presence_session_deleted) ZERO(port_invite_trace) ZERO(invite_lobby_update)
+	/* (Xbox Live itself is upstream's: live.c over nx_live.c, and its game invites, invite.c) */
 	/* keyboard and mouse */
 	ZERO(port_input_kbm_action_label) ZERO(port_input_keyboard_actions) ZERO(port_input_keyboard_context)
 	ZERO(port_input_keyboard_report_game) ZERO(port_input_keyboard_report_player)
@@ -60,7 +56,7 @@ __asm__(
 	/* (the Waves modules are port/sdk/audio/waves_bypass.c's: the game halts when its sound starts without them) */
 	ZERO(_xhv_voicechat_mode)
 	/* (LIVE UI: guide_button, guide_controller, guide_controller_lost and guide_showing are nx_liveui.c's) */
-	ZERO(guide_ingame_ui_render) ZERO(guide_menu_update) ZERO(guide_toast_post_icon)
+	ZERO(guide_ingame_ui_render) ZERO(guide_toast_post_icon)
 	ZERO(tag_resource_cache_module_get_section) ZERO(tag_resource_cache_module_section_count)
 	ZERO(tag_resource_cache_next_readable_memory_range)
 	ZERO(xenon_minidump_enumerate_thread_handles) ZERO(xenon_minidump_get_loaded_module_count)
@@ -74,15 +70,17 @@ __asm__(
 	ZERO_CXX("?port_ui_hd_text_reserve_atlases@@YAXXZ")
 	ZERO_CXX("?port_ui_hd_text_glyph@@YAPAUD3DTexture@@IIPAUs_port_ui_hd_glyph@@PATreal_rectangle2d@@@Z")
 	/* the Guide's screens and the music player: shown at once, nothing to show (XShowSigninUI signs the waiting
-	controllers in: xbox_runtime.c) */
-	ZERO(XShowCustomMessageComposeUI) ZERO(XShowFriendRequestUI) ZERO(XShowFriendsUI)
+	controllers in: xbox_runtime.c; XShowFriendsUI is nx_liveui.c's) */
+	ZERO(XShowCustomMessageComposeUI) ZERO(XShowFriendRequestUI)
 	ZERO(XShowGamerCardUI) ZERO(XShowMessageComposeUI) ZERO(XShowPlayerReviewUI)
 	ZERO(XEnableGuestSignin) ZERO(XMPOverrideBackgroundMusic) ZERO(XMPRestoreBackgroundMusic)
 	"\txorl %eax, %eax\n"
 	"\tret\n"
 	".p2align 4\n"
-	/* HRESULT E_FAIL: no voice chat engine */
+	/* HRESULT E_FAIL: no voice chat engine, and no JPEG or PNG files (the menus' map pictures are the console's own
+	textures: override/tu/interfacelibxbox/gui_custom_bitmap_widget.cpp) */
 	ZERO(XHVCreateEngine)
+	ZERO(D3DXGetImageInfoFromFileInMemory) ZERO(D3DXLoadSurfaceFromFileInMemory) ZERO(D3DXSaveSurfaceToFileInMemory)
 	"\tmovl $0x80004005, %eax\n"
 	"\tret\n"
 	".p2align 4\n"

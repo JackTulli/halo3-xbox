@@ -7,8 +7,9 @@ keeps its state in; a hooked game function hands the renderer what it has in han
 game recorded about that device.
 
 The user's decisions it is built to (RENDERER.md, "Decisions"): one ordinary 8-bit frame straight to the back buffer
-(no HDR targets, tone curve, bloom or exposure), no shadows, 640x480, and none of the game's render surfaces is ever
-read as a texture (they have no memory).
+(no HDR targets), 640x480, and none of the game's render surfaces is ever
+read as a texture (they have no memory). The game's own exposure scales the light (`xr_exposure.c`); shadows are an option
+on 128 MB (`xr_shadows.h`). Skies, exposure, glow and ambient occlusion: [SKY.md](SKY.md).
 
 ## Status
 
@@ -17,7 +18,7 @@ read as a texture (they have no memory).
 | Core, 2D path, textures, stand-in font, test screen | **Run on xemu** (the user's, and the hidden test rig's: xemu 0.8.139 on Mesa's Direct3D 12 driver in WSL). Every cell of the test screen is as the table below says, seen in the rig's screenshots. Not run on a console. |
 | The game's bitmaps (`xr_bitmap.c`), the game-side interface (`xr_game.c`), the frame and 2D hooks | **Run on the rig**: the retail main menu's text, highlight bar and logos draw correctly. |
 | The mesh path: `xr_mesh.c`, the two mesh vertex programs, `xr_game_draw_mesh`, the hooks of `render.cpp`, `render_mesh.cpp` and `render_objects.cpp` | **Run on the rig (2026-11-30)**: the test screen's three cubes turn, and the main menu's 3D backdrop draws (the sky, the cloud layers, the fleet, the structures, with their textures; what has no diffuse map the renderer can find is a plain grey). Two things had kept it black, both found on the rig: see "What the rig found". Its arithmetic also passes the check on the build machine (`check/run.sh`). Not run on a console. |
-| The game's HUD geometry, lighting (lightmaps), fog, water, decals, particles | Not written. |
+| The HUD, lightmaps, exposure, terrain, fog, skies, water ([WATER.md](WATER.md)), particles ([PARTICLES.md](PARTICLES.md)), trails and beams, dynamic lights, glows, reflections, lens flares, active camouflage, shadows (128 MB, an option) | **Run on the console** and in xemu. |
 
 ### What the rig found
 
@@ -53,6 +54,7 @@ Top level (globbed into the console build: it must compile at all times):
 | `xr_core.c` | Start, the frame (render target, flip), viewport, scissor, clear, vertex program loading, the state cache (render state, texture stages, constants, vertex arrays), fences, the statistics line, `xr_physical_run` (is this memory one run the GPU can read). |
 | `xr_2d.c` | Screen geometry: the game's screen vertices (position, texture coordinate, colour) as NV2A draws. |
 | `xr_mesh.c` | Meshes: indexed triangles whose vertices the GPU reads in the game's own buffers, one texture, the material's colour; world, rigid and skinned vertices. |
+| `xr_lights.h` | (in `xr_mesh.c`) The game's dynamic lights over the level: a part's triangles near one again, `programs/xr_mesh_light.vp`. |
 | `xr_texture.c` | NV2A textures (swizzled, linear, DXT) and the texture cache: first fit, least-recently-drawn eviction, fences; textures over the caller's own memory (`xr_texture_wrap`). |
 | `xr_bitmap.c` | The game's Xbox 360 texture headers to NV2A textures, at their first draw. |
 | `xr_game.h`, `xr_game.c` | What the hooked game units call, in the game's own numbers. |
@@ -63,11 +65,11 @@ Subfolders (not globbed):
 
 | Folder | What |
 |---|---|
-| `programs/` | The vertex programs (`xr_2d.vp`, `xr_mesh.vp`, `xr_mesh_skinned.vp`: 5, 21 and 40 instructions of the NV2A's 136) and their compiled tables (`.inl`, checked in; included by `xr_core.c`). `build.sh` regenerates the tables with nxdk's vp20compiler, inside the build image. |
+| `programs/` | The vertex programs (`xr_2d.vp`, `xr_mesh.vp`, `xr_mesh_skinned.vp`: 5, 21 and 40 instructions of the NV2A's 136) and their compiled tables (`.inl`, checked in; included by `xr_core.c`). `build.py` regenerates the tables with the RXDK's xsasm. |
 | `hooks/tu/` | Replacement game units, each at the path it has under `tu/` (see "Hooks"). |
 | `hooks/base/` | The unit each hook was made from, unchanged, as it stood when the hook was made. |
 | `hooks/patches/` | `diff -u base hook`: the whole of each change, for review and for re-applying when a base moves on. |
-| `check/` | `run.sh` and `mesh_check.c`: the mesh path's arithmetic checked on the build machine, with no GPU. It compiles the real `xr_mesh.c` and `xr_test.c` for the host inside the build image, stubs what is under them, and runs each test cube's vertex program in a small interpreter of the NV2A's instruction words over the constants and vertices the real code set; every vertex's output is compared with the vertex worked out directly. Objects go to `build-xbox-render/check`. Run it after changing a mesh program, its constants or `xr_mesh.c`. |
+| `check/` | `run.sh` and `mesh_check.c`: the mesh path's arithmetic checked on the build machine, with no GPU (`bash port/xbox/render/check/run.sh`). It compiles the real `xr_mesh.c` and `xr_test.c` for the host, stubs what is under them, and runs each test cube's vertex program in a small interpreter of the NV2A's instruction words over the constants and vertices the real code set; every vertex's output is compared with the vertex worked out directly. Run it after changing a mesh program, its constants or `xr_mesh.c`. |
 
 ## Building it in
 
@@ -77,16 +79,13 @@ Subfolders (not globbed):
   it `port/data/texture_convert.h` by relative path.
 - They call, from the console layer: `nx_gpu_*`, `nx_print`, `nx_log_quiet`, `nx_print_screen_hidden`,
   `nx_microseconds`, `nx_physical_alloc`, `nx_physical_address`, `xbox_pool_contains`,
-  `xbox_pool_physical_address`; from pbkit `pb_show_front_screen`; from upstream's port layer
+  `xbox_pool_physical_address`; from upstream's port layer
   `port_d3d_texture_get_source` (port/sdk/d3d/xgraphics.cpp), `xenos_texture_get_layout` and
-  `xenos_tiled_offset_2d` (port/data/texture_convert.cpp); from the kernel and nxdk `Sleep`, `NtYieldExecution`,
+  `xenos_tiled_offset_2d` (port/data/texture_convert.cpp); from the kernel and the C library `Sleep`, `NtYieldExecution`,
   `snprintf`, `vsnprintf`, `mem*`, `strlen`.
 - `port_vk_memory_streamed` (the game's pager reporting a rewritten resource page) forwards to
   `xr_game_memory_streamed` (done in `port/xbox/src/xbox_zero.c`).
-- Compile check used here (never the project's build): every `.c` with the flags of `port/xbox/src/nx_gpu.c` from
-  `build-xbox/build.ninja` plus `-Wall -Wextra`; every hook unit with its own unit's DEFINES / INCLUDES / FLAGS from
-  the same file, composed as `port/xbox/build/link-xbox.sh` composes an override (with a header overlay of the same
-  kind); all inside `localhost/halo3-xbox-build`, objects in `build-xbox-render/`. No warnings from our files.
+- `port/xbox/build/xbox.cmake` compiles them; the README's "Building" section has the steps.
 
 ### Threads
 
@@ -130,8 +129,9 @@ also holds the start (the test textures made, and under the emulator its shaders
 
 ## Hooks
 
-Each file under `hooks/tu/` replaces the unit of the same path: copy it to `port/xbox/override/tu/<same path>`, where
-`link-xbox.sh` picks it up ahead of `port/probe/tu` and `tu`. Every change is under `#ifdef PORT_XBOX_RENDER`
+The units in use are those under `port/xbox/override/tu`, which `link-xbox-rxdk.py` picks up ahead of `port/probe/tu` and
+`tu`. `hooks/tu/` holds the renderer's first ones, which the table below describes; they are not built, and the ones in
+use have gone on since. Every change is under `#ifdef PORT_XBOX_RENDER`
 (defined in the file) and declares the few `xr_game_*` functions it calls itself, so no header of ours has to be on
 a game unit's include path.
 
@@ -144,8 +144,7 @@ a game unit's include path.
 | `hooks/tu/graphicslibxbox/render_mesh.cpp` | `port/probe/tu/graphicslibxbox/render_mesh.cpp` | `render_mesh_part` hands the part to `xr_game_draw_mesh` and does nothing else: no `render_method_submit` (the material's Xbox 360 shaders, constants and textures), no vertex streams, no `DrawIndexedPrimitive` on the shadow device. It decides whether the part is drawn at this entry point (below), reads the material's diffuse map, blend mode and alpha test, the compression (vertex constants 12 to 14) from the shadow device's constants, the cull mode and depth state from its render states, and sets the player view's window; the view and projection are the ones `render.cpp`'s hook gave. `render_mesh_submit_rigid_matrix` and `render_mesh_submit_skinning` also remember the nodes they are given. Parts submitted while a texture camera renders (`g_texture_camera_render_active`) are not drawn. `c_decal::render` and `render_dynamic_mesh` are unchanged (shadow device only). 237 lines. |
 | `hooks/tu/graphicslibxbox/render_objects.cpp` | `port/probe/tu/graphicslibxbox/render_objects.cpp` | `c_player_view::render` as one forward pass: the stages listed under "What the forward pass drops" are compiled out; the albedo stage, the static lighting stage, the transparents, the game engine's drawing, the first person effects and the 2D on top stay, in the game's order. `g_render_hiz_stencil_enabled` starts false, so `render_method_submit_draw_mesh_part` never replays a recorded command buffer and always reaches `render_mesh_part`. 84 lines. |
 
-All five are in `port/xbox/override/tu/graphicslibxbox` (identical copies; a hook changed here has to be copied
-there again). They can be wired in one at a time, with two dependencies: the `render_mesh.cpp` hook needs the view
+All five began in `port/xbox/override/tu/graphicslibxbox` as identical copies. They can be wired in one at a time, with two dependencies: the `render_mesh.cpp` hook needs the view
 and projection from the `render.cpp` hook (without it no mesh is drawn: "the game set no transform"), and it needs
 `g_render_hiz_stencil_enabled` false (the `render_objects.cpp` hook's second change), or the opaque passes replay
 recorded command buffers and never reach it. With that flag cleared some other way (as the shell override clears
@@ -161,40 +160,32 @@ each surface is drawn once, with its diffuse map (`port_xbox_mesh_draws_at` in t
 
 - never at the entry points of passes this renderer does not have: `dynamic_light`, `dynamic_light_cinematic`,
   `shadow_generate`, `shadow_apply`, `lightmap_debug_mode`, `water_tessellation`;
-- at `active_camo`, whatever the material: as the picture behind it (below);
 - never at an entry point the material's template has no shader for (`entry_point_mask`: the game's own test);
 - an opaque material (`alpha_blend_mode` 0) whose template has an albedo shader: at `albedo` only;
+- any material at `active_camo`: as the picture behind it (`xr_game.c`, "active camouflage");
 - any other material: at whichever other entry point the game submits it (the transparents' pass, the lighting
   stage for opaque materials without an albedo shader, `default` for the decal-like object parts).
-
-**Active camouflage** (build 111, after JeBobs' work in pull request 2; `xr_camo.h`): the picture so far is copied once a
-view, before the first cloaked thing, into a texture of the cache, and each cloaked thing is drawn as that copy, shifted
-by the way its surfaces face, over the distance (the Xbox 360's `active_camo` pass). The copy is the screen's size where the
-cache has that much free, else a half or less of its sides. While somebody fades in or out, the body is drawn first
-and the copy over it. Where the cache has no room at all, a cloaked thing is not drawn. `HALO3_PROBE_CAMO=<seconds>`
-cloaks and uncloaks everybody by turns, for looking at it.
 
 Consequences to know: a material with no diffuse map is drawn
 in a middle grey if opaque and left out if blended (so is any whose texture is not there yet).
 
 ### What the forward pass drops
 
-By the user's decisions (no HDR, no shadows) and because their results only fed the Xbox 360's render targets. In
+By the user's decisions (no HDR) and because their results only fed the Xbox 360's render targets. In
 `c_player_view::render`, in order:
 
 | Dropped | Why |
 |---|---|
 | The water's ripple simulation (`ripple_apply`, `ripple_slope`); later the water itself (`water_renderer_draw_composite`, `rasterizer_render_water`, `c_water_renderer::render_shading`) | Passes into and out of render targets. Water is to come back as a plain semi-transparent surface. |
-| `render_objects_compute_screen_effect`, `setup_camera_fx_parameters` | Screen effects' settings and the exposure: inputs of the post-processing only. NO HDR. |
-| `build_simple_light_draw_list`, `render_objects_build_lighting` | Dynamic lights. No lighting yet. |
-| The atmosphere constants (`populate_atmosphere_parameters`, `render_objects_set_*atmosphere_constants`) | Fog, as shader constants. No fog yet. |
-| `player_view_render_distortion` (both places) | Refraction offsets into a buffer of their own. |
-| `submit_occlusion_tests` (both), `render_lens_flares` | The lens flares read occlusion tests back from the GPU. Later, with the NV2A's own tests. |
-| `player_view_render_lightmap_shadows` | NO SHADOWS. |
+| `render_objects_compute_screen_effect` | Screen effects' settings: inputs of the post-processing only. NO HDR. (The exposure is worked out by the game from a picture `xr_game_meter` measures.) |
+| The atmosphere constants (`populate_atmosphere_parameters`, `render_objects_set_*atmosphere_constants`) | Shader constants; `xr_fog.c` reads the atmosphere's tag itself. |
+| `player_view_render_distortion` (both places) | Refraction offsets into a buffer of their own. Active camouflage takes the picture behind it instead (`xr_game.c`). |
+| `submit_occlusion_tests` (both), `render_lens_flares` | They read occlusion tests back from the GPU. `port_xbox_lens_flares_render` draws the same flares, hidden by a line through the level. |
+| `player_view_render_lightmap_shadows` | Shadow maps. On 128 MB `xr_game_shadows` draws stencil shadows here, if they are on. |
 | `setup_targets_static_lighting` (four places), `rasterizer_main_setup_hdr_render_targets` (three), `resolve_frame_buffers`, `player_view_resolve_depth_of_field_source`, `player_view_draw_static_lighting_composite`, the exposure constants and render target before the HUD's damage arrows | The two-exposure HDR targets and their resolves. NO HDR. |
 | `render_objects_submit_patchy_fog` | A full-screen volume effect. |
-| `c_screen_postprocess::postprocess_player_view` | Bloom, the exposures' combination, the tone curve. NO HDR. |
-| `screen_postprocess_render_view` | The last full-screen pass into the display buffer: screen effects, depth of field, motion blur, the antialiasing resolve. The frame is already in the back buffer. |
+| `c_screen_postprocess::postprocess_player_view` | Bloom, the exposures' combination, the tone curve. NO HDR. (The bloom: `xr_game_glow`, [SKY.md](SKY.md).) |
+| `screen_postprocess_render_view` | The last full-screen pass into the display buffer: screen effects, depth of field, motion blur, the antialiasing resolve. The frame is already in the back buffer; `xr_game_screen_filter` lays the effects' saturation, colour and contrast over it. |
 
 Kept though they draw nothing here yet (shadow device only): the decorators, the particles and decals inside the
 albedo and lighting stages, `player_view_render_first_person_effects`, `render_objects_render_game_engine`, the HUD's
@@ -237,7 +228,7 @@ Established by reading the code; file and line as of this tree.
   (`c_rasterizer::draw_textured_screen_quad`).
 - Other sources of the texture, by the widget's flags: bit 1 the model widget's render target (nothing to show
   without targets), bit 2 a blurred copy of the display (dropped), bit 3 an emblem (two textures and constants from
-  `emblem_set_render_constants_for_emblem`; since build 111 as the engine draws it, `xr_emblem.h`).
+  `emblem_set_render_constants_for_emblem`; drawn here as its first texture only).
 - `rasterizer_quad_screenspace` and `_explicit` (`:220`, `:248`) feed the same function with the rasterizer globals'
   default (white) texture and a colour: screen fades (`interface.cpp:84`), window dimming
   (`user_interface_window_manager.cpp:562`), letterbox bars (`cinematics.cpp:202`), player effects' screen flashes.
@@ -344,92 +335,21 @@ What it rests on in the game, from a research pass over the compiled units
   object instances: one composed matrix). The game resubmits when the array's address or count changes and at every
   frame's start (`c_rasterizer::begin_frame` clears its record), which is what the hook's serial number follows.
 - **Other views that submit the scene**: a texture camera's view (`render_texture_camera_view.cpp`, flagged by
-  `g_texture_camera_render_active`): not drawn. The lightmap shadows' views use `shadow_generate`: not drawn.
+  `g_texture_camera_render_active`): the first one's is drawn before the frame, into the frame's buffer, and copied to a
+  texture of the cache (`xr_game_camera_begin`); the reflection's and the refraction's are not. The lightmap shadows' views
+  use `shadow_generate`: not drawn.
 
-## Build 98: polish, dynamic lights, stencil shadows
+## Textures
 
-`xr_mesh_passes.h` and `xr_shadows.h`, both included by `xr_mesh.c`. Each draws parts of the frame again where they
-stand, added to it (or taken from it), the depth tested and not written.
+`xr_bitmap.c` converts nothing. The map converter (`tools64/h3x_native.py`, `h3x_cut.py`) writes a map's textures in the
+NV2A's own formats and order, at the sizes that fit, and the GPU reads them in the map's pages. A map's texture still in
+the Xbox 360's layout is not drawn, and the log has `ERROR: bitmap ... is not drawn` with its format and size; only the
+terrain's blend maps stay so (`xr_bitmap_terrain_weights` works the layers' weights out of them). Normal maps, floating
+point, cube maps, arrays and volumes are not drawn through it.
 
-- Polish (`sky_domes[]`'s gloss, `HALO3_XBOX_GLOSS`): a level's metal whose shader reflects its surroundings
-  (environment options 1 and 2) gets a second pass: a small mirror cube the renderer works out itself (a bright sky, a
-  horizon, a dark ground; nothing of the game's), looked up by the way the eye's ray leaves the surface, times the
-  shader's reflection colours and the first map's alpha as the mask. Snowbound's Covenant metal is why.
-- Dynamic lights (`HALO3_XBOX_DYNAMIC_LIGHTS`, 3 unless told, 0 none, 4 at most): the game's own list of lights (muzzle flashes, plasma,
-  explosions, flares), the brightest at the eye first; each adds to the level's and the objects' surfaces in its reach,
-  by the angle to the surface and its falling off. Of a level's part only the triangles in the light's box are drawn.
-- Stencil shadows (the menu's Settings > Screen Settings > STENCIL SHADOWS, `src/xbox_shadows.c`; until somebody chooses there,
-  the disc's `HALO3_XBOX_SHADOWS=stencil`, off without it): the objects within 20 world units throw closed
-  volumes a short way along the light of where they stand; the stencil counts them on the level's surfaces and one
-  rectangle darkens those. The player's own body is not submitted in first person, so it throws none.
-
-## A level's look
-
-`sky_domes[]` in `xr_game.c`: the sky's gradient, the haze's light, the light's gain, the side of the sun the haze is
-bright on, and the polish, for all eleven multiplayer levels, fitted against pictures of the original at the same places.
-`HALO3_XBOX_LOOK=zenith,horizon,red,green,blue,light,toward_sun` tries one without a build.
-
-## Build 108: suns, rounds, crosshair, a stream among trees
-
-- Suns (`xr_flare.h`, `HALO3_XBOX_SUN`, 1 unless told; 0 none, 2 without the flares): the disc, its glow and, under the
-  Forerunner skies, its rays are added to the painted sky before anything else, so that the level stands before them. Over
-  the finished view go a veil of light and a row of ghosts, as strong as the part of the disc that can be seen, which the
-  GPU's pixel counter tells a frame or two later. Each sun stands where the level's own sky model has it. Guardian,
-  Epitaph and Cortana have none.
-- The rounds left in a magazine (`xr_game_draw_counter`): the map carries a picture of them with the order they go out in
-  (`tools/h3x_meters.py`), drawn through a palette made for each count. Without that picture (an older map) the grid is
-  drawn as before.
-- The crosshair is red on an enemy and green on a friend, by the colours the weapon's HUD has for them (`chud_draw.cpp`).
-- The motion tracker's contacts (`c_chud_motion_sensor::draw`): the quads the game makes of its last ten sweeps, the older
-  the fainter, are laid on the HUD's curved screen like its widgets and drawn in one batch a sweep.
-- Water (`xr_water.c`, `water_looks[]`): what a level's water mirrors besides the sky. Sierra 117's stream runs under trees
-  and mirrored a bare sky, which made hard white stripes; Tsavo Highway's river lies in a valley and did the same.
-  `HALO3_XBOX_WATER_LOOK` tries values without a build.
-- Under the painted sky's lower edge, 8 degrees below the horizon (`xr_game_sky_panorama`), its last row was stretched
-  downwards into stripes wherever a camera high up looked down past the land (Floodgate's cutscene). The picture is
-  mirrored there now and gives way to the horizon's colour over 12 degrees.
-
-## Builds 109 and 110: the cutscenes
-
-A cutscene of Halo 3 has its own lamps, its own exposure for nearly every shot, and a film's curve over a picture of far more
-steps than 8 bits. This renderer draws the display's picture at once, so all of that is brought in at other places. Every
-cutscene was drawn at two or three moments of each shot and compared with the same moments of the original.
-
-- Lamps (`port_xbox_object_cut_lit` in `render_objects.cpp`, `render_objects_static_lighting.cpp`): the shot's lamps light
-  people and ships from where they stand; small ones, and those many times over white, are added over the part they reach.
-  `HALO3_XBOX_CUTSCENE_LAMPS`, `HALO3_XBOX_UNLIT_LOG=1` (what lights whom).
-- The exposure a script holds the camera at goes to the light, against the level's own (`xr_stops.h`).
-- Grades (`xr_grade.h`, the numbers in `xr_grades.h`): each shot's share of the level's light, of the air's glow and of the
-  people's light, a floor to take off and a gain a channel: two blended rectangles at most. `HALO3_XBOX_GRADES=0`: none.
-- Skies (`xr_moods.h`): a cutscene's own gradient, air, clouds and glow round the sun. The night's gradient is dithered and has
-  the stars drawn one by one (`HALO3_XBOX_STARS`).
-- The glow round what is bright (`xr_ao.h`, `HALO3_XBOX_BLOOM=0`: none), in cutscenes.
-- Shine (`HALO3_XBOX_SHINE=0`: none): visors and armour mirror a small cube the renderer makes for the place they are in: a wood,
-  a room or open land.
-- The second camera (`xr_screen.h`): Lord Hood, Truth and the laptop's Chief on the screens of a scene.
-- Trails, beams and light volumes (`xr_trails.h`, `contrails.cpp`), in play too: the game says where each is, a strip that
-  faces the eye is drawn. `HALO3_XBOX_STRIPS=0`: none.
-- Cortana's material and the glows of holograms and screens that have no picture of their colour (`render_mesh.cpp`).
-- A 16:9 cutscene keeps its whole width on a 4:3 screen (`HALO3_XBOX_CUTSCENE_WIDE`).
-- With stencil shadows on, a person is shadowed from the cutscene's lamps, and shades on round shapes are soft
-  (`HALO3_XBOX_SHADOWS`, a value with an "h" in it: hard edges).
-
-Test aids: `HALO3_PROBE_MAP`, `HALO3_PROBE_CUTSCENE=<script>,<zone set>/...` plays cutscenes one after another, and
-`HALO3_PROBE_HOLD=shots` stands still in every shot, once for each word of `HALO3_PROBE_PHASES` (n the picture, v without the
-grade, m those the cutscene lights in green).
-
-## Textures: what `xr_bitmap.c` does with each Xbox 360 format
-
-| Xbox 360 format | Direct (sides powers of two, within the size limit) | Otherwise |
-|---|---|---|
-| DXT1, DXT2/3, DXT4/5 | The same blocks, byte-swapped, with the map's mip levels from the first that fits the limit | Decoded, averaged down, stored as 16 bits (A1R5G5B5 for DXT1, A4R4G4B4 for the others) or 32 bits when small |
-| 8_8_8_8, 4_4_4_4, 1_5_5_5, 5_6_5, 8, 8_8 | The same texels, byte-swapped, swizzled (or linear when the sides are not powers of two) | Averaged down, same kind of format |
-| DXT5A, DXT3A (one channel) | none | Decoded to an 8-bit texture |
-| DXN, CTX1 (normal maps), floating point, 16-bit-a-channel, cube maps, arrays, volumes | Not drawn (logged once each, the draw skipped) | |
-
-The size limit is 256 texels a side (`xr_set_texture_limits`). A texture the game made at run time and fills itself
-(the glyph cache) is read by the GPU where it is, if its rows are plain and its format one the NV2A has; any other
-run-time texture is one of the Xbox 360 renderer's targets and is not drawn.
+A texture the game made at run time and fills itself (the glyph cache) is read by the GPU where it is, if its rows are
+plain and its format one the NV2A has; any other run-time texture is one of the Xbox 360 renderer's targets and is not
+drawn.
 
 ## Unverified
 
@@ -443,8 +363,7 @@ Ran on xemu, not on a console: everything in the test screen. Not run at all: ev
   own memory in place: both rest on the GPU's reads seeing what the processor's cache holds.
 - **What the Xbox 360's screen shaders compute**: the decompiled game has only their use, not their code. Explicit
   shader 2 (GUI) and the text shader are drawn as texture times vertex colour; the alpha multiplier constant is
-  taken as 1 (our target is plain 8-bit). Emblems (shader 63) have pixel stages of their own since build 111
-  (`xr_emblem.h`, from JeBobs' pull request 2): both textures, in their three colours.
+  taken as 1 (our target is plain 8-bit). Emblems (shader 63) are drawn as their first texture only.
 - **Alpha-only textures**: the Xbox 360 gives one black or white colour as its header says, the NV2A white.
 - **Gamma**: texture colours go to the screen in the Xbox 360's piecewise gamma encoding, which is close to a
   television's, with no conversion.

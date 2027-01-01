@@ -43,10 +43,13 @@ import json
 import os
 import struct
 
-import numpy as np
+try:
+    import numpy as np
+    import h3x_groundlight as groundlight
+except ImportError:     # (the converter carries no numpy: only --terrain-ground needs it)
+    np = groundlight = None
 
 import h3x_display
-import h3x_groundlight as groundlight
 import h3x_native
 import h3x_textures
 from h3x_lightmap import write_png
@@ -340,6 +343,8 @@ def prepare(m, textures, parts, retail, options, log, shared, names_of):
     path = getattr(options, "terrain_ground", None)
     if not path or options.layout != "console":
         return set()
+    if np is None:
+        raise SystemExit("--terrain-ground: the ground is painted with numpy (python -m pip install numpy)")
     if not os.path.exists(path):
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), path)
     recipe = json.load(open(path))

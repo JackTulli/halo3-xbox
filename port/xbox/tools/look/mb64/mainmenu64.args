@@ -1,8 +1,13 @@
 # mainmenu64.args: the main menu for a console of 64 MB (fit64; the options of small64's menu, which
 # played on the 64 MB rig): no sound data (the bank plays the menu's music), the HUD/menu bitmaps halved once, no bump
-# data, emblems at 32, no Elite in the menu's scene (its three Elite bipeds are not placed).
+# data, emblems at 32 (drawn 20 to 30 wide; the chooser has pictures of its own), no Elite in the menu's scene (its three Elite bipeds are not placed).
 --sound=none
+# the menus' pictures at the screen's scale (drawn for 1280x720): halved once, never more. The menu has the memory: its
+# tags and pages are 13 MB, a level's up to 35
+--ui-side=2048
 --ui-halve=1
+# the Matchmaking lobby's Earth fills half the screen (768 in retail)
+--side=levels\ui\mainmenu\objects\matchmaking_earth\bitmaps\earth_color=512
 --policy=bump=none
 --side=ui\halox\common\common_bitmaps\emblems=32
 --side=ui\halox\start_menu\panes\common\start_menu_emblems_ui=32

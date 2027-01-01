@@ -25,6 +25,16 @@ void xr_game_frame_begin(void);
 /* the frame to the display */
 void xr_game_frame_end(void);
 
+/* ---------- the game's second camera (render_player_view.cpp's hook)
+
+Between begin and end what is drawn is that view's, width by height of the game's pixels. From then on texture_header, the
+game's own texture of it, is that picture; its alpha is 0 where nothing was drawn. begin: 0, there is no room for it. */
+int xr_game_camera_begin(const void *texture_header, long width, long height, long screen_width, long screen_height);
+void xr_game_camera_end(void);
+int xr_game_camera_drawing(void);
+/* the game's texture of it, once there is a picture; else NULL */
+const void *xr_game_camera_header(void);
+
 /* ---------- textures
 
 A texture is named by the address of the game's texture header (the Xbox
@@ -41,8 +51,6 @@ void xr_game_host_texture(const void *texture_header);
 void xr_game_host_texture_changed(const void *texture_header);
 /* the game freed it */
 void xr_game_host_texture_gone(const void *texture_header);
-/* memory only the game fills (the interface pool): its textures are never a map's */
-void xr_game_own_memory(const void *base, unsigned long size);
 
 /* ---------- screen geometry
 
@@ -85,20 +93,34 @@ void xr_game_draw_screen(long primitive, const void *vertices, long vertex_count
 /* (not one of the game's explicit shaders: the vertices' colour alone, its alpha times the texture's alpha) */
 #define XR_GAME_SHADER_TEXTURE_ALPHA 1000
 /* (build 93) (the HUD's chud_simple: primary * green + secondary * (1 - green) + highlight * blue, the colours
-xr_game_set_chud_colors's; the alpha the texture's times the vertices') */
+xr_game_set_chud_colors's; the alpha the texture's times the vertices' times (1 - fade * blue)) */
 #define XR_GAME_SHADER_CHUD_SIMPLE 1001
-void xr_game_set_chud_colors(const float colors[3][3]);
-/* (build 111; the game's own 63, a player's emblem: the draw's texture is its background) the next one's foreground
-texture, its colours (background, foreground, second foreground) and its emblem_info's flags (xr_emblem.h) */
+void xr_game_set_chud_colors(const float colors[3][3], float fade);
+/* (the HUD's chud_meter: a texel is filled when its blue, 0 to 255, is at most the level; red, green, blue, alpha of
+each, the alpha times the texture's; the vertices' colour unused) */
+#define XR_GAME_SHADER_CHUD_METER 1002
+void xr_game_set_chud_meter(long level, const float filled[4], const float empty[4]);
+/* (the game's own 63, a player's emblem: the draw's texture is its background) the next one's foreground texture, its
+colours (background, foreground, second foreground) and its emblem_info's flags (xr_emblem_setup) */
 #define XR_GAME_SHADER_EMBLEM 63
 void xr_game_set_emblem(const void *foreground_header, const float colors[3][3], long flags);
-/* (build 108) A round counter (the HUD's shader 1 over ui\\chud\\bitmaps\\ballistic_meters): each round of the picture
-has a number, 0 for the first. The converter (h3x_meters.py) stores the picture as 8-bit indices with, in its last
-rows, what each index is (number, green, alpha), and this draws it through a palette made for the amount: the rounds
-under it in the colours first and second (mixed by the picture's green), the others in the colour rest. The alphas are
-the parts' own, times the vertices'. 0: not such a picture (the caller draws it its own way). */
-int xr_game_draw_counter(const void *vertices, long vertex_count, const void *texture_header, float amount,
-	const float first[3], const float second[3], const float rest[3], float filled_alpha, float rest_alpha);
+
+/* (xr_meter.c) the HUD's meters that fill along the texture, by their number in the HUD's list of shaders: the pieces
+a widget is drawn in, from the left. Each ends at `end` across the texture; colours and fade as
+xr_game_set_chud_colors takes them, alpha the opacity at its two ends (it can be over 1) */
+#define XR_GAME_METER_SHIELD 3
+#define XR_GAME_METER_GRADIENT 4
+#define XR_GAME_METER_SINGLE_COLOR 9
+#define XR_GAME_METER_PIECES 6
+struct xr_game_meter_piece
+{
+	float end;
+	float colors[3][3];
+	float alpha[2];
+	float fade;
+};
+int xr_game_meter_pieces(long shader, const float colors[5][4], const float s[5], float x0, float x1,
+	struct xr_game_meter_piece pieces[XR_GAME_METER_PIECES]);
 
 /* ---------- meshes (render_mesh_part)
 
@@ -128,10 +150,10 @@ struct xr_game_mesh
 	const float *compression;      /* constants 12 to 14 (render_mesh_submit_compression); NULL for world vertices */
 	const float *nodes;            /* constants from 16: three rows of four floats a node; NULL for world vertices */
 	long node_count;
+	long node_first;               /* what a vertex calls the first of them (a part's run: h3x_geometry.py, node-runs) */
 	unsigned long nodes_serial;    /* changes with every submission of nodes */
 	/* the material (s_render_method_postprocess_definition) */
 	const void *texture_header;    /* its diffuse map's texture header; NULL for none */
-	long screen;                   /* (build 110) that map is the second camera's picture (xr_screen.h) */
 	float texture_transform[4];    /* that map's scale (u, v) and offset (u, v) */
 	long address_mode;             /* s_render_method_texture's: u in the low four bits, v in the next four */
 	long filter_mode;              /* its e_sampler_filter_mode */
@@ -154,9 +176,9 @@ struct xr_game_mesh
 	const void *light_texture_header;
 	const void *light_vertices;
 	long light_stride;
-	float light_scale;
-	/* (light_kind 2: a colour a vertex in light_vertices, four bytes (blue, green, red, alpha) at byte 4 of every
-	light_stride bytes; 3: one colour for the whole part, light_color; both times light_scale) */
+	float light_scale;     /* what the light is multiplied by for the view's one exposure (render_mesh.cpp, port_xbox_area_light) */
+	/* (light_kind 2: a colour a vertex in light_vertices, four bytes (blue, green, red, alpha) in every light_stride
+	bytes: the last of the map's words, at byte 4 of 8, or its only one, at byte 0 of 4; 3: one colour for the whole part, light_color; both times light_scale) */
 	float light_color[3];
 	/* with light_kind 1: a terrain's colour map (NULL: none): the diffuse map is then a detail map, and the
 	surface is four times their product */
@@ -173,9 +195,7 @@ struct xr_game_mesh
 	float change_transform[4];     /* the change colour map's scale (u, v) and offset (u, v) */
 	/* a surface that only glows (a common shader with a constant albedo and self-illumination, such as the weapons'
 	screens): texture_header is its self-illumination map, color its colour times its intensity; 1 the map's colour,
-	2 the map's colour times its alpha, 3 a meter (texture_header its map, color its "on" colour), (build 102) 4 an
-	object's glow over its own surface: only from a map of 64 texels or more (the converter keeps the small ones at 32,
-	a blur over a whole model) */
+	2 the map's colour times its alpha, 3 a meter (texture_header its map, color its "on" colour) */
 	long illum_kind;
 	float illum_off_color[3];      /* a meter's "off" colour */
 	float illum_meter_value;       /* and its value, 0 to 1 */
@@ -193,12 +213,6 @@ struct xr_game_mesh
 	float layer_transform[4][2][4];
 	long layer_address_mode[4][2];
 	long layer_filter_mode[4][2];
-	/* (build 107, h3x_ground.py) and the weights as the converter made them (NULL: made here from the blend map): a texture,
-	its red, green and blue the shares of up to three places, its alpha the diffuse map's; terrain_places says which map each
-	place draws, four bits each from the lowest: 1 + 2 * the layer + 0 its base map, 1 its detail map; 0 no more */
-	const void *terrain_weights_header;
-	long terrain_weights_address_mode;
-	long terrain_places;
 	/* (mpvis: h3_objlight.py) a part of an object (object_light_set nonzero): the level's light where the object
 	stands, as a lightmap texel there would hold it times the lightmap's factor (red, green, blue; the sun's about 1) */
 	long object_light_set;
@@ -208,11 +222,12 @@ struct xr_game_mesh
 	they face (xr_game.c, "shading"); what the game's minimum (light_scale) multiplied the light by (1: nothing); and
 	whether the part is drawn in the first-person pass (the player's weapon and arms) */
 	long object_shade;
+	/* (xr_shadows.h) the way to the light it throws its shadow from, one long (zeros: the level's light throws none of it), and
+	how much of its light that is; the rest is the view's lights' */
+	float shadow_light[3], shadow_share;
 	float object_sh[3][9];
 	float object_light_boost;
 	long first_person;
-	/* (build 110) 1: a cutscene lights this object itself (a person, a ship): the shot's own share for those (xr_grade.h) */
-	long cut_lit;
 	/* (build 85) a common shader's detail map (its default albedo is the base map times the detail map, four and a
 	half times over in linear light: twice over in the display's terms): its texture header (NULL: none), its
 	transform and its addressing; and its specular, added under the same light as the albedo (red, green, blue in
@@ -223,43 +238,54 @@ struct xr_game_mesh
 	long detail_address_mode;
 	float sheen[3];
 	long sheen_mask;
-	/* (build 98) a level's shiny metal (a common shader with the level's cube maps, xr_game_gloss): what it mirrors,
-	red, green, blue in the display's terms, seen from straight ahead and along the surface; gloss_mask 1: times the
-	base map's alpha */
-	long gloss_set, gloss_mask;
-	float gloss[2][3];
 	/* (build 87) two_detail's second detail map (albedo option 7: the base map times both detail maps, each twice
 	over in the display's terms): its texture header (NULL: none), transform and addressing; only with the first */
 	const void *detail2_texture_header;
 	float detail2_transform[4];
 	long detail2_address_mode;
-	/* (build 102) with illum_kind: a glow of three channels (Halo's "3 channel self illumination"): what the map's red,
-	green and blue each add, in the display's terms */
-	long channel_set;
-	float channel_colors[3][3];
-	/* (after build 108) an object's polish (a common shader with a cube map: armour, visors, guns): what it mirrors, in the
-	display's terms, seen from straight ahead and along it; what it gives back of a light at its highlight's middle; its
-	roughness; shine_mask 1: times the base map's alpha; shine_visor 1: it mirrors its surroundings as they are (a visor),
-	2 (build 110): dimly and as bright as the place it is in (the Monitor's shell, the Elites' armour) */
-	long shine_set, shine_mask, shine_visor;
-	long skin;                    /* (after build 108) a face or an arm: no hard edge anywhere on it */
-	float shine_mirror[2][3], shine_light[3], shine_rough;
-	/* (build 111) active camouflage: how far it is in (0: none), over the body, which is drawn first as any other while
-	it is under 1 */
+	/* a common shader's specular on an object, in the display's terms for a white light of one (0: none; times the base
+	map's alpha with sheen_mask): what mirrors the level's cube map (seen face on, along the surface, and one for both; the
+	second by one minus the cosine to the power slant), the highlight and its power (of the cosine to the reflected eye); and which cube map: the BSP and the image in its cube map tag (NONE: none) */
+	float mirror[3][3], slant, highlight[3], highlight_power;
+	long cube_bsp, cube_image;
+	/* a surface that is nothing but its glow (xr_glow.h; NULL: not one): glow_count of them, drawn one over the other in
+	place of all of the above; glow_late: one whose maps are not in memory yet, to be left out until they are */
+	const struct xr_glow *glow;
+	long glow_count, glow_late;
+	/* active camouflage: how far it is in (0: none), over the body, which is drawn first as any other while it is under 1 */
 	float camo;
 };
 /* an object of this view that will be drawn with it: its bounding sphere in the world; before the first of them is drawn */
 void xr_game_camo_object(const float sphere[4], int first_person);
 
 void xr_game_draw_mesh(const struct xr_game_mesh *mesh);
+/* (xr_copies.c) where to draw a vertex or index buffer of the game's from: where it is, or its copy when it is on the
+hard disk; 0 when there is no room for one */
+const void *xr_copy(const void *data, unsigned long bytes);
 /* (build 87) the map now loaded (its header's name: deadlock, guardian, ...), for the sky dome's colours */
 void xr_game_set_map(const char *name);
-/* (build 110) the zone set the level is in: what visors mirror goes by it */
-void xr_game_set_zone(long zone);
-int xr_game_is_campaign(void);
-float xr_game_level_fog_light(int channel);
-float xr_game_level_fog_density(void);
-int xr_game_level_fog_toward_sun(void);
+/* a view's exposure, in stops: over the one its light was baked at (render_objects.cpp, port_xbox_adapt_exposure; a shot of
+a cutscene may have its own), and view: the exposure itself and the glows' (NULL: not known, all go by the first).
+Before the view's meshes */
+void xr_game_shot_exposure(float stops, const float view[2]);
+/* The optional stencil shadows (xr_shadows.h): before the view's meshes (on: with them, if they are wanted); after its opaque
+ones; and the player's own body, which is written down and not drawn between (1) and (0): (1) returns 0 when there is no need */
+void xr_game_shadows_view(int on);
+void xr_game_shadows(void);
+int xr_game_shadow_only(int on);
+/* The view's dynamic lights over the level (xr_lights.h), one after the other after xr_game_shot_exposure: where, its colour
+at its middle (radiance in the view's exposure, as the engine's shaders have it), how far off half of that is seen, and
+(slope: a cone's, across it to where half is seen; 0: it shines all round) which way; casts: the engine gives it a shadow
+(xr_shadows.h). NULL: none, a new view. Returns 0 when
+there is no room for another. */
+int xr_game_light(const float position[3], const float color[3], float half, const float ahead[3], float slope, int casts);
+/* and what it makes of a thing nothing lights, as the display shows it */
+float xr_game_view_light(void);
+/* how bright a view's last finished picture is, as the Xbox 360's exposure measured it (stops, of linear light): its window
+(left, top, right, bottom, as parts of the screen), and the camera settings' exposure sensitivity; 0 without a picture */
+int xr_game_meter(const float window[4], float sensitivity, float *stops);
+/* the light gain (HALO3_XBOX_LIGHT_GAIN) in linear light: what it adds to the exposure the lightmap was baked at */
+float xr_game_gain_exposure(void);
 void xr_game_sky_colors(unsigned long *zenith, unsigned long *horizon);
 unsigned long xr_game_sky_changes(void);
 
@@ -292,7 +318,7 @@ struct xr_game_decorators
 	float origin[3], step[3];      /* a copy's position: origin + its numbers times step */
 	float eye[3];                  /* the camera */
 	float fade_scale, fade_offset; /* a copy's fade: its distance times the scale plus the offset (1 near; gone at 0.3) */
-	float light_scale0, light_scale1;   /* the level's lightmap's coefficients_map_scale[0] and [1] */
+	float light_scale0, light_scale;    /* the level's lightmap's coefficients_map_scale[0]; as a mesh's light_scale */
 	float shade[2];                /* the set's pixel_constants_13 (the shaded type's light: x + y * the sun's share) */
 };
 
@@ -324,7 +350,7 @@ struct xr_game_water
 	float seconds;                 /* the game's clock */
 	/* the material ('rmw ') */
 	long material;                 /* its tag */
-	float color[3];                /* the water's own colour (water_diffuse) */
+	float color[3];                /* the water's own colour, in linear light */
 	float fresnel;                 /* the mirror's share seen straight down (fresnel_coefficient) */
 	float murkiness;               /* how fast the bed fades with depth (water_murkiness) */
 	float bank_depth;              /* the depth at which the banks' fade ends (bankalpha_infuence_depth) */
@@ -345,10 +371,6 @@ void xr_game_water_set_mode(long mode);
 long xr_game_water_wants_sun(void);
 void xr_game_water_set_level_sun(long wanted);
 void xr_game_draw_water(const struct xr_game_water *water);
-/* (build 108) a sea past the level's own water: the structure BSPs that look out on it, a bit each (0: none), and its draw,
-as a piece of the level's water whose material, eye and clock `like` has */
-unsigned long xr_game_water_sheet(void);
-void xr_game_draw_water_sheet(const struct xr_game_water *like);
 
 /* ---------- particles (particle_block.cpp's hook; xr_particles.c, PARTICLES.md)
 
@@ -358,6 +380,7 @@ hooked unit declares these structures itself: the declarations must match, field
 
 #define XR_GAME_PARTICLE_SAMPLES 9
 #define XR_GAME_PARTICLE_FRAMES 16
+#define XR_GAME_PARTICLE_FRAME_ONE 16384.0f
 
 /* what an emitter's particles look like */
 struct xr_game_particle_look
@@ -366,14 +389,15 @@ struct xr_game_particle_look
 	long particle_tag;             /* the particle definition ('prt3') and its bitmap, for the log */
 	long bitmap_tag;
 	long blend_mode;               /* the material's alpha_blend_mode */
-	long billboard;                /* the definition's billboard style: 0 and 1 face the screen, 2 and 3 lie along the
-	                               particle's flight, 5 and 7 lie flat on the ground */
+	long billboard;                /* the definition's billboard style (xr_particles.c sprite_axes) */
 	float sprite[4];               /* the sprite in units of the particle's size: a corner (x, y), then its size */
-	float frames[XR_GAME_PARTICLE_FRAMES][4];   /* its frames in the texture: a corner (u, v), then the size */
+	/* its frames in the texture: a corner (u, v), then the size, in parts of XR_GAME_PARTICLE_FRAME_ONE (shorts: there are
+	many looks, and each kilobyte of the program is one less for textures) */
+	short frames[XR_GAME_PARTICLE_FRAMES][4];
 	long frame_count;
 	float gravity, drag, spin_drag;   /* world units a second squared; shares of the speed and the spin lost a second */
 	/* over a particle's life, at XR_GAME_PARTICLE_SAMPLES ages from 0 to 1: the size's scale, the alpha, the colour
-	(red, green and blue, each its own row), the frame (0 to 1 across the frames, or a frame's number) and the
+	(red, green and blue, each its own row, in the display's terms), the frame (its fraction, across the frames) and the
 	sprite's width against its height */
 	float scale[XR_GAME_PARTICLE_SAMPLES];
 	float alpha[XR_GAME_PARTICLE_SAMPLES];
@@ -381,21 +405,16 @@ struct xr_game_particle_look
 	float frame[XR_GAME_PARTICLE_SAMPLES];
 	float aspect[XR_GAME_PARTICLE_SAMPLES];
 	/* (mpvis: h3_particle_alpha.py) a material whose albedo has an alpha map of its own: its base map and alpha map
-	(NULL: none), whether the base map's alpha multiplies too (the palettized ones: their index stands in for the
-	palette's alpha) and whether the alpha map covers the whole sprite (a billboard's) rather than each frame */
+	(NULL: none), and whether the alpha map covers the whole sprite (a billboard's) rather than each frame */
 	const void *base_header;
 	const void *alpha_header;
-	long alpha_product;
 	long alpha_billboard;
-	/* (build 98) a palettized albedo (2, 3, 5): the base map's numbers are places in this palette, whose row
-	(0 to 1) moves with the particle's age; the alpha map's black point over its life (below it nothing shows); the
-	material's options: a palette, whether it fades where it meets the level (soft), takes the air's fog, and whether
-	it only bends what is behind it (distortion: not drawn) */
+	/* a palettized material: its base map's bytes are places in this palette (h3x_particles.py: 256 colours a row, the
+	rows one after another; NULL: none), whose row is this share of the way down over the particle's life */
 	const void *palette_header;
-	int linear_base, linear_palette;     /* (build 105) their bitmaps' colours are linear light's, and the sprite covers */
-	float palette_row[XR_GAME_PARTICLE_SAMPLES];
-	float black_point[XR_GAME_PARTICLE_SAMPLES];
-	long soft, fogged, distortion;
+	float palette[XR_GAME_PARTICLE_SAMPLES];
+	long bitmap_vertical;          /* the picture's top is the sprite's front: a quarter turn more */
+	float axes[2][3];              /* the styles that lie some way of their own: upwards (4, 6), or across and along (5, 7, 8) */
 };
 
 struct xr_game_particle
@@ -406,6 +425,8 @@ struct xr_game_particle
 	float rotation, spin;          /* radians; radians a second */
 	float size;                    /* world units */
 	float frame;                   /* its own frame for life, as the look's frame values; negative: the look's */
+	float frame_rate;              /* times through its frames a second, on top of that */
+	long flips;                    /* its picture mirrored: 1 across, 2 upside down */
 	float color[4];                /* red, green, blue, alpha: multiplies the look's */
 	long transient;                /* nonzero: the game moves it itself and hands it over again every frame */
 };
@@ -415,7 +436,6 @@ long xr_game_particle_limit(void);
 /* nonzero: one of the last frame's views could see a sprite of that half size there. xr_game_particle_spawn asks
 itself; the hook asks first, with a size no sprite exceeds, before it works anything out for a particle. */
 int xr_game_particle_in_view(const float *position, float size);
-int xr_game_particle_seen(const float *position, float size);
 /* a point and a direction of the camera's own space (forward, left, up) into the world, with the last frame's first
 view's camera: for a first person effect's particles. 0: no view has been drawn yet. */
 int xr_game_particle_from_camera(float *position, float *velocity);
@@ -426,43 +446,46 @@ void xr_game_particle_spawn(const struct xr_game_particle *particle, const struc
 game's clock in seconds. After the view's transparents; the window as the meshes' (xr_game_set_window). */
 void xr_game_particles_draw(const float *eye, const float *forward, const float *left, const float *up, float seconds);
 
-/* ---------- (build 110) trails, beams and light volumes (xr_trails.h), which the Xbox 360 kept on its GPU too */
-
-#define XR_GAME_STRIP_PLACES 13
-
+/* The effects that are strips (xr_trails.h): trails ('cntl'), beams ('beam') and light volumes ('ltvl'). The hook of
+contrails.cpp hands them over with their tags' functions worked out; its copy of these structures must match. Colours are
+in the display's terms, as the particles'. */
+#define XR_GAME_STRIP_PLACES 9
+enum { XR_GAME_STRIP_TRAIL, XR_GAME_STRIP_BEAM, XR_GAME_STRIP_VOLUME };
+enum { XR_GAME_STRIP_RIBBON, XR_GAME_STRIP_CROSS, XR_GAME_STRIP_TUBE };     /* the tags' profile types */
 struct xr_game_strip_look
 {
-	const void *texture_header, *alpha_header, *palette_header;    /* as a particle's look */
-	long tag, kind, blend_mode, fogged;   /* kind: 0 a trail, 1 a beam, 2 a light volume */
-	int linear_base, linear_palette;
-	float tiling[2], scroll[2];           /* the texture's repeats a unit along and over the width; turns a second */
-	float fade_range, fade_cutoff;        /* world units from its start: nothing up to the second, all past both */
-	float acceleration[3];                /* a trail's points' */
-	/* a trail's point over its life, at XR_GAME_PARTICLE_SAMPLES ages */
+	const void *texture_header, *alpha_header, *palette_header;   /* the material's base map, and what it has besides */
+	long tag, kind, blend_mode;
+	long shape, sides;                    /* ...RIBBON, CROSS or TUBE, the last of so many sides */
+	float tiling[2], scroll[2];           /* along and across */
+	float origin_scale, origin_cutoff;    /* its fade in, by the way from its start (scale 0: none) */
+	float edge_scale, edge_cutoff;        /* its fade where it lies along the view, by the angle (radians; scale 0: none) */
+	float acceleration[3];
+	/* a trail's, over a point's life */
 	float size[XR_GAME_PARTICLE_SAMPLES], alpha[XR_GAME_PARTICLE_SAMPLES], color[3][XR_GAME_PARTICLE_SAMPLES];
-	float row[XR_GAME_PARTICLE_SAMPLES], black[XR_GAME_PARTICLE_SAMPLES];
+	float row[XR_GAME_PARTICLE_SAMPLES];
 };
 
 struct xr_game_trail_point
 {
-	unsigned long trail, look;            /* which trail it lengthens; its look's key */
+	unsigned long trail, look;            /* keys: the points of one trail follow one another, newest last */
 	float position[3], velocity[3];
-	float inverse_lifespan, length, size, start;   /* length: from the trail's start; start: added to the texture's place */
+	float inverse_lifespan, length;       /* one over its seconds; how far along the trail it was laid */
+	float offset[2];                      /* the trail's, on the texture */
 	float color[4];
-	float alpha, intensity;               /* the whole trail's, as they are now */
-	long temporary;                       /* nonzero: the next one takes its place */
+	float alpha, intensity;               /* the trail's own, now */
+	long temporary;                       /* the head between two points: the next one takes its place */
 };
 
 struct xr_game_strip
 {
 	unsigned long look;
-	long camera, reversed;                /* camera: in the camera's space (forward, left, up) */
-	float origin[3], way[3];
-	float offset, length, start;
-	float profiles, profile_length, brightness_ratio;   /* a light volume's: how many sprites it was made of, how long
-	                                      each is, and how bright they are seen from an end against from the side */
-	long count;                           /* places along it, evenly */
-	float width[XR_GAME_STRIP_PLACES], color[XR_GAME_STRIP_PLACES][4], row[XR_GAME_STRIP_PLACES], black[XR_GAME_STRIP_PLACES];
+	long camera;                          /* origin and way are the camera's: forward, left, up */
+	float origin[3], way[3];              /* way: of length one */
+	float offset, length;
+	float profiles, profile_length, brightness_ratio;     /* a light volume's */
+	long count;                           /* places along it, evenly spaced */
+	float width[XR_GAME_STRIP_PLACES], color[XR_GAME_STRIP_PLACES][4], row[XR_GAME_STRIP_PLACES];
 };
 
 int xr_game_strip_wants_look(unsigned long key);
@@ -474,14 +497,18 @@ void xr_game_strips_draw(void);
 
 /* The view's screen effect, over what has been drawn of the view so far and before its interface: the game's
 render_objects_screen_effect_settings (eight channels: light intensity, primary and secondary hue, saturation,
-desaturation, brightness, exposure offset and bias; then the colour filter and the colour floor, three floats
+desaturation, brightness, more and less contrast; then the colour filter and the colour floor, three floats
 each). The Xbox 360 applied them in its last full-screen pass as one colour matrix
-(rasterizer_set_hue_saturation_constants): this renderer multiplies the frame by the filter (with the exposure and
-brightness scales) and takes the floor off it, as two blended rectangles over the window last given to
-xr_game_set_window. Saturation and hue are not applied. */
+(rasterizer_set_hue_saturation_constants): this renderer multiplies the frame by the filter (with the light
+intensity's and the brightness's scales) and takes the floor off it, as two blended rectangles over the window last given to
+xr_game_set_window. Less saturation is one more pass, over the picture as a
+texture, and so is the contrast; hue is not applied. */
 void xr_game_screen_filter(const float *channels, const float *filter, const float *floor);
-/* (build 110) the glow round what is bright, over the finished view */
-void xr_game_bloom(void);
+/* ambient occlusion over the view's opaque picture (xr_ao.h) */
+void xr_ao_draw(void);
+/* The camera's bloom (c_camera_fx_values), before the screen effect: the light from which on a place glows (its bloom point), the
+share of its light that glows in any case (inherent), how much, and the colours of the three sizes. */
+void xr_game_glow(float point, float inherent, float intensity, const float large[3], const float medium[3], const float small[3]);
 
 /* A level's sky as a gradient (HALO3_XBOX_SKY=gradient, the console's default; "model" draws the map's sky object,
 which the converted maps no longer carry): from the horizon's colour up to the zenith's, behind everything else of
@@ -489,28 +516,20 @@ the view; forward_up is the camera's forward vector's vertical part (-1 looking 
 which moves the horizon on the screen. Colours: HALO3_XBOX_SKY_ZENITH and HALO3_XBOX_SKY_HORIZON, RRGGBB. */
 int xr_game_sky_is_gradient(void);
 void xr_game_sky_gradient(float forward_up);
-/* (build 102) the level's sky model as one picture (h3x_sky.py: all the way round, 8 degrees under the horizon to 56 over
-it, premultiplied by its alpha) over the gradient; its texture header, or NULL for none. HALO3_XBOX_SKY_PICTURE=0: never;
-HALO3_XBOX_SKY_HAZE: how much of the air lies before it (1: all of it) */
-void xr_game_sky_panorama(const void *texture_header);
-/* (build 108) the level's sun: its disc behind everything, after the sky; its lens flare over the finished view */
-void xr_game_sky_sun(void);
-/* (build 110) a cutscene's shot's share of the sky, after the sun (xr_grade.h) */
-void xr_game_sky_share(void);
-void xr_game_sun_flare(void);
-/* the glow of what burns thousands of units away */
-void xr_game_far_fire(const float *place);
-/* how bright smoke nobody gave a light is in the cutscene that plays (1: as it is) */
-float xr_game_cut_smoke(void);
-/* the gradient's colours for the sky object in view, before xr_game_sky_gradient: the zenith's in the high 16 bits, the
-horizon's in the low (5, 6 and 5 bits), 0 for the level's (the converter's --sky-dome: a level's skies differ) */
-void xr_game_sky_object_colors(unsigned long colors);
-
-/* (build 110) the second camera's view, for a screen in the scene (xr_screen.h): between the two calls everything drawn goes
-into its picture; begin 0: it is not to be drawn */
-int xr_game_screen_begin(void);
-void xr_game_screen_end(void);
-int xr_game_screen_ready(void);
+/* The sky the view sees, before xr_game_sky_gradient, as the converter left it in the sky model's tag (tools/h3x_sky.py): its
+own light (nine harmonics a colour, sixteen floats apart), four words and its picture's texture, or 0 (none, or not loaded
+yet). The first is for its dome. Its top two bits: 0, a map from before (the gradient of two colours); 1, a dome of one colour, the lower
+24 bits, lit by that light behind the air; 2, no such dome (black, or painted into the picture). The next six: how many
+degrees under the horizon the picture begins (it goes 64 up from there). The next two are for the glow round its sun, which
+itself is in the picture: the way there (12 bits round and 12 up), and 8 bits of how much light it is; the light's colour, under
+the exposure the picture was painted at (sixteenths of a stop; 0: half a stop). The last is its sea's: 1 over its colour
+straight down, under the same exposure; 0: it has none. */
+void xr_game_sky_model(const float *light, const unsigned long words[4], const void *picture);
+/* After xr_game_sky_gradient, in a view that sees a sky: that sky's sea hides what of the level lies under it */
+void xr_game_sky_sea(void);
+/* The glow round the sun over the view's finished picture, where the sun can be seen: strengths, the camera effects' bloom at
+the engine's three sizes, the largest first */
+void xr_game_sun_glow(const float strengths[3]);
 
 /* (build 84) The view's atmosphere (xr_fog.c), before its sky and meshes: the game's weighted atmosphere
 (populate_atmosphere_parameters) as 24 floats: the sun's colour (3), the sun light's direction (3), the distance's
@@ -522,29 +541,6 @@ void xr_game_atmosphere(const float *values, int valid, const float *eye, const 
 /* (build 84) the view's camera for the sky (after xr_game_atmosphere, before xr_game_sky_gradient): forward and up
 (unit), the vertical field of view (radians) and the window's width over its height */
 void xr_game_sky_camera(const float *forward, const float *up, float vertical_field_of_view, float aspect);
-/* (build 98) the view's dynamic lights (after xr_game_atmosphere, before its meshes): count simple_light structures of
-twenty floats (render_simple_lights.h) and the view's exposure. HALO3_XBOX_DYNAMIC_LIGHTS: how many are drawn (3; 0
-none, at most 4). (build 102) objects_only: in a cutscene, the first of the list's lights that are for people and things alone, as many as
-eight with the others; -1 otherwise. */
-void xr_game_lights(const float *lights, long count, float exposure, long objects_only);
-/* (build 98) the view's opaque meshes are all drawn: its optional shadows over them (HALO3_XBOX_SHADOWS=stencil), and
-nothing after them casts one */
-void xr_game_shadows(void);
-/* (build 98) with those shadows on: 1 before the player's own body is submitted, which first person does not draw: its
-meshes are only written down for their shadow; 0 after it. Returns whether there are shadows to write down for. */
-int xr_game_shadow_only(int on);
-/* (build 98) whether the level's metal has its polish (the level's look, or HALO3_XBOX_GLOSS=1 or 0): how much, 0 none */
-float xr_game_gloss(void);
-/* (build 107) the place of a converted ground's weights that covers most of it (0 to 2; -1: its grain) */
-int xr_game_ground_main_place(const void *weights_header);
-/* (build 98) how much of the light the level's lightmap holds: its conversion's --lightmap-k-scale */
-float xr_game_lightmap_level(void);
-/* (build 105) how much of the level's light a cutscene's shot leaves (1: all of it, outside cutscenes always). Halo 3's
-shots darken the level, its unlit surfaces, its sky and fog by a number of stops and turn their own lamps and the light
-they put on people up by as much (camera_fx_set_exposure). exposure: linear light
-(display: the same as the display shows it, exposure ^ (1 / 2.2)) */
-void xr_game_set_world_exposure(float exposure, float display, float glow);
-float xr_game_world_exposure(void);
 
 /* The view and projection for the meshes that follow (render_setup_window):
 sixteen floats, world to clip space, clip x the first four times (x, y, z,

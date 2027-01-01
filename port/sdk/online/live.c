@@ -31,6 +31,13 @@ extern double strtod(const char *, char **);
 #define LIVE_INVITE_POLL_MS 5000u
 #define LIVE_INVITE_POLL_MAX_MS 60000u
 #define LIVE_RESP_BUF_SIZE (128 * 1024)
+// The answers to the friends list and the invites' poll: about 80 bytes a friend, 250 an invite. The poll runs every few
+// seconds, also in a level, where a 64 MB console may have less than 400 KB free: a list too long for it is cut there.
+#ifdef PORT_XBOX
+#define LIVE_LIST_BUF_SIZE (16 * 1024)
+#else
+#define LIVE_LIST_BUF_SIZE LIVE_RESP_BUF_SIZE
+#endif
 #define LIVE_HTTP_IDLE_CAPACITY 4
 #define LIVE_HTTP_IDLE_REUSE_MS 10000u
 #ifdef PORT_XBOX
@@ -58,8 +65,7 @@ extern double strtod(const char *, char **);
 // HALO3_XBOX_LIVE_WAIT=0 (the console's default): the game's threads never wait for a sign-in nor run one
 // (port_live_startup). HALO3_XBOX_LIVE_LEAN=1 (default): a kept connection is used again for 18 s, so the heartbeat
 // (every LIVE_HEARTBEAT_MS, 15 s) rides one connection instead of a new one, and with HTTPS a TLS handshake, each
-// time (the server's keep-alive is 20 s: see the HTTP client's note below); and the invites poll is not made (invite.c
-// and the Guide are not built on the console: port_invite_received does nothing there). 1 and 0 are upstream's ways.
+// time (the server's keep-alive is 20 s: see the HTTP client's note below). 1 and 0 are upstream's ways.
 void xbox_stall_note(const char *what, unsigned long long started);
 // LIVE UI: why the server could not be reached, for the SlopBox Live screen's message (port/xbox/src/nx_liveui.c)
 void xbox_live_problem(const char *text, int strength);
@@ -96,16 +102,6 @@ static unsigned long long live_idle_reuse_us(void)
         return LIVE_XBOX_IDLE_REUSE_MS * 1000ull;
 #endif
     return LIVE_HTTP_IDLE_REUSE_MS * 1000ull;
-}
-
-// Whether the heartbeat thread polls for game invites.
-static int live_polls_invites(void)
-{
-#ifdef PORT_XBOX
-    if (xbox_live_lean())
-        return 0;
-#endif
-    return 1;
 }
 
 // ---- small string / formatting helpers (no libc malloc or printf) ----
@@ -1408,7 +1404,8 @@ static int live_http_request_auth(const char *method, const char *path, const ch
     }
     sb_str(&h, "\r\nX-Halo3-Protocol-Version: ");
     sb_u64(&h, PORT_LIVE_PROTOCOL_VERSION);
-    sb_str(&h, "\r\nAccept: application/json\r\n");
+    // (the website's pages, port_live_find_players, are not given out as JSON: 406)
+    sb_str(&h, str_eq_ci_n(path, "/xlive/", 7) ? "\r\nAccept: application/json\r\n" : "\r\nAccept: text/html\r\n");
     if (token != 0 && token[0] != 0) {
         sb_str(&h, "Authorization: Bearer ");
         sb_str(&h, token);
@@ -1931,7 +1928,7 @@ static void refresh_relay_if_due(void)
     live_host_lock();
     const live_user *user = &g_live.users[0];
     const u32 generation = user->generation;
-    const int due = user->signed_in && !g_live.stop_heartbeat && g_live.relay_port && g_live.use_tls &&
+    const int due = user->signed_in && !g_live.stop_heartbeat && g_live.relay_port &&
         lan_host_microseconds() >= g_live.relay_refresh_us;
     if (due)
         g_live.relay_refresh_us = ~0ull;
@@ -2055,7 +2052,7 @@ static void heartbeat_thread(void *arg)
                 register_player(u, 0);
             register_local_guests(0);
         }
-        if (u0 && since_poll >= poll_every && port_live_invites_supported() && live_polls_invites()) {
+        if (u0 && since_poll >= poll_every && port_live_invites_supported()) {
             since_poll = 0;
             const int result = poll_invites();
             poll_every = result != -1 ? LIVE_INVITE_POLL_MS
@@ -4098,6 +4095,10 @@ PORT_MS_ABI int port_live_session_search_by_id(const u8 xnkid[8], port_live_sear
 //
 // Routes (halo-3-server's /xlive/v1, with the account's bearer token; the contract is in this lane's report):
 //   GET  /xlive/v1/friends        -> {"friends":[{"xuid":"<16 hex>","gamertag":"...","online":true}, ...]}
+//   POST /xlive/v1/friends        {"xuid","gamertag"} -> 2xx (slopboxlive.com has the route; what it wants in the body
+//                                 is not known, so it gets both, and its answer is logged and shown)
+//   GET  /players?q=<name>        the website: a page with a link href="/players/<gamertag>" for each player found
+//   GET  /players/<gamertag>      the website: the player's page, with a link /report/<16 hex: the XUID>
 //   POST /xlive/v1/invites/send   {"to":["<16 hex>"],"titleId":"4D5307E6","sessionClass":1|2,
 //                                  "session":{"sessionId":"<16 hex>","xnaddr":"<base64>","xnkey":"<base64>"}}
 //   GET  /xlive/v1/invites/poll   -> {"invites":[{"id":"...","from":"<16 hex>","fromGamertag":"...","sessionClass":2,
@@ -4139,10 +4140,10 @@ int port_live_friends(port_live_friend *out, unsigned int capacity, unsigned int
         return -1;
     if (__atomic_load_n(&g_live.friends_unsupported, __ATOMIC_ACQUIRE))
         return PORT_LIVE_UNSUPPORTED;
-    char *resp = (char *)lan_host_pages_alloc(LIVE_RESP_BUF_SIZE);
+    char *resp = (char *)lan_host_pages_alloc(LIVE_LIST_BUF_SIZE);
     if (resp == 0)
         return -1;
-    const int status = live_http_request("GET", "/xlive/v1/friends", 0, resp, LIVE_RESP_BUF_SIZE);
+    const int status = live_http_request("GET", "/xlive/v1/friends", 0, resp, LIVE_LIST_BUF_SIZE);
     int result = -1;
     if (status == 404) {
         live_unsupported(&g_live.friends_unsupported, "friends list");
@@ -4172,8 +4173,134 @@ int port_live_friends(port_live_friend *out, unsigned int capacity, unsigned int
         }
         *count_out = count;
     }
-    lan_host_pages_free(resp, LIVE_RESP_BUF_SIZE);
+    lan_host_pages_free(resp, LIVE_LIST_BUF_SIZE);
     return result;
+}
+
+// What follows the next `text` in s, or 0.
+static const char *after(const char *s, const char *text)
+{
+    const unsigned int n = str_len(text);
+    for (; *s; s++) {
+        unsigned int i = 0;
+        while (i < n && s[i] == text[i])
+            i++;
+        if (i == n)
+            return s + n;
+    }
+    return 0;
+}
+
+// GET <where><name, percent-encoded>, a page of the server's website. The pages begin with some 10 KB of ornament, and
+// a player found takes 570 bytes: 28 KB hold 32.
+// ponytail: reads the site's links, since the game's own routes have no search; use one when the server gets it
+#define LIVE_PAGE_BUF_SIZE (28 * 1024)
+static int player_page(const char *where, const char *name, char *page)
+{
+    char path[160];
+    sbuf b;
+    sb_init(&b, path, sizeof(path));
+    sb_str(&b, where);
+    for (; *name && b.len + 4 < sizeof(path); name++) {
+        const unsigned char c = (unsigned char)*name;
+        if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+            sb_char(&b, (char)c);
+        } else {
+            sb_char(&b, '%');
+            sb_char(&b, "0123456789ABCDEF"[c >> 4]);
+            sb_char(&b, "0123456789ABCDEF"[c & 15]);
+        }
+    }
+    return live_http_request("GET", path, 0, page, LIVE_PAGE_BUF_SIZE);
+}
+
+int port_live_player_xuid(const char *gamertag, unsigned long long *xuid)
+{
+    char *page = (char *)lan_host_pages_alloc(LIVE_PAGE_BUF_SIZE), digits[17];
+    if (page == 0)
+        return -1;
+    const int status = player_page("/players/", gamertag, page);
+    const char *at = status == 200 ? after(page, "/report/") : 0;
+    unsigned int n = 0;
+    for (; at != 0 && n < 16 && hex_nibble(at[n]) >= 0; n++)
+        digits[n] = at[n];
+    digits[n] = 0;
+    lan_host_pages_free(page, LIVE_PAGE_BUF_SIZE);
+    u64 found = 0;
+    if (n == 16 && parse_hex_u64(digits, &found) && found != 0) {
+        *xuid = found;
+        return 0;
+    }
+    return status > 0 ? PORT_LIVE_REFUSED : -1;
+}
+
+int port_live_find_players(const char *name, port_live_friend *out, unsigned int capacity, unsigned int *count_out)
+{
+    *count_out = 0;
+    if (!port_live_signed_in())
+        return -1;
+    char *page = (char *)lan_host_pages_alloc(LIVE_PAGE_BUF_SIZE);
+    if (page == 0)
+        return -1;
+    const int status = player_page("/players?q=", name, page);
+    unsigned int count = 0, exact = 0;
+    for (const char *p = page; status == 200 && count < capacity && (p = after(p, "href=\"/players/")) != 0;) {
+        port_live_friend *f = &out[count];
+        unsigned int n = 0;
+        int plain = 1;
+        __builtin_memset(f, 0, sizeof(*f));
+        f->online = -1;
+        for (; *p && *p != '"'; p++) {
+            char c = *p;
+            if (c == '%' && hex_nibble(p[1]) >= 0 && hex_nibble(p[2]) >= 0) {
+                c = (char)(hex_nibble(p[1]) << 4 | hex_nibble(p[2]));
+                p += 2;
+            }
+            // a guest is "<gamertag> (1)"; and what no gamertag has
+            if (c < ' ' || c > '~' || c == '(' || c == '/' || c == '&' || n + 1 >= PORT_INVITE_NAME)
+                plain = 0;
+            else
+                f->gamertag[n++] = c;
+        }
+        for (unsigned int i = 0; i < count && plain; i++)
+            plain = !same_text_ci(out[i].gamertag, f->gamertag);
+        if (*p == '"' && plain && n != 0) {
+            exact |= same_text_ci(f->gamertag, name) != 0;
+            count++;
+        }
+    }
+    lan_host_pages_free(page, LIVE_PAGE_BUF_SIZE);
+    unsigned long long xuid;
+    if (count != 0 && count == capacity && !exact && port_live_player_xuid(name, &xuid) == 0) {
+        __builtin_memmove(&out[1], &out[0], (capacity - 1) * sizeof(out[0]));
+        sbuf b;
+        out[0].xuid = xuid;
+        sb_init(&b, out[0].gamertag, sizeof(out[0].gamertag));
+        sb_str(&b, name);
+    }
+    *count_out = count;
+    return status == 200 ? 0 : status > 0 ? PORT_LIVE_UNSUPPORTED : -1;
+}
+
+int port_live_friend_add(unsigned long long xuid, const char *gamertag, char *detail, unsigned int capacity)
+{
+    char body[128], resp[512];
+    sbuf b;
+    detail[0] = 0;
+    if (!port_live_signed_in())
+        return -1;
+    sb_init(&b, body, sizeof(body));
+    sb_str(&b, "{\"xuid\":\"");
+    sb_hex64(&b, xuid);
+    sb_str(&b, "\",\"gamertag\":");
+    sb_json_str(&b, gamertag);
+    sb_char(&b, '}');
+    const int status = live_http_request("POST", "/xlive/v1/friends", body, resp, sizeof(resp));
+    if (status >= 200 && status < 300)
+        return 0;
+    if (status > 0 && !account_json_string(resp, "detail", detail, capacity))
+        account_json_string(resp, "error", detail, capacity);
+    return status > 0 ? PORT_LIVE_REFUSED : -1;
 }
 
 PORT_MS_ABI int port_live_invite_send(unsigned long long to_xuid, const unsigned char session[PORT_INVITE_SESSION_SIZE],
@@ -4195,11 +4322,7 @@ PORT_MS_ABI int port_live_invite_send(unsigned long long to_xuid, const unsigned
     sb_char(&b, '}');
     char resp[256];
     const int status = live_http_request("POST", "/xlive/v1/invites/send", body, resp, sizeof(resp));
-    if (status == 404) {
-        live_unsupported(&g_live.invites_unsupported, "game invites");
-        return PORT_LIVE_UNSUPPORTED;
-    }
-    return status >= 200 && status < 300 ? 0 : -1;
+    return status >= 200 && status < 300 ? 0 : status > 0 ? PORT_LIVE_REFUSED : -1;
 }
 
 int port_live_invite_ack(const char *id, int accepted)
@@ -4228,10 +4351,10 @@ int port_live_friends_supported(void) { return !__atomic_load_n(&g_live.friends_
 // when the server could not be asked, PORT_LIVE_UNSUPPORTED.
 static int poll_invites(void)
 {
-    char *resp = (char *)lan_host_pages_alloc(LIVE_RESP_BUF_SIZE);
+    char *resp = (char *)lan_host_pages_alloc(LIVE_LIST_BUF_SIZE);
     if (resp == 0)
         return -1;
-    const int status = live_http_request("GET", "/xlive/v1/invites/poll", 0, resp, LIVE_RESP_BUF_SIZE);
+    const int status = live_http_request("GET", "/xlive/v1/invites/poll", 0, resp, LIVE_LIST_BUF_SIZE);
     int result = -1;
     if (status == 404) {
         live_unsupported(&g_live.invites_unsupported, "game invites");
@@ -4272,6 +4395,6 @@ static int poll_invites(void)
             }
         }
     }
-    lan_host_pages_free(resp, LIVE_RESP_BUF_SIZE);
+    lan_host_pages_free(resp, LIVE_LIST_BUF_SIZE);
     return result;
 }

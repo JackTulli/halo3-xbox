@@ -19,7 +19,7 @@
 # c[80]           clip space to the frame buffer: the x, y and depth scales (w 0)
 # c[81]           the frame buffer's offsets (w 0)
 # c[82]           the normal map's u: the world position's x, y, z scales, and the offset
-# c[83]           the eye's position; how far from it the waves begin to flatten (w)
+# c[83]           the eye's position (w 0)
 # c[84] to c[86]  the matrix's rows (w 0)
 # c[87]           (0, 0, 0, 1) (an instruction reads one constant: it is copied to a register first)
 # c[88]           the normal map's v, as c[82]
@@ -33,49 +33,10 @@ MAD o[HPOS].xyz, R3, R1.x, c[81];
 MOV o[HPOS].w, R3.w;
 DPH o[TEX0].x, v[OPOS], c[82];
 DPH o[TEX0].y, v[OPOS], c[88];
-MOV o[COL0], v[COL0];
-#
-# (build 108) The air between the water and the eye: xr_mesh.vp's fog, line for line (c[59] to c[64]).
-ADD R4.xyz, v[OPOS], c[59];
-DP3 R4.w, R4, R4;
-RSQ R5.x, R4.w;
-MAD R5.y, R4.w, R5.x, c[59].w;
-MAX R5.y, R5.y, c[80].w;
-MAD R5.z, v[OPOS].z, c[61].x, c[61].y;
-MAX R5.z, R5.z, c[80].w;
-MUL R6.xy, R5.z, c[61].zwzw;
-EXP R7.z, R6.x;
-EXP R8.z, R6.y;
-MUL R7.z, R7.z, c[62].x;
-MAD R7.z, R8.z, c[62].y, R7.z;
-MUL R7.z, R7.z, R5.y;
-EXP R7.z, R7.z;
-MOV o[FOGC].x, R7.z;
-DP3 R9.x, R4, c[60];
-MUL R9.x, R9.x, R5.x;
-MAD R9.y, R9.x, R9.x, c[60].w;
-MAD R9.z, R9.x, c[62].z, c[62].w;
-RSQ R9.w, R9.z;
-MUL R10.x, R9.w, R9.w;
-MUL R9.z, R10.x, R9.w;
-MUL R10.x, R9.y, c[63].w;
-MAD R10.x, R9.z, c[64].w, R10.x;
-RSQ R10.y, R10.x;
-MUL R11.xyz, R9.y, c[63];
-MAD R11.xyz, R9.z, c[64], R11;
-MUL o[COL1].xyz, R11, R10.y;
-#
-# The way to the eye, and the rows of the matrix from the map to the world. (Build 108) Past a distance the waves
-# flatten, by one over it: from afar their texture's repeats stood in rows.
-MOV R4, c[87];
 ADD R0, c[83], -v[OPOS];
-DP3 R1.y, R0, R0;
-RSQ R1.y, R1.y;
-MUL R1.y, R1.y, c[83].w;
-MIN R1.y, R1.y, R4.w;
-MUL R6, R1.y, c[84];
-MAD o[TEX1], R0.x, R4, R6;
-MUL R6, R1.y, c[85];
-MAD o[TEX2], R0.y, R4, R6;
+MOV R4, c[87];
+MAD o[TEX1], R0.x, R4, c[84];
+MAD o[TEX2], R0.y, R4, c[85];
 MAD o[TEX3], R0.z, R4, c[86];
+MOV o[COL0], v[COL0];
 END

@@ -20,7 +20,7 @@ from collections import defaultdict
 
 def load_map(path):
     symbols = []
-    pattern = re.compile(r"^\s*[0-9a-f]{4}:[0-9a-f]{8}\s+(\S+)\s+([0-9a-f]{16})\s+(?:f\s+)?(?:i\s+)?(\S+)?")
+    pattern = re.compile(r"^\s*[0-9a-f]{4}:[0-9a-f]{8}\s+(\S+)\s+([0-9a-f]{8}|[0-9a-f]{16})\s+(?:f\s+)?(?:i\s+)?(\S+)?")
     for line in open(path, errors="replace"):
         m = pattern.match(line)
         if m:
@@ -55,7 +55,7 @@ def main():
         if at < 0:
             continue
         body = line[at + 8:].strip()
-        if "ticks" in body:
+        if re.match(r"\d+ ticks", body):
             threads = {}
             for m in re.finditer(r"(\d+) ([^:;]+): (\d+) running, (\d+) returning, (\d+) waiting(?:, (\d+) ms, (\d+) switches)?", body):
                 threads[int(m.group(1))] = (m.group(2), int(m.group(3)), int(m.group(4)), int(m.group(5)),
@@ -139,7 +139,7 @@ def main():
         for (function, obj), count in sorted(functions.items(), key=lambda e: -e[1])[:args.top]:
             print(f"  {100 * count / max(1, total):5.1f}%  {count:6d}  {function[:70]:<70} {obj}")
         print("  by object file:")
-        for obj, count in sorted(by_object.items(), key=lambda e: -e[1])[:14]:
+        for obj, count in sorted(by_object.items(), key=lambda e: -e[1])[:args.top]:
             print(f"    {100 * count / max(1, total):5.1f}%  {obj}")
         if kind == "running":
             # who called the busiest functions (the first code address on the stack above the interrupt)

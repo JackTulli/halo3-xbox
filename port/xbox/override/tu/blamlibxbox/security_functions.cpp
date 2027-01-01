@@ -72,7 +72,7 @@ bool security_initialize_hash(XHASH_STATE *state, int size, bool salted)
         static bool reported;
         if (!reported) {
             reported = true;
-            xbox_tags_log("the Xbox 360 executable's section 00 (the checksums' salt, from d:\\default.xex): address, size",
+            xbox_tags_log("the retail executable's section 00 (the checksums' salt, from d:\\default.xex): address, size",
                 (unsigned long)section_data, section_data_size);
         }
     }

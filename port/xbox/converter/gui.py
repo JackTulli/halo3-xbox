@@ -108,7 +108,6 @@ class App:
         self.cpu = tk.StringVar()
         self.campaign = tk.BooleanVar(value=self.saved.get("campaign", True))
         self.multiplayer = tk.BooleanVar(value=self.saved.get("multiplayer", True))
-        self.hd = tk.BooleanVar(value=self.saved.get("hd", False))
         self.make_iso = tk.BooleanVar(value=self.saved.get("make_iso", True))
         self.iso = tk.StringVar(value=self.saved.get("iso", ""))
         self.make_folder = tk.BooleanVar(value=self.saved.get("make_folder", False))
@@ -146,9 +145,9 @@ class App:
         box = self._section(outer, "2   Your console")
         row = ttk.Frame(box)
         row.pack(fill="x")
-        ttk.Radiobutton(row, text="128 MB of memory (upgraded)", variable=self.console, value=128,
+        ttk.Radiobutton(row, text="128 MB of memory: campaign and multiplayer", variable=self.console, value=128,
                         command=self.refresh).pack(anchor="w")
-        ttk.Radiobutton(row, text="64 MB of memory (as it came from the shop): smaller textures, slower campaign",
+        ttk.Radiobutton(row, text="64 MB of memory (as it came from the shop): multiplayer and 7 levels",
                         variable=self.console, value=64, command=self.refresh).pack(anchor="w")
         row = ttk.Frame(box)
         row.pack(fill="x", pady=(6, 0))
@@ -156,14 +155,11 @@ class App:
         self.cpu_box = ttk.Combobox(row, textvariable=self.cpu, values=cpu_labels, state="readonly", width=28)
         self.cpu_box.pack(side="left", padx=(6, 18))
         self.cpu_box.bind("<<ComboboxSelected>>", lambda e: self.refresh())
-        self.campaign_check = ttk.Checkbutton(row, text="Campaign (11 levels)", variable=self.campaign,
+        self.campaign_check = ttk.Checkbutton(row, text="Campaign", variable=self.campaign,
                                               command=self.refresh)
         self.campaign_check.pack(side="left")
         ttk.Checkbutton(row, text="Multiplayer (11 maps)", variable=self.multiplayer,
                         command=self.refresh).pack(side="left", padx=(12, 0))
-        self.hd_check = ttk.Checkbutton(box, text="720p picture: slower, and only with the component cable "
-                                        "and 720p turned on in the dashboard", variable=self.hd, command=self.refresh)
-        self.hd_check.pack(anchor="w", pady=(6, 0))
 
         # 3. where it goes
         box = self._section(outer, "3   Where it goes")
@@ -345,7 +341,7 @@ class App:
                           campaign=self.campaign.get(), multiplayer=self.multiplayer.get(),
                           iso=self.iso.get().strip() if self.make_iso.get() else None,
                           folder=self.folder.get().strip() if self.make_folder.get() else None,
-                          work=self.work.get().strip() or None, keep_work=self.keep_work.get(), hd=self.hd.get(),
+                          work=self.work.get().strip() or None, keep_work=self.keep_work.get(),
                           at_once=self.chosen_count() or None)
 
     def chosen_count(self):
@@ -357,7 +353,6 @@ class App:
         is128 = self.console.get() == 128
         self.cpu_box.configure(state="readonly" if is128 and not running else "disabled")
         self.campaign_check.configure(state="disabled" if running else "normal")
-        self.hd_check.configure(state="normal" if is128 and not running else "disabled")
         for entry, on in ((self.iso_entry, self.make_iso.get()), (self.folder_entry, self.make_folder.get())):
             # (the colour as well: sv_ttk draws a disabled entry's text as bright as an enabled one's)
             entry.configure(state="normal" if on else "disabled", foreground="" if on else TONES["Hint.TLabel"])
@@ -407,7 +402,6 @@ class App:
             if not messagebox.askyesno(TITLE, f"{job.iso} is already there. Replace it?"):
                 return
         save_settings({"source": self.source.get(), "console": self.console.get(), "cpu": self.cpu_mhz(),
-                       "hd": self.hd.get(),
                        "campaign": self.campaign.get(), "multiplayer": self.multiplayer.get(),
                        "make_iso": self.make_iso.get(), "iso": self.iso.get(), "make_folder": self.make_folder.get(),
                        "folder": self.folder.get(), "work": self.work.get(), "keep_work": self.keep_work.get(),
@@ -523,13 +517,6 @@ def selftest(out_path, source=None):
             lines.append("space: " + app.space_label.cget("text"))
             lines.append("maps at once: " + app.at_once_label.cget("text"))
         root.destroy()
-        import engine
-        if engine.painter_ready():
-            import numpy
-            import PIL.Image
-            lines.append(f"sky painter: ok (numpy {numpy.__version__}, Pillow {PIL.__version__})")
-        else:
-            lines.append("sky painter: numpy or Pillow is missing")
     except Exception:
         import traceback
         lines.append(traceback.format_exc())

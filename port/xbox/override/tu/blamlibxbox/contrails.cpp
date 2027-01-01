@@ -560,8 +560,8 @@ static __forceinline c_contrail_gpu *contrails_gpu_get(long index)
 {
     return datum_get<c_contrail_gpu>((s_data_array *)g_contrail_gpu_data, index);
 }
-// ---------- PORT_XBOX_RENDER (build 110): trails, beams and light volumes on the NV2A (port/xbox/render/xr_trails.h).
-// The Xbox 360 kept them on its GPU; here each new profile of a trail goes to the renderer as c_contrail::create_profile makes
+// ---------- PORT_XBOX_RENDER (from upstream's build 110): trails, beams and light volumes on the NV2A
+// (port/xbox/render/xr_trails.h). The Xbox 360 kept them on its GPU; here each new profile of a trail goes to the renderer as c_contrail::create_profile makes
 // it, and once a view the beams and the light volumes the game has are handed over with their tags' functions worked out.
 #include "render_methods/render_method_definitions.h"
 #include "bitmaps/bitmap_group_definitions.h"
@@ -576,23 +576,26 @@ static __forceinline c_contrail_gpu *contrails_gpu_get(long index)
 
 // (port/xbox/render/xr_game.h's, which this unit has no include path to: they must match field for field)
 #define XR_GAME_PARTICLE_SAMPLES 9
-#define XR_GAME_STRIP_PLACES 13
+#define XR_GAME_STRIP_PLACES 9
+enum { XR_GAME_STRIP_TRAIL, XR_GAME_STRIP_BEAM, XR_GAME_STRIP_VOLUME };
 struct xr_game_strip_look
 {
     const void *texture_header, *alpha_header, *palette_header;
-    long tag, kind, blend_mode, fogged;
-    int linear_base, linear_palette;
+    long tag, kind, blend_mode;
+    long shape, sides;
     float tiling[2], scroll[2];
-    float fade_range, fade_cutoff;
+    float origin_scale, origin_cutoff;
+    float edge_scale, edge_cutoff;
     float acceleration[3];
     float size[XR_GAME_PARTICLE_SAMPLES], alpha[XR_GAME_PARTICLE_SAMPLES], color[3][XR_GAME_PARTICLE_SAMPLES];
-    float row[XR_GAME_PARTICLE_SAMPLES], black[XR_GAME_PARTICLE_SAMPLES];
+    float row[XR_GAME_PARTICLE_SAMPLES];
 };
 struct xr_game_trail_point
 {
     unsigned long trail, look;
     float position[3], velocity[3];
-    float inverse_lifespan, length, size, start;
+    float inverse_lifespan, length;
+    float offset[2];
     float color[4];
     float alpha, intensity;
     long temporary;
@@ -600,12 +603,12 @@ struct xr_game_trail_point
 struct xr_game_strip
 {
     unsigned long look;
-    long camera, reversed;
+    long camera;
     float origin[3], way[3];
-    float offset, length, start;
+    float offset, length;
     float profiles, profile_length, brightness_ratio;
     long count;
-    float width[XR_GAME_STRIP_PLACES], color[XR_GAME_STRIP_PLACES][4], row[XR_GAME_STRIP_PLACES], black[XR_GAME_STRIP_PLACES];
+    float width[XR_GAME_STRIP_PLACES], color[XR_GAME_STRIP_PLACES][4], row[XR_GAME_STRIP_PLACES];
 };
 extern "C" long xr_game_particle_limit(void);
 extern "C" int xr_game_particle_in_view(const float *position, float size);
@@ -630,25 +633,25 @@ template<class t_states> static void port_xbox_strip_color(const c_editable_prop
     color[2] = mapped.blue;
 }
 
-// (as particle_block.cpp's: linear light to the display's terms, what is over white kept)
-static void port_xbox_strip_display(float *color)
+// (as particle_block.cpp's: a tag's colour is linear light, the renderer works in the display's terms)
+static float port_xbox_strip_display(float light)
 {
-    float most = 1.0f;
-    for (long channel = 0; channel < 3; channel++)
-        if (color[channel] > most)
-            most = color[channel];
-    for (long channel = 0; channel < 3; channel++)
-    {
-        const float share = color[channel] / most;
-        if (share < 1.0f)
-            color[channel] = share > 0.0f ? most * (float)pow((double)share, 1.0 / 2.2) : 0.0f;
-    }
+    return light > 0.0f && light != 1.0f ? powf(light, 1.0f / 2.2f) : light;
 }
 
-static const void *port_xbox_strip_texture(const s_render_method_postprocess_definition *postprocess, long number, long *curve)
+static float port_xbox_strip_share(float value)
 {
-    if (curve)
-        *curve = 0;
+    return value > 0.0f ? value < 1.0f ? value : 1.0f : 0.0f;
+}
+
+// (the tags' ranges as the engine gives its shaders them: contrail_gpu.cpp and light_volume_gpu.cpp set_shader_state)
+static float port_xbox_strip_scale(float range)
+{
+    return range > 0.0001f ? 1.0f / range : 10000.0f;
+}
+
+static const void *port_xbox_strip_texture(const s_render_method_postprocess_definition *postprocess, long number)
+{
     if (number < 0 || number >= postprocess->textures.count)
         return 0;
     const s_render_method_texture *texture = (const s_render_method_texture *)postprocess->textures.address + number;
@@ -665,37 +668,24 @@ static const void *port_xbox_strip_texture(const s_render_method_postprocess_def
         !::bitmap_group_get_xenon_hardware_format(texture->bitmap.index, bitmap_index, &texture_ref, &entry, (__int64 *)0) ||
         !texture_ref.valid())
         return 0;
-    if (curve)
-        *curve = ((const bitmap_data *)group->bitmaps.address)[bitmap_index].curve;
     return texture_ref.get_d3d_texture();
 }
 
-// the material: the options in the templates' order (albedo: 0 its texture, 1 a palette's colours, 2 those with an alpha map;
-// blend; black point; fog)
-static void port_xbox_strip_material(xr_game_strip_look *look, const c_render_method *shader, bool light_volume, bool *black_point)
+// the material: its textures by the albedo option (0 its texture, 1 a palette's colours, 2 those with an alpha map). The
+// black point is not drawn, as the particles' is not
+static void port_xbox_strip_material(xr_game_strip_look *look, const c_render_method *shader)
 {
     const s_render_method_postprocess_definition *postprocess = shader->postprocess.count > 0 ? shader->get_postprocess_definition() : 0;
     look->blend_mode = 9;   // (its light added by its alpha)
-    *black_point = false;
     if (!postprocess)
         return;
     const long albedo = shader->get_selected_option(0);
-    long curve = 0, palette_curve = 0;
     look->blend_mode = postprocess->alpha_blend_mode;
-    look->texture_header = port_xbox_strip_texture(postprocess, 0, &curve);
+    look->texture_header = port_xbox_strip_texture(postprocess, 0);
     if (albedo == 1 || albedo == 2)
-        look->palette_header = port_xbox_strip_texture(postprocess, 1, &palette_curve);
+        look->palette_header = port_xbox_strip_texture(postprocess, 1);
     if (albedo == 2)
-        look->alpha_header = port_xbox_strip_texture(postprocess, 2, 0);
-    look->linear_base = curve == 3;
-    look->linear_palette = palette_curve == 3;
-    if (light_volume)
-        look->fogged = shader->get_selected_option(2) > 0;
-    else
-    {
-        *black_point = shader->get_selected_option(2) > 0;
-        look->fogged = shader->get_selected_option(3) > 0;
-    }
+        look->alpha_header = port_xbox_strip_texture(postprocess, 2);
 }
 
 // one new profile of a trail, with the states as c_contrail::initialize_profile left them
@@ -721,23 +711,17 @@ static void port_xbox_trail_profile(const c_contrail *contrail, const c_contrail
     point.velocity[2] = profile->velocity.k;
     point.inverse_lifespan = 1.0f / profile->lifespan;
     point.length = (contrail->flags & 2) ? profile->cumulative_length : 0.0f;
-    point.size = 1.0f;
-    point.start = contrail->initial0;
-    point.color[0] = profile->color.red;
-    point.color[1] = profile->color.green;
-    point.color[2] = profile->color.blue;
-    if (point.color[0] + point.color[1] + point.color[2] < 0.01f)
-        point.color[0] = point.color[1] = point.color[2] = 1.0f;
-    else
-        port_xbox_strip_display(point.color);
-    for (long channel = 0; channel < 3; channel++)
-        if (point.color[channel] > 1.0f)
-            point.color[channel] = 1.0f;
-    point.color[3] = profile->scale < 0.0f ? 0.0f : profile->scale > 1.0f ? 1.0f : profile->scale;
+    point.offset[0] = contrail->initial.i;
+    point.offset[1] = contrail->initial.j;
+    // (made of light the game has none of yet, as the particles': black is drawn as white)
+    const bool lit = profile->color.red + profile->color.green + profile->color.blue >= 0.01f;
+    point.color[0] = lit ? port_xbox_strip_display(profile->color.red) : 1.0f;
+    point.color[1] = lit ? port_xbox_strip_display(profile->color.green) : 1.0f;
+    point.color[2] = lit ? port_xbox_strip_display(profile->color.blue) : 1.0f;
+    point.color[3] = port_xbox_strip_share(profile->scale);
     point.temporary = temporary;
     const bool wanted = xr_game_strip_wants_look(point.look) != 0;
     static xr_game_strip_look look;   // (large, and one thread makes the profiles)
-    bool black_point = false;
     c_contrail_states aged = *states;
     // (the profile's four random numbers: the GPU had them as shares of one)
     for (long value = 2; value < 6; value++)
@@ -760,8 +744,7 @@ static void port_xbox_trail_profile(const c_contrail *contrail, const c_contrail
     const bool fades = ((const unsigned char *)&definition->profile_secondary_alpha)[0] == 0;
     const bool dims = ((const unsigned char *)&definition->profile_intensity)[0] == 0;
     point.alpha = fades ? 1.0f : port_xbox_strip_value(&definition->profile_secondary_alpha, &aged);
-    const float strength = dims ? 1.0f : port_xbox_strip_value(&definition->profile_intensity, &aged);
-    point.intensity = strength > 1.0f ? strength : strength > 0.0f ? (float)pow((double)strength, 1.0 / 2.2) : 0.0f;
+    point.intensity = dims ? 1.0f : port_xbox_strip_display(port_xbox_strip_value(&definition->profile_intensity, &aged));
     if (!wanted)
     {
         xr_game_trail_point(&point, 0);
@@ -769,15 +752,23 @@ static void port_xbox_trail_profile(const c_contrail *contrail, const c_contrail
     }
     memset(&look, 0, sizeof(look));
     look.tag = system->definition_index;
-    port_xbox_strip_material(&look, &definition->shader, false, &black_point);
+    look.kind = XR_GAME_STRIP_TRAIL;
+    look.shape = definition->first_flag;
+    look.sides = definition->second_flag;
+    port_xbox_strip_material(&look, &definition->shader);
     look.tiling[0] = definition->uv_tiling_rate.i;
-    look.tiling[1] = definition->second_flag && definition->first_flag == 2 ? definition->uv_tiling_rate.j * 0.5f : definition->uv_tiling_rate.j;
+    look.tiling[1] = definition->uv_tiling_rate.j;
     look.scroll[0] = definition->uv_scroll_rate.i;
     look.scroll[1] = definition->uv_scroll_rate.j;
     if (definition->flags & 0x20)
     {
-        look.fade_range = definition->origin_fade_range;
-        look.fade_cutoff = definition->origin_fade_cutoff;
+        look.origin_scale = port_xbox_strip_scale(definition->origin_fade_range);
+        look.origin_cutoff = definition->origin_fade_cutoff;
+    }
+    if (definition->flags & 0x40)
+    {
+        look.edge_scale = port_xbox_strip_scale(definition->edge_fade_range * 0.017453292f);
+        look.edge_cutoff = definition->edge_fade_cutoff * 0.017453292f;
     }
     {
         // (a vector between two, by its function: they lie behind the property)
@@ -797,15 +788,11 @@ static void port_xbox_trail_profile(const c_contrail *contrail, const c_contrail
         port_xbox_strip_color(&definition->profile_color, &aged, color);
         const float intensity = dims ? port_xbox_strip_value(&definition->profile_intensity, &aged) : 1.0f;
         for (long channel = 0; channel < 3; channel++)
-            color[channel] *= intensity;
-        port_xbox_strip_display(color);
-        for (long channel = 0; channel < 3; channel++)
-            look.color[channel][sample] = color[channel];
+            look.color[channel][sample] = port_xbox_strip_display(color[channel] * intensity);
         look.size[sample] = port_xbox_strip_value(&definition->profile_size, &aged);
         look.alpha[sample] = port_xbox_strip_value(&definition->profile_alpha, &aged) *
             (fades ? port_xbox_strip_value(&definition->profile_secondary_alpha, &aged) : 1.0f);
         look.row[sample] = look.palette_header ? port_xbox_strip_value(&definition->profile_palette, &aged) : 0.0f;
-        look.black[sample] = black_point ? port_xbox_strip_value(&definition->profile_black_point, &aged) : 0.0f;
     }
     xr_game_trail_point(&point, &look);
 }
@@ -818,10 +805,9 @@ static void port_xbox_strip_place(struct xr_game_strip *strip, long place, const
     strip->width[place] = port_xbox_strip_value(thickness, states);
     port_xbox_strip_color(color, states, strip->color[place]);
     for (long channel = 0; channel < 3; channel++)
-        strip->color[place][channel] *= strength;
-    port_xbox_strip_display(strip->color[place]);
+        strip->color[place][channel] = port_xbox_strip_display(strip->color[place][channel] * strength);
     strip->color[place][3] = port_xbox_strip_value(alpha, states);
-    strip->row[place] = strip->black[place] = 0.0f;
+    strip->row[place] = 0.0f;
 }
 
 // whether a system shows to this user (1: only to who carries it; 2: only to the others)
@@ -879,7 +865,6 @@ extern "C" void port_xbox_effect_strips(long user)
                     strip.offset = volume->m_density == volume->m_density && volume->m_density > -1.0e5f && volume->m_density < 1.0e5f ?
                         volume->m_density : 0.0f;
                     strip.length = length;
-                    strip.start = (definition->appearance_flags & 0x10) ? volume->m_random_values[0] : 0.0f;
                     strip.profile_length = strip.profiles = strip.brightness_ratio = 1.0f;
                     strip.count = XR_GAME_STRIP_PLACES;
                     values[0] = 0.0f;
@@ -894,22 +879,23 @@ extern "C" void port_xbox_effect_strips(long user)
                     values[10] = system->m_effect_scale_b;
                     values[11] = 0.0f;
                     const bool wanted = xr_game_strip_wants_look(strip.look) != 0;
-                    bool black_point = definition->m_shader.get_selected_option(2) > 0;
                     const bool palette = definition->m_shader.get_selected_option(0) > 0;
                     if (wanted)
                     {
                         memset(&look, 0, sizeof(look));
                         look.tag = system->m_definition_index;
-                        look.kind = 1;
-                        port_xbox_strip_material(&look, &definition->m_shader, false, &black_point);
+                        look.kind = XR_GAME_STRIP_BEAM;
+                        look.shape = definition->type;
+                        look.sides = definition->blend;
+                        port_xbox_strip_material(&look, &definition->m_shader);
                         look.tiling[0] = definition->uv_tiling_rate.i;
-                        look.tiling[1] = definition->type == 2 ? definition->uv_tiling_rate.j * 0.5f : definition->uv_tiling_rate.j;
+                        look.tiling[1] = definition->uv_tiling_rate.j;
                         look.scroll[0] = definition->uv_scroll_rate.i;
                         look.scroll[1] = definition->uv_scroll_rate.j;
                         if (definition->appearance_flags & 2)
                         {
-                            look.fade_range = definition->profile_scale;
-                            look.fade_cutoff = definition->profile_bias;
+                            look.origin_scale = port_xbox_strip_scale(definition->profile_scale);
+                            look.origin_cutoff = definition->profile_bias;
                         }
                     }
                     const float whole = volume->m_length > length ? volume->m_length : length;
@@ -920,8 +906,6 @@ extern "C" void port_xbox_effect_strips(long user)
                             &definition->m_profile_alpha, &definition->m_profile_intensity);
                         if (palette)
                             strip.row[place] = port_xbox_strip_value(&definition->m_profile_palette, &states);
-                        if (black_point)
-                            strip.black[place] = port_xbox_strip_value(&definition->m_profile_black_point, &states);
                     }
                     xr_game_strip(&strip, wanted ? &look : 0);
                 }
@@ -983,11 +967,10 @@ extern "C" void port_xbox_effect_strips(long user)
                     const bool wanted = xr_game_strip_wants_look(strip.look) != 0;
                     if (wanted)
                     {
-                        bool black_point;
                         memset(&look, 0, sizeof(look));
                         look.tag = system->m_definition_index;
-                        look.kind = 2;
-                        port_xbox_strip_material(&look, &definition->shader, true, &black_point);
+                        look.kind = XR_GAME_STRIP_VOLUME;
+                        port_xbox_strip_material(&look, &definition->shader);
                     }
                     for (long place = 0; place < strip.count; place++)
                     {

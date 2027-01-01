@@ -64,6 +64,10 @@ import sys
 
 HEADER_SIZE = 0x3000
 PAGE = 0x58
+# (h3x_order.py) in the header's padding: this file, header and all, is in the console's byte order
+# (port/data/resource_swap.cpp port_cache_map_host_order)
+ORDER_MARK_AT = 0x2FB8
+ORDER_MARK = b"H3XO"
 SEGMENT = 0x10
 SIZE = 0x10
 SHARED = 0x108
@@ -109,6 +113,9 @@ class MapFile:
         self.f = open(path, "rb")
         self.header = bytearray(self.f.read(HEADER_SIZE))
         h = self.header
+        if h[ORDER_MARK_AT:ORDER_MARK_AT + 4] == ORDER_MARK:
+            raise MapError(f"{path}: in the console's byte order (h3x_order.py's result); this reads a map from before that "
+                           "step")
         if len(h) != HEADER_SIZE or h[:4] != b"head" or h[0x2FFC:0x3000] != b"foot":
             raise MapError(f"{path}: not a Halo 3 cache file (big-endian 'head' ... 'foot')")
         if struct.unpack_from(">i", h, 4)[0] != 11:
@@ -284,6 +291,17 @@ class MapFile:
                     sets.append({w * 32 + bit for w, value in enumerate(values) if value for bit in range(32) if value >> bit & 1})
                 out.append((label, i, sets[0], sets[1], sets[2]))
         return out
+
+    def require(self, resource, numbers):
+        """Has these zone manifests, by their place in manifests(), require the resource, and no others."""
+        blocks = [self.block(self.zone + field, MANIFEST) for field, _ in MANIFEST_BLOCKS]
+        for number, o in enumerate(block.offset(i) for block in blocks for i in range(block.count)):
+            words = self.block(o, 4)
+            if resource // 32 < words.count:
+                at, bit = words.offset(resource // 32), 1 << resource % 32
+                struct.pack_into(">I", self.tags, at, self.u32(at) & ~bit | (bit if number in numbers else 0))
+            elif number in numbers:
+                raise MapError(f"zone manifest {number} has no room for resource {resource}")
 
     # ---- files ----
 

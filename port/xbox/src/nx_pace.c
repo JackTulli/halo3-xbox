@@ -87,7 +87,7 @@ static long setting_number(const char *name, long fallback)
 /* the settings, read at the first use */
 static int settings_read;
 static long limit_ticks, budget_us, floor_us, log_seconds, show, ab_seconds;
-/* (h3_fpscounter.py) the frame counter shown (HALO3_XBOX_FPS_COUNTER; D-pad down and Y together flip it) */
+/* (h3_fpscounter.py) the frame counter shown (HALO3_XBOX_FPS_COUNTER; D-pad up and Y together flip it) */
 static volatile int fps_visible;
 
 static void read_settings(void)
@@ -170,19 +170,14 @@ long xbox_pace_frame_ticks(void)
 	return limit;
 }
 
-/* (build 102) the most ticks a pass may run in a cutscene: as many as fit in HALO3_XBOX_CUTSCENE_BUDGET_MS (120), at
-least three; 0: Halo's own rule, all that real time asks for (game_time.cpp) */
+/* the most ticks a pass may run in a cutscene (game_time.cpp): what fits in a quarter of a second. That is a still picture
+nobody minds, and room enough to catch up with the sound with ticks of up to about 26 ms (33 ms is one's time) and a
+frame of 60 ms; a shorter one would leave a slow cutscene behind its sound for good */
 long xbox_pace_cutscene_ticks(void)
 {
-	static long cutscene_us = -1;
-	long fit;
+	const long fit = tick_average_us > 0 ? 250000L / tick_average_us : limit_ticks;
 
-	if (cutscene_us < 0)
-		cutscene_us = setting_number("HALO3_XBOX_CUTSCENE_BUDGET_MS", 120) * 1000L;
-	if (cutscene_us <= 0)
-		return 0;
-	fit = tick_average_us > 0 ? cutscene_us / tick_average_us : PACE_MAXIMUM_TICKS;
-	return fit < 3 ? 3 : fit > PACE_MAXIMUM_TICKS ? PACE_MAXIMUM_TICKS : fit;
+	return !console_pacing() ? PACE_MAXIMUM_TICKS * 5 : fit < 2 ? 2 : fit;
 }
 
 /* ---------- a test aid (build 109): stand still at given ticks of a cutscene
@@ -355,15 +350,6 @@ long xbox_probe_ticks(long time, long ticks)
 		phase = now_phase;
 		snprintf(text, sizeof(text), "halo3-xbox: probe: tick %ld phase %ld\n", time + (scene_number > 0 ? scene_number * 100000L : 0L), phase);
 		nx_print(text);
-		{
-			extern float xr_game_probe_camera[3];
-			extern const float *xr_view_eye(void);
-			const float *eye = xr_view_eye();
-
-			snprintf(text, sizeof(text), "halo3-xbox: probe: eye %ld %ld %ld/100 way %ld %ld %ld/1000\n", (long)(eye[0] * 100.0f), (long)(eye[1] * 100.0f),
-				(long)(eye[2] * 100.0f), (long)(xr_game_probe_camera[0] * 1000.0f), (long)(xr_game_probe_camera[1] * 1000.0f), (long)(xr_game_probe_camera[2] * 1000.0f));
-			nx_print(text);
-		}
 	}
 	return 0;
 }
@@ -714,7 +700,6 @@ void xbox_pace_frame(long game_time, int running, long ticks, int limited, long 
 		ticks_run += (unsigned long)ticks;
 	read_settings();
 	passes++;
-	xbox_cold_start();
 	xbox_stall_game_time(game_time);
 	if (!main_thread)
 		main_thread = KeGetCurrentThread();
@@ -756,7 +741,7 @@ const char *xbox_pace_overlay(void)
 	}
 }
 
-/* (h3_fpscounter.py) D-pad down and Y pressed together (nx_input.c): the frame counter shown or hidden; a new
+/* (h3_fpscounter.py) D-pad up and Y pressed together (nx_input.c): the frame counter shown or hidden; a new
 second's count starts when it is shown */
 void xbox_pace_toggle_fps_counter(void)
 {
@@ -764,6 +749,6 @@ void xbox_pace_toggle_fps_counter(void)
 	fps_current = -1;
 	fps_window.open = 0;
 	fps_visible = !fps_visible;
-	nx_log_quiet(fps_visible ? "halo3-xbox: pace: the frame counter shown (D-pad down and Y)\n" :
-		"halo3-xbox: pace: the frame counter hidden (D-pad down and Y)\n");
+	nx_log_quiet(fps_visible ? "halo3-xbox: pace: the frame counter shown (D-pad up and Y)\n" :
+		"halo3-xbox: pace: the frame counter hidden (D-pad up and Y)\n");
 }

@@ -1161,5 +1161,19 @@ extern "C" void tag_resource_cache_update_resources_from_active_set(c_tag_resour
         else
             address_cache_control->mark_unrequired_resource(resource.get_absolute_internal_index());
     }
+#if !defined(_XBOX) || defined(__clang__)
+    // A page holds several resources but has one reservation, that of the last of them the loop came to: one nobody wants
+    // took it from a page that a wanted one before it had claimed, and the page could be put out of memory while in use. So
+    // the wanted ones claim their pages after all the releases (a claim only raises a reservation).
+    c_data_iterator<void> wanted;
+    wanted.begin(controller->m_control_data);
+    while (wanted.next())
+    {
+        const long resource_handle = wanted.get_index();
+        c_tag_resource_control_datum resource = tag_resource_cache_control_get_resource(controller, resource_handle);
+        if (resource.unneeded() || resource.deferred() || resource.active())
+            tag_resource_cache_update_resource_reservation(controller, resource_handle);
+    }
+#endif
     *changed = new_resources;
 }

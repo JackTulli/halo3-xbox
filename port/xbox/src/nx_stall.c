@@ -278,6 +278,8 @@ void xbox_stall_load(void)
 void xbox_stall_game_time(long game_time)
 {
 	game_tick = game_time;
+	if (!played)
+		nx_clock_played();
 	played = 1;
 }
 

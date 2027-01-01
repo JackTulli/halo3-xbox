@@ -1434,8 +1434,7 @@ extern "C" void xbox_page_cache_check(unsigned long necessary, unsigned long hol
 extern "C" void xbox_page_cache_split_summary(c_tag_resource_page_table *table);
 extern "C" void xbox_page_cache_lend(c_tag_resource_page_table *table);
 extern "C" unsigned long xbox_page_cache_memory_end(void);
-// (720p, a map without the split: the page cache a little larger than its pages, nx_kernel.c)
-extern "C" unsigned long xbox_page_cache_spare(void);
+extern "C" void xbox_page_cache_forget_later(c_tag_resource_page_table *table);
 extern "C" long xbox_page_cache_refusals(void);
 extern "C" void xbox_page_cache_check_required(c_tag_resource_page_table *table, long refused_before);
 
@@ -1454,14 +1453,15 @@ extern "C" void tag_resource_cache_new_update_zones(c_tag_resource_cache_new *ca
     tag_resource_cache_new_update_pages(cache, 0);
     bool success;
     // (the original Xbox, the page cache split: a page of the GPU's refused while the required pages load is the map
-    // not fitting, which stops the game with the report, not a load that succeeded)
+    // not fitting, which stops the game with the report, not a load that succeeded; so too at a campaign level's zone
+    // set switch, which comes here not synchronous: Sierra 117's went on and drew from a vertex buffer that was null)
     const long refused_before = xbox_page_cache_refusals();
+    xbox_page_cache_forget_later(&cache->m_page_table);
     if (!synchronous)
         success = tag_resource_page_table_read_required_pages(&cache->m_page_table, listener, false, synchronous, flag_receiver);
     else
         success = cache->m_page_table.load_required_pages(listener, false, synchronous, flag_receiver);
-    if (synchronous)
-        xbox_page_cache_check_required(&cache->m_page_table, refused_before);
+    xbox_page_cache_check_required(&cache->m_page_table, refused_before);
     {
         static long logged;
         if (logged < 16)
@@ -1474,12 +1474,10 @@ extern "C" void tag_resource_cache_new_update_zones(c_tag_resource_cache_new *ca
     }
     if (success)
     {
+        xbox_page_cache_lend(&cache->m_page_table);
         cache->m_controller.update_required_resources((c_tag_resource_address_cache_control_interface *)&cache->m_resource_address_cache);
         cache->publish_necessary_resources(false, true);
     }
-    // (the original Xbox, build 99: what the zone set leaves empty goes to the pager meanwhile)
-    if (success)
-        xbox_page_cache_lend(&cache->m_page_table);
     cache->m_resource_thread_access_lock.unlock_for_write();
     cache->m_thread_access_locked = false;
     if (success)
@@ -1510,11 +1508,10 @@ void c_tag_resource_cache_new::attempt_to_resize(bool force)
     // pager backs, beyond the memory, and the memory is left to the GPU's pages. (The manager's resize gives no more
     // than that room; "full size" stays what the map asked for.)
     bool result = false;
-    const unsigned long spare_size = xbox_page_cache_memory_end() ? 0x08000000UL : xbox_page_cache_spare();
-    if (spare_size)
+    if (xbox_page_cache_memory_end())
     {
         bool split_full = false;
-        result = m_page_table.m_lruv_cache.resize(necessary_size, extra_size + spare_size, m_resize_flags, true, &split_full);
+        result = m_page_table.m_lruv_cache.resize(necessary_size, extra_size + 0x08000000UL, m_resize_flags, true, &split_full);
         if (result)
             m_full_size = m_page_table.m_lruv_cache.m_buffer.m_size >= necessary_size + extra_size;
     }

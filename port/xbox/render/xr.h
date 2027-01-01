@@ -40,6 +40,21 @@ void xr_frame_begin(void);
 /* the frame to the display at the next vertical blank; waits for the GPU to
 have drawn the frame before this one (the CPU stays at most a frame ahead) */
 void xr_frame_end(void);
+
+/* HALO3_XBOX_GPU_TIMES=1: how long the GPU takes over a frame and over its effects, into the log every five seconds. A mark at a
+place of the frame: what was drawn since the mark before belongs to it */
+enum xr_time
+{
+	XR_TIME_BEGIN,
+	XR_TIME_WORLD,
+	XR_TIME_OCCLUSION,
+	XR_TIME_SHADOWS,
+	XR_TIME_REST,        /* the see-through things */
+	XR_TIME_GLOW,
+	XR_TIME_END,         /* the first person's weapon and the HUD */
+	XR_TIME_COUNT
+};
+void xr_time_mark(int mark);
 int xr_in_frame(void);
 /* frames ended so far */
 unsigned long xr_frame_count(void);
@@ -48,7 +63,8 @@ enum
 {
 	XR_CLEAR_DEPTH = 0x01,
 	XR_CLEAR_STENCIL = 0x02,
-	XR_CLEAR_COLOR = 0xF0
+	XR_CLEAR_COLOR = 0xF0,
+	XR_CLEAR_ALPHA = 0x80
 };
 /* clears the viewport's rectangle: flags of the above, depth 0 to 1 */
 void xr_clear(unsigned long flags, unsigned long color, float depth, unsigned long stencil);
@@ -77,6 +93,7 @@ enum xr_texture_format
 	XR_FORMAT_DXT1,       /* 4x4 blocks of 8 bytes */
 	XR_FORMAT_DXT3,       /* 4x4 blocks of 16 bytes */
 	XR_FORMAT_DXT5,
+	XR_FORMAT_P8,         /* 8-bit palettized index (NV2A swizzled 0x0B) */
 	XR_FORMAT_COUNT
 };
 
@@ -103,11 +120,6 @@ struct xr_texture *xr_texture_wrap(const void *texels, unsigned long width, unsi
 	int format);
 unsigned long xr_texture_width(const struct xr_texture *texture);
 unsigned long xr_texture_height(const struct xr_texture *texture);
-/* The game's bitmaps (xr_bitmap.c): the longest side a texture made from
-one may have (256 unless set: larger ones start at a smaller mip level of
-their own, or are averaged down), and up to how many texels a texture that
-had to be decoded keeps 32 bits (128x128 unless set; larger ones get 16). */
-void xr_set_texture_limits(unsigned long maximum_side, unsigned long deep_pixels);
 
 /* ---------- screen geometry (xr_2d.c): the menus, the HUD, text */
 
@@ -137,7 +149,8 @@ enum xr_blend
 	XR_BLEND_MOTION_BLUR_INHIBIT,
 	/* (not the game's: the renderer's own) */
 	XR_BLEND_SUBTRACT,             /* destination - source */
-	XR_BLEND_SHADOW,               /* destination * (destination alpha + source): the realtime light's shadows (xr_sun.h) */
+	XR_BLEND_MULTIPLY_FADED,       /* source * destination + destination * (1 - alpha): the source times its alpha already */
+	XR_BLEND_SCREEN,               /* source * (1 - destination) + destination: about what the display shows of two lights' sum */
 	XR_BLEND_COUNT
 };
 
@@ -175,20 +188,19 @@ enum xr_combine
 	XR_COMBINE_TERRAIN_LAYERS,
 	XR_COMBINE_TERRAIN_DETAIL,
 	/* (mpvis: h3_particle_alpha.py) a particle's base map (texture) and alpha map (struct xr_mesh alpha_texture, at
-	the texture's coordinates): texture * colour; alpha the alpha map's * the colour's (_PRODUCT: * the texture's
-	too). _ADD: the colour times the textures' alpha as well, for the blends that take no alpha */
+	the texture's coordinates): texture * colour; alpha the alpha map's * the colour's. _ADD: the colour times the
+	alpha map's alpha as well, for the blends that take no alpha */
 	XR_COMBINE_ALPHA_MAP,
-	XR_COMBINE_ALPHA_MAP_PRODUCT,
 	XR_COMBINE_ALPHA_MAP_ADD,
-	XR_COMBINE_ALPHA_MAP_PRODUCT_ADD,
 	/* (build 93) the HUD's chud_simple (Bungie's chud_simple.hlsl): primary * green + secondary * (1 - green) +
 	highlight * blue, the three colours the stages' own constants (xr_state_combine_chud_colors); alpha the texture's
-	times the colour's */
+	times the colour's, times (1 - fade * blue) */
 	XR_COMBINE_CHUD_SIMPLE,
-	/* (build 102) 2 * (red * colour 0 + green * colour 1 + blue * colour 2) of the texture (xr_state_combine_channels) */
-	XR_COMBINE_THREE_CHANNEL,
-	XR_COMBINE_COUNT,
-	XR_COMBINE_AS_SET = 100    /* (after build 108) xr_2d_draw: the combiners as the caller set them */
+	/* the HUD's chud_meter: one colour and opacity where the texture's blue is at most a level, another where it is
+	more (xr_state_combine_chud_meter); alpha the opacity times the texture's */
+	XR_COMBINE_CHUD_METER,
+	XR_COMBINE_COLOR_ALPHA,    /* (xr_shadows.h) colour, and its blue as the alpha */
+	XR_COMBINE_COUNT
 };
 
 enum xr_filter
@@ -217,8 +229,6 @@ enum xr_space
 	XR_SPACE_PIXELS
 };
 
-struct xr_stage_setup;
-
 struct xr_2d_state
 {
 	const struct xr_texture *texture;   /* NULL: none */
@@ -228,9 +238,14 @@ struct xr_2d_state
 	int address_u, address_v;           /* xr_address */
 	int space;                          /* xr_space */
 	float tint[4];                      /* red, green, blue, alpha: multiplies the vertex colours */
-	/* (build 111) a second texture at the same coordinates, for stages of the draw's own (in place of combine) */
-	const struct xr_texture *second;    /* NULL: none */
-	const struct xr_stage_setup *stages; /* (xr_internal.h) NULL: none */
+	const struct xr_texture *second;    /* a second texture at the same coordinates, for the stages; NULL: none */
+	struct xr_glow_setup *stages;       /* pixel stages of its own, in place of combine; NULL: none */
+	int cover;                          /* only the alpha is written, and only where something with depth was drawn */
+	/* or the texture (linear) read at four places a pixel, each this many of its texels off, one a stage; third and fourth, and
+	second, are then the textures of the other stages (as large as the first; NULL: the first). NULL: no */
+	const float (*places)[2];
+	const struct xr_texture *third, *fourth;
+	unsigned long modes;                /* with places: the stages' programs, for a texture looked up by another; 0: plain ones */
 };
 
 /* no texture, alpha blended, texture * colour, linear, clamped, clip space,
@@ -239,8 +254,6 @@ void xr_2d_state_default(struct xr_2d_state *state);
 /* draws the vertices as the primitive, without depth; inside a frame */
 void xr_2d_draw(const struct xr_2d_state *state, int primitive, const struct xr_screen_vertex *vertices,
 	unsigned long vertex_count);
-/* (build 110) from now on at this depth, behind what stands before it (1: the sky's); 0: over everything again */
-void xr_2d_depth(float depth);
 /* a rectangle in pixels with one colour, its texture coordinates from (u0,
 v0) at the left top to (u1, v1) at the right bottom; state->space is taken
 as pixels */

@@ -12,14 +12,17 @@ headers, never the XDK declarations.
 #include <hal/video.h>
 #include <nxdk/mount.h>
 #include <nxdk/net.h>
-#include <lwip/sockets.h>
-#include <lwip/inet.h>
+#include <winsockx.h>
+#define lwip_socket socket
+#define lwip_sendto sendto
+#include "../rxdk/rx_remote.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "nx.h"
+#include "../../sdk/input/port_input.h"
 
 /* Halo 3's title identifier (4D5307E6): where the console keeps its saves */
 #define TITLE_ID_TEXT "4d5307e6"
@@ -35,9 +38,12 @@ keeps it on any computer of that network. */
 #define LOG_HOST "10.0.2.2"
 #define LOG_PORT 9999
 
+/* -1: none. A socket here is a kernel address (0x8...), negative as an int: compare with -1, never with < 0 */
 static int log_socket = -1;
 static struct sockaddr_in log_address;
 static struct sockaddr_in log_broadcast_address;
+static struct sockaddr_in log_custom_address;
+static int log_has_custom_host;
 
 unsigned long posix_local_ipv4_address(void); /* nx_net.c, network byte order */
 
@@ -48,6 +54,8 @@ static const struct sockaddr_in *log_destination(void)
 
 	if (!address)
 		return NULL;
+	if (log_has_custom_host)
+		return &log_custom_address;
 	if ((address & 0xFFFFFF00UL) == 0x0A000200UL)
 		return &log_address;
 	return &log_broadcast_address;
@@ -55,12 +63,20 @@ static const struct sockaddr_in *log_destination(void)
 
 /* every line also goes into a ring in contiguous memory, at any IRQL and
 without a lock, for reading out of a stopped emulator (pmemsave at the
-physical address the start-up log gives): the last words of a crash that
-the network could not carry */
-#define LOG_RING_BYTES 16384
+physical address the start-up log gives), draining to the HDD log file,
+and sending over UDP */
+#define LOG_RING_BYTES 65536
 #define LOG_RING_HEADER 16
 
 static char *log_ring;
+static HANDLE log_file = INVALID_HANDLE_VALUE;
+static char log_file_path[64];
+static unsigned long log_file_written;
+static volatile long log_file_busy;
+static volatile int log_boot_mode = 1;
+static int log_thread_started;
+
+unsigned long port_xbox_flush_volume(const char *folder); /* xbox_storage.c */
 
 static void log_ring_start(void)
 {
@@ -120,6 +136,8 @@ static void log_send_pending(void)
 		log_sent = used;
 		return;
 	}
+	if (log_socket == -1)
+		return;
 	/* (the ring keeps the lines until there is an address to send from) */
 	if (!destination)
 		return;
@@ -149,51 +167,305 @@ static void log_send_pending(void)
 	}
 }
 
+static void log_make_prev_path(const char *path, char *prev, size_t prev_size)
+{
+	const char *dot = strrchr(path, '.');
+	const char *sep = strrchr(path, '\\');
+
+	if (dot && (!sep || dot > sep) && !strcmp(dot, ".log"))
+	{
+		size_t base_len = (size_t)(dot - path);
+
+		if (base_len + 10 < prev_size)
+		{
+			memcpy(prev, path, base_len);
+			strcpy(prev + base_len, ".prev.log");
+			return;
+		}
+	}
+	snprintf(prev, prev_size, "%s.prev", path);
+}
+
+/* 0: another thread is at it */
+static int log_file_drain(int force_flush)
+{
+	const unsigned long size = LOG_RING_BYTES - LOG_RING_HEADER;
+	unsigned long used;
+	int wrote_any = 0;
+
+	if (log_file == INVALID_HANDLE_VALUE || !log_ring || KeGetCurrentIrql() != PASSIVE_LEVEL)
+		return 1;
+	/* non-blocking try-lock: never recurse or deadlock on a contended print */
+	if (__atomic_exchange_n(&log_file_busy, 1, __ATOMIC_ACQUIRE))
+		return 0;
+	used = *(volatile unsigned long *)(log_ring + 4);
+	if (used - log_file_written > size)
+		log_file_written = used - size;
+	while (log_file_written != used)
+	{
+		char chunk[1024];
+		unsigned long count = 0;
+		DWORD written = 0;
+
+		while (log_file_written != used && count < sizeof(chunk))
+			chunk[count++] = log_ring[LOG_RING_HEADER + log_file_written++ % size];
+		if (!WriteFile(log_file, chunk, count, &written, NULL))
+			break;
+		wrote_any = 1;
+	}
+	if (force_flush && wrote_any)
+		nx_flush_file(log_file);
+	__atomic_store_n(&log_file_busy, 0, __ATOMIC_RELEASE);
+	return 1;
+}
+
+static void log_file_start(void)
+{
+	const char *setting = port_xbox_getenv("HALO3_XBOX_LOG_FILE");
+	const char *candidates[4] = { NULL, NULL, NULL, NULL };
+	int count = 0, index;
+
+	if (log_file != INVALID_HANDLE_VALUE)
+		return;
+	if (setting && setting[0] == '0' && setting[1] == 0)
+	{
+		nx_print("halo3-xbox: [boot] file logging disabled (HALO3_XBOX_LOG_FILE=0)\n");
+		return;
+	}
+	if (setting && setting[0] && strcmp(setting, "auto") != 0)
+		candidates[count++] = setting;
+	candidates[count++] = "D:\\halo3.log";
+	candidates[count++] = "T:\\halo3.log";
+	candidates[count++] = "Z:\\halo3.log";
+	for (index = 0; index < count; index++)
+	{
+		const char *path = candidates[index];
+		char prev[80];
+		HANDLE handle;
+
+		log_make_prev_path(path, prev, sizeof(prev));
+		DeleteFileA(prev);
+		MoveFileA(path, prev);
+		handle = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+		if (handle != INVALID_HANDLE_VALUE)
+		{
+			char text[128];
+
+			log_file = handle;
+			strncpy(log_file_path, path, sizeof(log_file_path) - 1);
+			log_file_path[sizeof(log_file_path) - 1] = 0;
+			log_file_written = 0;
+			log_file_drain(1);
+			snprintf(text, sizeof(text), "halo3-xbox: [boot] file log opened: %s\n", log_file_path);
+			nx_print(text);
+			return;
+		}
+	}
+	nx_print("halo3-xbox: [boot] WARNING: could not open HDD log file on T: or Z:\n");
+}
+
+void nx_log_set_boot_mode(int boot)
+{
+	log_boot_mode = boot != 0;
+	if (!log_boot_mode)
+		log_file_drain(1);
+}
+
+void nx_log_flush(void)
+{
+	if (KeGetCurrentIrql() == PASSIVE_LEVEL)
+	{
+		log_file_drain(1);
+		if (log_file_path[0])
+			port_xbox_flush_volume(log_file_path);
+		if (log_socket != -1)
+			log_send_pending();
+	}
+}
+
+void nx_log_breadcrumb(const char *stage)
+{
+	char text[192];
+
+	if (!stage)
+		return;
+	snprintf(text, sizeof(text), "halo3-xbox: [boot] %s\n", stage);
+	nx_print(text);
+	if (KeGetCurrentIrql() == PASSIVE_LEVEL)
+		nx_log_flush();
+}
+
+static unsigned long ring_text(char *text, unsigned long cap);
+
+void nx_log_write_crash_dump(const char *summary)
+{
+	static const char *const paths[3] = { "D:\\crash_dump.txt", "T:\\crash_dump.txt", "Z:\\crash_dump.txt" };
+	HANDLE file = INVALID_HANDLE_VALUE;
+	const char *chosen = NULL;
+	DWORD written = 0;
+	int index;
+
+	if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+		return;
+	for (index = 0; index < 3; index++)
+	{
+		file = CreateFileA(paths[index], GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+		if (file != INVALID_HANDLE_VALUE)
+		{
+			chosen = paths[index];
+			break;
+		}
+	}
+	if (file == INVALID_HANDLE_VALUE)
+		return;
+	{
+		static const char header[] = "=== HALO3-XBOX CRASH DUMP ===\n";
+
+		WriteFile(file, header, sizeof(header) - 1, &written, NULL);
+	}
+	if (summary && summary[0])
+	{
+		WriteFile(file, summary, (DWORD)strlen(summary), &written, NULL);
+		WriteFile(file, "\n", 1, &written, NULL);
+	}
+	if (log_ring)
+	{
+		const unsigned long ring_size = LOG_RING_BYTES - LOG_RING_HEADER;
+		unsigned long used = *(volatile unsigned long *)(log_ring + 4);
+		unsigned long avail = used > ring_size ? ring_size : used;
+		unsigned long tail = avail > 16384UL ? 16384UL : avail;
+		unsigned long pos = used - tail;
+		char chunk[512];
+
+		if (tail > 0)
+		{
+			static const char tail_hdr[] = "\n--- LOG TAIL ---\n";
+
+			WriteFile(file, tail_hdr, sizeof(tail_hdr) - 1, &written, NULL);
+			while (tail > 0)
+			{
+				unsigned long n = tail > sizeof(chunk) ? (unsigned long)sizeof(chunk) : tail;
+				unsigned long i;
+
+				for (i = 0; i < n; i++)
+					chunk[i] = log_ring[LOG_RING_HEADER + (pos + i) % ring_size];
+				WriteFile(file, chunk, (DWORD)n, &written, NULL);
+				pos += n;
+				tail -= n;
+			}
+		}
+	}
+	nx_flush_file(file);
+	CloseHandle(file);
+	if (chosen)
+		port_xbox_flush_volume(chosen);
+}
+
 static unsigned long __stdcall log_thread(void *parameter)
 {
+	unsigned long ticks = 0;
+
 	(void)parameter;
 	for (;;)
 	{
 		Sleep(50);
-		log_send_pending();
+		log_file_drain((++ticks % 20) == 0);
+		if (log_socket != -1)
+			log_send_pending();
+		rx_remote_poll();
 	}
 	return 0;
 }
 
+static void log_thread_ensure(void)
+{
+	HANDLE thread;
+
+	if (log_thread_started || !log_ring)
+		return;
+	log_thread_started = 1;
+	/* above the game, so a busy game thread does not hold the log back */
+	thread = nx_create_thread(16 * 1024, log_thread, NULL, 0, NULL);
+	if (thread)
+		SetThreadPriority(thread, THREAD_PRIORITY_ABOVE_NORMAL);
+}
+
 static void log_start(void)
 {
+	const char *net_setting = port_xbox_getenv("HALO3_XBOX_NETWORK");
+	const char *host_setting = port_xbox_getenv("HALO3_XBOX_LOG_HOST");
+	const char *port_setting = port_xbox_getenv("HALO3_XBOX_LOG_PORT");
+	unsigned long port = LOG_PORT;
 	int network;
 
 	if (!log_ring)
 		log_ring_start();
+	log_thread_ensure();
+	if (port_setting && port_setting[0])
+	{
+		unsigned long parsed = strtoul(port_setting, NULL, 10);
+
+		if (parsed > 0 && parsed <= 65535UL)
+			port = parsed;
+	}
+	if (net_setting && net_setting[0] == '0' && net_setting[1] == 0)
+	{
+		nx_print("halo3-xbox: [boot] network disabled (HALO3_XBOX_NETWORK=0); logging to HDD file only\n");
+		return;
+	}
+	nx_log_breadcrumb("network init (nxNetInit) begin");
 	/* -1: no network at all; -2: DHCP has not answered yet, but the
 	interface is up and DHCP (and AutoIP after it) carries on, and the ring
 	holds the lines until there is an address to send from */
 	network = nxNetInit(NULL);
+	{
+		char text[96];
+
+		snprintf(text, sizeof(text), "halo3-xbox: [boot] network init (nxNetInit) returned %d\n", network);
+		nx_print(text);
+	}
 	if (network == -1)
 	{
-		debugPrint("halo3-xbox: no network; the log stays on the screen\n");
+		nx_print("halo3-xbox: no network; the log stays on the screen and in HDD file\n");
 		return;
 	}
 	if (network != 0)
-		debugPrint("halo3-xbox: no DHCP address yet; the log goes out once the console has one (DHCP or link-local)\n");
+		nx_print("halo3-xbox: no DHCP address yet; the log goes out once the console has one (DHCP or link-local)\n");
 	log_socket = lwip_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-	if (log_socket < 0)
+	if (log_socket == -1)
 		return;
+	{
+		BOOL broadcast = TRUE;
+
+		setsockopt(log_socket, SOL_SOCKET, SO_BROADCAST, (const char *)&broadcast, sizeof(broadcast));
+	}
 	memset(&log_address, 0, sizeof(log_address));
 	log_address.sin_family = AF_INET;
-	log_address.sin_port = htons(LOG_PORT);
+	log_address.sin_port = htons((unsigned short)port);
 	log_address.sin_addr.s_addr = inet_addr(LOG_HOST);
 	log_broadcast_address = log_address;
 	log_broadcast_address.sin_addr.s_addr = htonl(0xFFFFFFFFUL);
-	debugPrint("halo3-xbox: logging to " LOG_HOST ":%d (in xemu), or by broadcast to port %d\n", LOG_PORT, LOG_PORT);
-	if (log_ring)
+	log_has_custom_host = 0;
+	if (host_setting && host_setting[0])
 	{
-		/* above the game, so a busy game thread does not hold the log back */
-		HANDLE thread = nx_create_thread(16 * 1024, log_thread, NULL, 0, NULL);
+		unsigned long custom = inet_addr(host_setting);
 
-		if (thread)
-			SetThreadPriority(thread, THREAD_PRIORITY_ABOVE_NORMAL);
+		if (custom != INADDR_NONE)
+		{
+			log_custom_address = log_address;
+			log_custom_address.sin_addr.s_addr = custom;
+			log_has_custom_host = 1;
+		}
+	}
+	{
+		char text[160];
+
+		if (log_has_custom_host)
+			snprintf(text, sizeof(text), "halo3-xbox: logging UDP to %s:%lu\n", host_setting, port);
+		else
+			snprintf(text, sizeof(text), "halo3-xbox: logging UDP to " LOG_HOST ":%lu (in xemu), or by broadcast to port %lu\n",
+				port, port);
+		nx_print(text);
 	}
 	{
 		char text[80];
@@ -203,6 +475,12 @@ static void log_start(void)
 		snprintf(text, sizeof(text), "halo3-xbox: main thread %p stack %p..%p\n", (void *)KeGetCurrentThread(),
 			KeGetCurrentThread()->StackLimit, KeGetCurrentThread()->StackBase);
 		nx_print(text);
+	}
+	{
+		const char *remote_setting = port_xbox_getenv("HALO3_XBOX_REMOTE");
+
+		if (!remote_setting || remote_setting[0] != '0')
+			rx_remote_init();
 	}
 }
 
@@ -224,7 +502,7 @@ static void exit_notice(void)
 	nx_gpu_show_console();
 	debugClearScreen();
 	nx_watchdog_quiet();
-	screen_print("halo3-xbox: the game has exited; the console restarts in 30 seconds\n");
+	screen_print("halo3-xbox: the game has exited; the console returns to the launcher in 30 seconds\n");
 	{
 		/* what most start-ups that end here ended on: a file the game could not make */
 		char text[300];
@@ -244,10 +522,12 @@ static void exit_notice(void)
 	}
 	print_exit_summary();
 	nx_report_memory("at exit");
-	/* then the whole log to debug.txt (on the cache partition, Partition3),
-	in case the console is switched off during the wait */
+	/* flush the ring to T:\halo3.log (or Z:\halo3.log) before waiting */
+	nx_log_flush();
 	fflush(NULL);
 	Sleep(30000);
+	/* (what the C library does after its last handler left the console dark and off the network, seen 2026-12-29) */
+	nx_exit_to_launcher();
 }
 
 static void mount(char letter, const char *path)
@@ -346,12 +626,14 @@ the text code (the C library's formatter, nxdk's debug console, the
 kernel's debug print) between a step and its mark: a start-up that stops
 without a line of text still shows how far it came. Before the first video
 mode of our own they go on the kernel's start-up screen (640x480, 32 bits).
-The text console scrolls and clears the whole screen, so every line
-printed redraws them. */
+The text stays above them (debugLayout), and clears the whole screen now and
+then, so every line printed redraws them. */
 
 #define MARK_SIZE 20
 #define MARK_PITCH 28
 #define MARK_MARGIN 24
+#define TEXT_MARGIN 16
+#define TEXT_MARGIN_MARKS (MARK_MARGIN + MARK_SIZE + 8)     /* the text's, over the squares */
 
 static int mark_count;
 
@@ -474,6 +756,7 @@ void nx_startup_screen(void)
 	asks how wide its screen is */
 	nx_video_configure();
 	nx_mark(NX_MARK_VIDEO_CONFIGURED);
+	debugLayout(TEXT_MARGIN_MARKS, NULL);
 	debugClearScreen();
 	nx_mark(NX_MARK_SCREEN_CLEARED);
 	log_ring_start();
@@ -488,11 +771,18 @@ void nx_startup(void)
 		return;
 	started = 1;
 	nx_startup_screen();
-	/* 720p, if asked for: before the pool, which is laid out around it */
+	/* 720p, if asked for: before the pool, which leaves its picture the room */
 	{
 		const char *setting = port_xbox_getenv("HALO3_XBOX_720P");
 
-		nx_video_upgrade_hd(setting && setting[0] == '1');
+		if (setting && setting[0] == '1')
+		{
+			char line[200];
+
+			nx_video_upgrade_hd(1);
+			snprintf(line, sizeof(line), "halo3-xbox: HALO3_XBOX_720P=1: %s\n", nx_video_notice());
+			nx_print(line);
+		}
 	}
 	/* (the I/O lock before any thread can race to make it) */
 	pending_lock_initialize();
@@ -519,11 +809,30 @@ void nx_startup(void)
 	/* (a second cache partition, for the game's data when neither E: nor Z: can take it: xbox_storage.c) */
 	mount('Y', "\\Device\\Harddisk0\\Partition4");
 	nx_mark(NX_MARK_DRIVES);
-	nx_print("halo3-xbox: starting the network and the log\n");
+	/* open the flushed HDD log right after mounting drives so every subsequent
+	step (settings, data-root probing, network init) is persisted before it runs */
+	log_file_start();
+	nx_log_breadcrumb("reading settings (port_config_init)");
+	port_config_init();
+	/* (before the network, the sound and the game's own graphics run) */
+	nx_clock_start();
+	nx_log_breadcrumb("starting network and UDP log");
 	log_start();
 	nx_mark(NX_MARK_LOG);
-	file_self_test("U:\\selftest.bin");
-	file_self_test("Z:\\selftest.bin");
+	{
+		const char *fst = port_xbox_getenv("HALO3_XBOX_FILE_SELFTEST");
+
+		if (fst && fst[0] == '1')
+		{
+			nx_log_breadcrumb("file self-tests (HALO3_XBOX_FILE_SELFTEST=1)");
+			file_self_test("U:\\selftest.bin");
+			file_self_test("Z:\\selftest.bin");
+		}
+		else
+		{
+			nx_print("halo3-xbox: [boot] file self-tests skipped (HALO3_XBOX_FILE_SELFTEST=0)\n");
+		}
+	}
 	{
 		/* (the folder was chosen before the network log started: once more where that log has it) */
 		char text[220];
@@ -536,9 +845,6 @@ void nx_startup(void)
 	report_free_space('Z');
 	nx_report_memory("at start-up");
 	nx_mark(NX_MARK_SELF_TESTS);
-	/* upstream's settings (halo3.ini beside the XBE), before the game reads any: port/sdk/runtime/port_config.c */
-	nx_print("halo3-xbox: reading the settings\n");
-	port_config_init();
 	atexit(exit_notice);
 	nx_mark(NX_MARK_STARTED);
 }
@@ -552,6 +858,8 @@ start-up's record of each static constructor it runs */
 void nx_log_quiet(const char *text)
 {
 	log_ring_append(text);
+	if (log_boot_mode && log_file != INVALID_HANDLE_VALUE && KeGetCurrentIrql() == PASSIVE_LEVEL)
+		log_file_drain(1);
 }
 
 /* once the GPU shows the game, nxdk's text screen is hidden: drawing each
@@ -571,7 +879,7 @@ void nx_print_screen_hidden(void)
 	screen_hidden = 1;
 	debugClearScreen();
 	debugPrint("halo3-xbox: the GPU shows the game. A GPU error (pbkit's report below) stops the console;\n"
-		"the log's last lines are on the network (tools/xbox_log.py) and in debug.txt.\n");
+		"the log's last lines are on the network (port/xbox/tools/xbox_log.py) and in T:\\halo3.log / T:\\crash_dump.txt.\n");
 }
 
 /* nxdk's debugPrint formats into 512 bytes and drops the rest: longer text
@@ -603,21 +911,49 @@ static void screen_print(const char *text)
 }
 
 /* the ring's text, oldest first, for the screen (a crash report, the exit) */
-static char ring_copy[LOG_RING_BYTES];
+/* Only kept for print_exit_summary's last 16 KB scan (was 64 KB). */
+#define RING_SUMMARY_BYTES 16384
+static char ring_copy[RING_SUMMARY_BYTES];
 
-/* the ring's text, oldest first, into text (LOG_RING_BYTES); its length */
-static unsigned long ring_text(char *text)
+/* the ring's trailing text, oldest first, into text (at most cap bytes); its length */
+static unsigned long ring_text(char *text, unsigned long cap)
 {
 	const unsigned long size = LOG_RING_BYTES - LOG_RING_HEADER;
-	unsigned long used, start, index, length = 0;
+	unsigned long used, start, avail, index, length = 0;
 
-	if (!log_ring)
+	if (!log_ring || cap == 0)
 		return 0;
 	used = *(volatile unsigned long *)(log_ring + 4);
-	start = used > size ? used - size : 0;
+	avail = used > size ? size : used;
+	if (avail > cap - 1)
+		avail = cap - 1;
+	start = used - avail;
 	for (index = start; index < used; index++)
 		text[length++] = log_ring[LOG_RING_HEADER + index % size];
 	text[length] = 0;
+	return length;
+}
+
+unsigned long nx_log_ring_snapshot(char *dst, unsigned long max_bytes)
+{
+	const unsigned long size = LOG_RING_BYTES - LOG_RING_HEADER;
+	unsigned long used, start, available, index, length = 0;
+
+	if (!dst || max_bytes == 0)
+		return 0;
+	if (!log_ring)
+	{
+		dst[0] = 0;
+		return 0;
+	}
+	used = *(volatile unsigned long *)(log_ring + 4);
+	available = used > size ? size : used;
+	if (available > max_bytes - 1)
+		available = max_bytes - 1;
+	start = used - available;
+	for (index = start; index < used; index++)
+		dst[length++] = log_ring[LOG_RING_HEADER + index % size];
+	dst[length] = 0;
 	return length;
 }
 
@@ -630,12 +966,21 @@ void nx_print_screen_shown(void)
 
 	screen_hidden = 0;
 	/* (at 720p in the low 64 MB the screen was the depth buffer meanwhile,
-	nx_gpu_depth_buffer) */
+	nx_gpu_depth_buffer); in the small font: a crash report is long */
+	debugLayout(mark_count ? TEXT_MARGIN_MARKS : TEXT_MARGIN, NULL);
 	debugClearScreen();
-	length = ring_text(text);
+	length = ring_text(text, sizeof(ring_copy));
 	/* the last lines, from the first whole one */
 	first = length > REPLAY_BYTES ? strchr(text + length - REPLAY_BYTES, '\n') : NULL;
 	screen_print(first ? first + 1 : text + (length > REPLAY_BYTES ? length - REPLAY_BYTES : 0));
+}
+
+void nx_print_screen_font(const unsigned char (*glyphs)[16])
+{
+	if (screen_hidden)
+		return;
+	mark_count = 0;
+	debugLayout(TEXT_MARGIN, glyphs);
 }
 
 /* prints a line of the ring (without its line end), cut to two lines of the
@@ -709,7 +1054,7 @@ static void print_exit_summary(void)
 	};
 	enum { MAXIMUM_FATAL = 3, MAXIMUM_FAILURES = 5, LAST_LINES = 7 };
 	char *text = ring_copy;
-	unsigned long length = ring_text(text);
+	unsigned long length = ring_text(text, sizeof(ring_copy));
 	const char *cursor, *end = text + length;
 	int found, lines = 0;
 
@@ -739,6 +1084,8 @@ static void print_exit_summary(void)
 void nx_print(const char *text)
 {
 	log_ring_append(text);
+	if (log_boot_mode && log_file != INVALID_HANDLE_VALUE && KeGetCurrentIrql() == PASSIVE_LEVEL)
+		log_file_drain(1);
 	if (!screen_hidden)
 	{
 		DbgPrint("%s", text);
@@ -747,7 +1094,7 @@ void nx_print(const char *text)
 	}
 	/* without the ring (no memory for it), directly, as before; not from
 	a raised IRQL, where the stack would wait on itself */
-	if (!log_ring && log_socket >= 0 && !log_network_off && KeGetCurrentIrql() == PASSIVE_LEVEL)
+	if (!log_ring && log_socket != -1 && !log_network_off && KeGetCurrentIrql() == PASSIVE_LEVEL)
 	{
 		const struct sockaddr_in *destination = log_destination();
 
@@ -772,7 +1119,6 @@ void nx_report_memory(const char *when)
 		statistics.VirtualMemoryBytesCommitted / 1024, statistics.CachePagesCommitted * 4,
 		statistics.PoolPagesCommitted * 4, statistics.StackPagesCommitted * 4, statistics.ImagePagesCommitted * 4);
 	nx_print(text);
-	xbox_demand_report();
 }
 
 /* The top 64 MB of a 128 MB console. The 720p disc's XBE leaves the
@@ -968,25 +1314,23 @@ static int window_entry_free(unsigned long address)
 	return 1;
 }
 
-/* the window's page tables, empty: its page directory entries must be
-unused */
-/* (build 102) What a busy wait does between its looks (port_abi.h): on one processor the thread that holds the lock has to
-run, and one of a lower priority does so only while this one sleeps. Every so many calls: a wait that ends at once stays
-short. (Above APC level nothing may sleep.) */
-void nx_spin_wait(unsigned long every)
+/* What every busy wait does between two looks (port_abi.h; the engine's own waits come here through SwitchToThread,
+rx_win32_thunks.cpp). There is one processor: what is waited for changes only while another thread runs, so looking again
+at once is of no use. The Xbox 360 had six, one a thread, whatever its priority; here a thread of a lower priority runs
+only while this one sleeps, and giving up the turn (NtYieldExecution) lets those of the same or a higher one run, no
+others. Above APC level nothing may sleep. */
+void nx_spin_wait(void)
 {
-	static volatile unsigned long calls;
-	LARGE_INTEGER pause;
+	LARGE_INTEGER one_ms;
 
-	if (++calls % every != 0 || KeGetCurrentIrql() > APC_LEVEL)
-	{
-		__asm__ __volatile__("pause");
+	if (KeGetCurrentIrql() > APC_LEVEL)
 		return;
-	}
-	pause.QuadPart = -10000LL;
-	KeDelayExecutionThread(KernelMode, FALSE, &pause);
+	one_ms.QuadPart = -10000;
+	KeDelayExecutionThread(KernelMode, FALSE, &one_ms);
 }
 
+/* the window's page tables, empty: its page directory entries must be
+unused */
 static int prepare_window(unsigned long window_begin, unsigned long size)
 {
 	unsigned long address;
@@ -1258,63 +1602,21 @@ memory were still free when the menu's load ended, beside an 8 MB texture
 cache that is 4 MB now. */
 /* (19 MB at first; 22 since the renderer's texture cache went from 4 MB to 2 and a megabyte of the 5 that stayed
 free in the low 64 MB was taken: every megabyte here is a megabyte of a map's resources) */
-#define POOL_LOW_EXTRA (0x01600000UL - (hd_picture() ? HD_LOW_LESS : 0UL))
+#define POOL_LOW_EXTRA 0x01600000UL
 
-/* 720p (build 101). At 480 lines this program's picture takes 6,000 KB below 64 MB: three frame buffers, the text screen
-and a depth buffer, 1,200 KB each. At 720 lines two frame buffers and the text screen, which is the depth buffer too, take
-10,800 KB: HD_PICTURE_MORE is the difference. It comes out of the pool's contiguous part (47,104 KB on a real console,
-41,600 KB and a block of 1,152 KB at 720 lines), and out of nothing else: what the start-up keeps free for the kernel, the heaps and the renderer is as at 480 lines.
+#define POOL_OUTSIDE_RESERVE 0x00E00000UL
 
-The GPU reads the maps' textures and models in that part, in place. A multiplayer map has at most 38,912 KB of them
-(Sandtrap) and 4,852 to 12,680 KB more that only the processor reads (animations, collision), which at 480 lines lie
-among them. At 720 lines HD_FRONT_MORE of single pages go in front of the contiguous part, the page cache is made a
-larger than its pages need (xbox_page_cache_spare) and the processor's pages go to the single pages in front or to its end
-(tag_resource_cache_paging.cpp), so the GPU's have the whole contiguous part. A campaign level keeps the processor's pages
-with the pager already; the single pages in front are lent to it (nx_pager.c, "lent memory").
+static unsigned long pool_low_size, pool_low_physical;
 
-At 480 lines all of these are 0 and the pool is laid out as it was. */
-#define HD_FRAME_BYTES (2UL * 5120UL * 720UL)
-#define HD_PICTURE_MORE (4800UL * 1024UL)
-#define HD_FRONT_MORE (4096UL * 1024UL)
-#define HD_SPARE (6656UL * 1024UL)
-/* (the emulator's block of the kernel's memory, in its steps of 1 MB) */
-#define HD_LOW_LESS 0x00500000UL
-
-static void *hd_frames;
-
-static int hd_picture(void)
-{
-	return nx_video_low_memory_hd();
-}
-
-/* a console of 128 MB: the kernel manages it all, or the GPU counts it (reserve_pool_above_kernel) */
-int nx_hd_room(void)
+static unsigned long free_bytes_now(void)
 {
 	MM_STATISTICS statistics;
 
 	memset(&statistics, 0, sizeof(statistics));
 	statistics.Length = sizeof(statistics);
 	MmQueryStatistics(&statistics);
-	return statistics.TotalPhysicalPages > 0x4000UL + 0x100UL || *(volatile unsigned long *)0xFD10020CUL >= UPPER_MEMORY_END;
+	return statistics.AvailablePages * 4096UL;
 }
-
-/* the two frame buffers as pbkit asks for them: one block below 64 MB, on 16 KB */
-int nx_hd_frames_reserve(void)
-{
-	if (!hd_frames)
-		hd_frames = MmAllocateContiguousMemoryEx((HD_FRAME_BYTES + 0x3FFFUL) & ~0x3FFFUL, 0, 0x03FFB000UL, 0x4000,
-			PAGE_READWRITE | PAGE_WRITECOMBINE);
-	return hd_frames != NULL;
-}
-
-void nx_hd_frames_release(void)
-{
-	if (hd_frames)
-		MmFreeContiguousMemory(hd_frames);
-	hd_frames = NULL;
-}
-
-static unsigned long pool_low_size, pool_low_physical;
 
 /* The most single pages at the window's start: what the game takes before the page cache, less a margin (the
 emulator's log, every map; the game's fixed sizes do not change on a 128 MB console). Without the large paging that is
@@ -1322,23 +1624,17 @@ emulator's log, every map; the game's fixed sizes do not change on a 128 MB cons
 shared world, the interface pool) and 19,584 KB are left: with 26,240 KB of single pages the page cache then began with
 6.6 MB the GPU cannot read in place, and a map whose graphics pages needed that room had its largest page there, the
 level's own vertices: Valhalla without its ground and cliffs on a real console (build 97; HALO3_XBOX_POOL_TEST=1,26240
-shows it on the emulator). */
+shows it on the emulator), and Sierra 117 stopping at its zone set 11. */
 #define POOL_SINGLE_FRONT (26240UL * 1024UL)
 #define POOL_SINGLE_FRONT_PAGED (18432UL * 1024UL)
 
 static unsigned long pool_single_front(void)
 {
-	return (pool_large_extra ? POOL_SINGLE_FRONT_PAGED : POOL_SINGLE_FRONT) + (hd_picture() ? HD_FRONT_MORE : 0UL);
+	return pool_large_extra ? POOL_SINGLE_FRONT_PAGED : POOL_SINGLE_FRONT;
 }
 /* the end of the pool's first single pages in the window (0: none), and where its last ones begin (the window's end:
 none): the renderer checks a range in either page by page */
 static unsigned long pool_single_pages_end, pool_single_pages_back = XBOX_WINDOW_END;
-
-/* 720p, where the pool has single pages: how much larger than its pages a multiplayer map's page cache is made */
-unsigned long xbox_page_cache_spare(void)
-{
-	return hd_picture() && pool_single_pages_end ? HD_SPARE : 0UL;
-}
 
 /* (build 97, a test) HALO3_XBOX_POOL_TEST=<layout>[,<front KB>]: the emulator's pool, which is one or two runs of
 physical memory, laid out as reserve_pool_gathered lays it out on a real console whose kernel manages 128 MB: 47,104 KB
@@ -1346,8 +1642,7 @@ the GPU reads in place and 38,848 KB of single pages, no two of them neighbours 
 Cerbios console). What only such a console showed before (ground, weapons and trees missing where their vertices lay in
 single pages or across a join) then shows on the rig. Layout 1: the GPU's memory in one piece; 2: in five. The front:
 the single pages at the window's start, pool_single_front unless given. */
-/* (at 720 lines 41,600 KB, not 42,304: the mode change leaves the 480-line text screen's 1,200 KB as a block of its own) */
-#define POOL_TEST_RUN (47104UL * 1024UL - (hd_picture() ? HD_PICTURE_MORE + 704UL * 1024UL : 0UL))
+#define POOL_TEST_RUN (47104UL * 1024UL)
 #define POOL_TEST_SINGLES (38848UL * 1024UL)
 
 static unsigned long pool_test_front;
@@ -1366,7 +1661,7 @@ static int pool_test_layout(void)
 }
 
 /* the physical page behind the test pool's byte offset; low: the kernel's own block */
-static unsigned long pool_test_page(int layout, unsigned long offset, unsigned long low_physical, unsigned long singles)
+static unsigned long pool_test_page(int layout, unsigned long offset, unsigned long low_physical)
 {
 	/* (five pieces: 6, 9, 11, 4 and 16 MB of the block, in this order in the window: the largest last) */
 	static const unsigned char order[5] = { 3, 1, 4, 0, 2 }, megabytes[5] = { 4, 9, 16, 6, 11 };
@@ -1397,34 +1692,30 @@ static unsigned long pool_test_page(int layout, unsigned long offset, unsigned l
 	/* (from the top down: a page's neighbour in the window is the page before it in memory) */
 	if (single < upper)
 		return UPPER_MEMORY_BEGIN + UPPER_MEMORY_TAKEN - 0x1000UL - single;
-	return low_physical + singles - upper - 0x1000UL - (single - upper);
-}
-
-/* A larger console's pool with the program's unused memory (build 99, nx_demand.c): what the program gives back, less
-what a game takes again (XBOX_DEMAND_AGAIN_LARGE, or HALO3_XBOX_DEMAND_KB), makes the pool larger. The pager keeps it
-for a campaign level's tags; a multiplayer map's page cache is larger by it. */
-static unsigned long demand_growth, demand_again;
-
-static void demand_larger_console(void)
-{
-	const char *kept = port_xbox_getenv("HALO3_XBOX_DEMAND_KB");
-	const unsigned long given = xbox_demand_give_back();
-
-	demand_again = kept && kept[0] >= '0' && kept[0] <= '9' ? strtoul(kept, NULL, 10) << 10 : XBOX_DEMAND_AGAIN_LARGE;
-	if (demand_again > given)
-		demand_again = given;
-	demand_growth = (given - demand_again) & ~(XBOX_POOL_GRANULE - 1UL);
+	return low_physical + POOL_TEST_SINGLES - upper - 0x1000UL - (single - upper);
 }
 
 static int reserve_pool_unmanaged(void)
 {
 	int layout = pool_test_layout();
-	unsigned long low, size, window_begin, address, test_singles;
+	unsigned long low = POOL_LOW_EXTRA, size, window_begin, address;
 	void *low_block = NULL;
 	char text[200];
 
-	demand_larger_console();
-	for (low = POOL_LOW_EXTRA + demand_growth; low >= 0x100000UL; low -= 0x100000UL)
+	/* d3d8.lib's DMA windows reach 07FFAFFF, so the GPU reads the upper block where it is (rx_gpu.cpp logs them at
+	start-up). HALO3_XBOX_LOW_GPU_POOL=1 leaves the low block out, for a console short of low memory. */
+	{
+		const char *low_gpu = port_xbox_getenv("HALO3_XBOX_LOW_GPU_POOL");
+
+		if (low_gpu && low_gpu[0] == '1')
+			low = 0;
+	}
+	/* what D3D8, the heaps and the stacks take later stays free */
+	size = free_bytes_now();
+	size = size > POOL_OUTSIDE_RESERVE ? (size - POOL_OUTSIDE_RESERVE) & ~0xFFFFFUL : 0;
+	if (low > size)
+		low = size;
+	for (; low >= 0x100000UL; low -= 0x100000UL)
 	{
 		low_block = MmAllocateContiguousMemoryEx(low, 0, XBOX_PHYSICAL_HIGHEST, XBOX_POOL_GRANULE, PAGE_READWRITE);
 		if (low_block)
@@ -1432,11 +1723,9 @@ static int reserve_pool_unmanaged(void)
 	}
 	if (!low_block)
 		low = 0;
-	demand_growth = low > POOL_LOW_EXTRA ? low - POOL_LOW_EXTRA : 0;
-	test_singles = POOL_TEST_SINGLES + demand_growth;
-	if (layout && low < test_singles + POOL_TEST_RUN - UPPER_MEMORY_TAKEN)
+	if (layout && low < POOL_TEST_SINGLES + POOL_TEST_RUN - UPPER_MEMORY_TAKEN)
 		layout = 0;
-	size = layout ? test_singles + POOL_TEST_RUN : UPPER_MEMORY_TAKEN + low;
+	size = layout ? POOL_TEST_SINGLES + POOL_TEST_RUN : UPPER_MEMORY_TAKEN + low;
 	window_begin = XBOX_WINDOW_END - pool_large_extra - size;
 	snprintf(text, sizeof(text), "halo3-xbox:   taking the memory above the kernel's 64 MB: %lu KB at physical %08lx, and %lu KB "
 		"of the kernel's at %08lx in front of it; mapping them at %08lx\n", UPPER_MEMORY_TAKEN / 1024, UPPER_MEMORY_BEGIN,
@@ -1457,7 +1746,7 @@ static int reserve_pool_unmanaged(void)
 
 		for (address = 0; address < size; address += 4096)
 		{
-			*page_table_entry(window_begin + address) = pool_test_page(layout, address, low_physical, test_singles) | PAGE_PRESENT |
+			*page_table_entry(window_begin + address) = pool_test_page(layout, address, low_physical) | PAGE_PRESENT |
 				PAGE_WRITABLE | PAGE_ACCESSED | PAGE_DIRTY;
 			flush_translation(window_begin + address);
 		}
@@ -1465,7 +1754,7 @@ static int reserve_pool_unmanaged(void)
 		pool_single_pages_back = window_begin + pool_test_front + POOL_TEST_RUN;
 		snprintf(text, sizeof(text), "halo3-xbox:   A TEST (HALO3_XBOX_POOL_TEST): the pool laid out as a real 128 MB console's, "
 			"layout %d: %lu KB of single pages, %lu KB for the GPU at %08lx, %lu KB of single pages\n", layout,
-			pool_test_front / 1024, POOL_TEST_RUN / 1024, pool_single_pages_end, (test_singles - pool_test_front) / 1024);
+			pool_test_front / 1024, POOL_TEST_RUN / 1024, pool_single_pages_end, (POOL_TEST_SINGLES - pool_test_front) / 1024);
 		nx_print(text);
 	}
 	else
@@ -1598,6 +1887,15 @@ static int reserve_pool_above_kernel(unsigned long kernel_pages, unsigned long a
 		nx_print("halo3-xbox:   the memory above 64 MB is the kernel's to give and it gives too little: left alone\n");
 		return 0;
 	}
+	{
+		const char *probe = port_xbox_getenv("HALO3_XBOX_MEM_PROBE");
+
+		if (probe && probe[0] == '0' && probe[1] == 0)
+		{
+			nx_print("halo3-xbox:   upper memory physical probe skipped (HALO3_XBOX_MEM_PROBE=0)\n");
+			return 0;
+		}
+	}
 	nx_print("halo3-xbox:   probing the memory above 64 MB\n");
 	answers = upper_memory_answers();
 	snprintf(text, sizeof(text), "halo3-xbox:   %d of 17 probed pages there answer as memory of their own\n", answers);
@@ -1645,16 +1943,33 @@ mapped one after the other in the window, the largest last: the window's end is 
 buffers and textures the GPU reads in place (one across a join is refused by the renderer, xr_core.c). The free
 memory before and after and the pieces are pool_summary, which the start-up and the "does not fit" screen print. */
 #define POOL_JOIN_TARGET (UPPER_MEMORY_TAKEN + POOL_LOW_EXTRA)
-#define POOL_OUTSIDE_RESERVE 0x00E00000UL
 #define LOW_RUN_KEPT 0x00800000UL
-/* what the 480-line picture takes of that run (three frame buffers and the depth buffer), and 720p's does not: its own
-is set aside before */
-#define HD_PICTURE_480 (4800UL * 1024UL)
 /* Also held while the pool is gathered, then given back: a run for what the game makes after the pool, in memory
 the GPU reads (its glyph cache for all text, 512x512; the particle queue; the decals; render targets). With the low
 run alone, pbkit's frame buffers and the renderer's buffers used it up, the glyph cache's texture got no memory and
 the text cache was never made: no text at all on the tester's console (disc 39). */
 #define RUNTIME_RUN_KEPT 0x00800000UL
+/* 720p: two frame buffers and a depth buffer of 3,600 KB each, for the 480 lines' four of 1,200 KB. The pool is 1 MB less for it,
+not 6: the multiplayer maps leave no more of it than that, their resources' own tables (1.1 MB) counted (and a megabyte less of
+their sounds is kept, xbox_sound_kept_bytes). 5 MB of the run kept for
+later pay for it: with all of it kept 6.8 MB stayed free in a match, now 1.7 (a 64 MB console plays with 1). */
+#define HD_PICTURE_MORE (nx_video_physical_height() > 480 ? 6384UL * 1024UL : 0UL)
+#define HD_RUNTIME_LESS (nx_video_physical_height() > 480 ? 5120UL * 1024UL : 0UL)
+/* and those three (10,800 KB) with Direct3D's push buffer in one run, held until Direct3D is started: single pages other threads
+took of it left enough memory but no run, in one start of the menu of three, and CreateDevice crashes where it finds none */
+#define HD_PICTURE_RUN (11776UL * 1024UL)
+/* the renderer's texture cache with the cube maps after it (xr_texture_cache_start): one start in some twenty found no run for it
+and drew without textures. No more than that: 2.7 MB are free at the tightest moment before Direct3D starts, and with 3 MB held
+the menu ran out and hung */
+#define HD_TEXTURE_RUN (2432UL * 1024UL)
+static void *hd_runs[2];
+
+void xbox_hd_run_release(int which)
+{
+	if (hd_runs[which])
+		MmFreeContiguousMemory(hd_runs[which]);
+	hd_runs[which] = NULL;
+}
 /* what the kernel's virtual memory keeps after the pool's single pages: the heaps and the stacks (the game commits a
 couple of megabytes beyond its image) */
 #define POOL_VIRTUAL_MARGIN 0x00400000UL
@@ -1680,23 +1995,11 @@ struct pool_piece
 	unsigned long physical, size;
 };
 
-static unsigned long free_bytes_now(void)
-{
-	MM_STATISTICS statistics;
-
-	memset(&statistics, 0, sizeof(statistics));
-	statistics.Length = sizeof(statistics);
-	MmQueryStatistics(&statistics);
-	return statistics.AvailablePages * 4096UL;
-}
-
 /* blocks of physical lowest..highest, from the largest down to 1 MB, until limit bytes are gathered */
 static void gather_pieces(struct pool_piece *pieces, int *count, unsigned long *total, unsigned long limit,
 	unsigned long lowest, unsigned long highest)
 {
-	/* (720p: to the 64 KB, since every megabyte of these counts) */
-	const unsigned long step = hd_picture() ? XBOX_POOL_GRANULE : XBOX_POOL_STEP;
-	unsigned long size = (highest + 1 - lowest) & ~(step - 1UL);
+	unsigned long size = (highest + 1 - lowest) & ~(XBOX_POOL_STEP - 1UL);
 
 	while (size >= XBOX_POOL_STEP && *count < POOL_PIECES && *total + XBOX_POOL_STEP <= limit)
 	{
@@ -1704,11 +2007,11 @@ static void gather_pieces(struct pool_piece *pieces, int *count, unsigned long *
 		void *block;
 
 		if (wanted > limit - *total)
-			wanted = (limit - *total) & ~(step - 1UL);
+			wanted = (limit - *total) & ~(XBOX_POOL_STEP - 1UL);
 		block = MmAllocateContiguousMemoryEx(wanted, lowest, highest, XBOX_POOL_GRANULE, PAGE_READWRITE);
 		if (!block)
 		{
-			size = wanted - step;
+			size = wanted - XBOX_POOL_STEP;
 			continue;
 		}
 		pieces[*count].block = block;
@@ -1728,19 +2031,15 @@ static int reserve_pool_gathered(unsigned long total_pages)
 	int count = 0, high_count, last = 0, i;
 	void *kept, *kept_more, *virtual_block = NULL;
 	unsigned long virtual_size = 0, whole, front = 0;
-	/* (720p: the text screen and the frame buffers are taken already, so that much less stays out of the pool) */
-	const unsigned long outside = POOL_OUTSIDE_RESERVE - (hd_picture() ? HD_PICTURE_480 : 0UL);
 	char text[320];
 
-	/* (what the program takes again of the memory it gave back stays free as well: demand_larger_console) */
-	limit = free_before > outside + demand_again ? free_before - outside - demand_again : 0;
-	if (limit > POOL_JOIN_TARGET + demand_growth)
-		limit = POOL_JOIN_TARGET + demand_growth;
-	kept = MmAllocateContiguousMemoryEx(LOW_RUN_KEPT - (hd_picture() ? HD_PICTURE_480 : 0UL), 0, XBOX_PHYSICAL_HIGHEST, 4096,
-		PAGE_READWRITE);
+	limit = free_before > POOL_OUTSIDE_RESERVE + HD_PICTURE_MORE ? free_before - POOL_OUTSIDE_RESERVE - HD_PICTURE_MORE : 0;
+	if (limit > POOL_JOIN_TARGET)
+		limit = POOL_JOIN_TARGET;
+	kept = MmAllocateContiguousMemoryEx(LOW_RUN_KEPT + HD_PICTURE_MORE, 0, XBOX_PHYSICAL_HIGHEST, 4096, PAGE_READWRITE);
 	/* (below 64 MB as well: the tester's Cerbios kernel, like the retail one, gives no contiguous memory above it; disc
 	40 tried there first, then took this run from the low blocks and the main menu no longer fitted) */
-	kept_more = MmAllocateContiguousMemoryEx(RUNTIME_RUN_KEPT, 0, XBOX_PHYSICAL_HIGHEST, 4096, PAGE_READWRITE);
+	kept_more = MmAllocateContiguousMemoryEx(RUNTIME_RUN_KEPT - HD_RUNTIME_LESS, 0, XBOX_PHYSICAL_HIGHEST, 4096, PAGE_READWRITE);
 	gather_pieces(pieces, &count, &total, limit, HIGH_MEMORY_BEGIN, top);
 	high = total;
 	high_count = count;
@@ -1751,10 +2050,10 @@ static int reserve_pool_gathered(unsigned long total_pages)
 	{
 		unsigned long free_now = free_bytes_now(), wanted = limit > total ? limit - total : 0;
 
-		if (free_now <= POOL_VIRTUAL_MARGIN + demand_again)
+		if (free_now <= POOL_VIRTUAL_MARGIN)
 			wanted = 0;
-		else if (wanted > free_now - POOL_VIRTUAL_MARGIN - demand_again)
-			wanted = free_now - POOL_VIRTUAL_MARGIN - demand_again;
+		else if (wanted > free_now - POOL_VIRTUAL_MARGIN)
+			wanted = free_now - POOL_VIRTUAL_MARGIN;
 		wanted &= ~(XBOX_POOL_GRANULE - 1UL);
 		for (; wanted >= XBOX_POOL_STEP; wanted -= XBOX_POOL_STEP)
 		{
@@ -1773,6 +2072,11 @@ static int reserve_pool_gathered(unsigned long total_pages)
 		MmFreeContiguousMemory(kept);
 	if (kept_more)
 		MmFreeContiguousMemory(kept_more);
+	if (HD_PICTURE_MORE)
+	{
+		hd_runs[0] = MmAllocateContiguousMemoryEx(HD_PICTURE_RUN, 0, XBOX_PHYSICAL_HIGHEST, 4096, PAGE_READWRITE);
+		hd_runs[1] = MmAllocateContiguousMemoryEx(HD_TEXTURE_RUN, 0, XBOX_PHYSICAL_HIGHEST, 4096, PAGE_READWRITE);
+	}
 	for (i = 1; i < count; i++)
 		if (pieces[i].size > pieces[last].size)
 			last = i;
@@ -1785,13 +2089,17 @@ static int reserve_pool_gathered(unsigned long total_pages)
 		"; and %lu KB of single pages", virtual_size / 1024);
 	snprintf(text, sizeof(text), "halo3-xbox:   128 MB console: %s\n", pool_summary);
 	nx_print(text);
-	/* (held on the screen for the tester's camera: the game's picture replaces this text once it starts) */
-	nx_print("halo3-xbox:   (going on in 8 seconds; later, BACK and both sticks held for 2 seconds show the memory)\n");
 	{
-		LARGE_INTEGER wait;
+		const char *pause = port_xbox_getenv("HALO3_XBOX_POOL_PAUSE");
 
-		wait.QuadPart = -80000000LL;
-		KeDelayExecutionThread(KernelMode, FALSE, &wait);
+		if (pause && pause[0] == '1')
+		{
+			LARGE_INTEGER wait;
+
+			nx_print("halo3-xbox:   (pausing 8 seconds; HALO3_XBOX_POOL_PAUSE=1)\n");
+			wait.QuadPart = -80000000LL;
+			KeDelayExecutionThread(KernelMode, FALSE, &wait);
+		}
 	}
 	whole = total + virtual_size;
 	if (whole < 0x02000000UL)
@@ -1937,15 +2245,16 @@ static int reserve_pool_high(unsigned long total_pages)
 
 Where the kernel has 64 MB and there is no more (reserve_pool's own block: not a 128 MB console, not the
 emulator's unmanaged upper memory), the game's fixed sizes are cut by its overrides, which ask xbox_memory_small:
-one mirror of the shared game state instead of two, a smaller interface pool, a smaller map copy buffer, a third
-of Havok's runtime pool. HALO3_XBOX_SMALL=0 leaves everything as on a larger console.
+one mirror of the shared game state instead of two, a smaller interface pool, a smaller map copy buffer, the
+first 64 pages of Havok's runtime pool (multiplayer; a campaign level takes more as it needs them). HALO3_XBOX_SMALL=0 leaves everything as on a larger console.
 
 The program's image is cut as well. 14 MB of it are zeroed data, and its largest piece is Havok's runtime pool,
 450 pages of 8 KB inside the executable, of which such a console uses the first 64. The kernel commits a title's
 image a page at a time and takes a page back the same way (XFreeSection: NtFreeVirtualMemory, MEM_DECOMMIT), so
 the part of a buffer that will never be touched is given back to the kernel here, before the pool is measured.
 Each range is named by the override that cuts its buffer down (xbox_havok_small_range): it alone knows what it
-will not touch. A touch of a page given back is an access violation at its address. */
+will not touch. A touch of a page given back is an access violation at its address, but on a campaign level, for
+which the pager backs them (nx_pager.c lend_zeroes). */
 static int pool_small;
 static unsigned long pool_released;
 #define RELEASED_MAXIMUM 8
@@ -1957,29 +2266,18 @@ the lobby's picture decodes grew it by 192 KB that no map gave back, and a conso
 the main menu loaded again (build 70). Before the game's constructors (nx_crash.c run_constructors): blocks of 128 KB
 and more become the kernel's own pages, given back when freed. At every map's load (xbox_pager_tags_placed): the heap
 gives back what it no longer uses. */
-extern int dlmallopt(int parameter, int value);
-extern int dlmalloc_trim(size_t pad);
-extern size_t dlmalloc_footprint(void);
-
 void nx_heap_room(const char *when)
 {
 	MM_STATISTICS statistics;
-	unsigned long before;
-	char text[200];
+	char text[160];
 
 	if (!when)
-	{
-		dlmallopt(-3 /* M_MMAP_THRESHOLD */, 128 * 1024);
 		return;
-	}
-	before = (unsigned long)dlmalloc_footprint();
-	dlmalloc_trim(0);
 	memset(&statistics, 0, sizeof(statistics));
 	statistics.Length = sizeof(statistics);
 	MmQueryStatistics(&statistics);
-	snprintf(text, sizeof(text), "halo3-xbox: C heap at %s: %lu KB, %lu KB given back; the kernel's free memory %lu KB\n",
-		when, (unsigned long)dlmalloc_footprint() / 1024, (before - (unsigned long)dlmalloc_footprint()) / 1024,
-		(unsigned long)statistics.AvailablePages * 4);
+	snprintf(text, sizeof(text), "halo3-xbox: memory at %s: the kernel's free memory %lu KB\n",
+		when, (unsigned long)statistics.AvailablePages * 4);
 	nx_print(text);
 }
 
@@ -2039,6 +2337,43 @@ unsigned long xbox_release_pages(void *begin, void *end, const char *what)
 	return to - from;
 }
 
+/* The pages of [begin, end) that were given back, taken again, for what takes them one after the other (the campaign's
+physics: the override of havok_runtime_pool_class.h). 0: the kernel has none left. */
+int xbox_commit_pages(void *begin, void *end)
+{
+	int index;
+
+	for (index = 0; index < released_count; index++)
+	{
+		unsigned long to = ((unsigned long)end + 4095UL) & ~4095UL;
+		PVOID base = (PVOID)released_from[index];
+		SIZE_T size;
+
+		if ((unsigned long)begin >= released_to[index] || (unsigned long)end <= released_from[index])
+			continue;
+		if (to > released_to[index])
+			to = released_to[index];
+		size = to - released_from[index];
+		if (!NT_SUCCESS(NtAllocateVirtualMemory(&base, 0, &size, MEM_COMMIT, PAGE_READWRITE)))
+			return 0;
+		pool_released -= to - released_from[index];
+		released_from[index] = to;
+	}
+	return 1;
+}
+
+/* The ranges that were given back, handed over one at a time to the pager, which gives their pages a frame of its own
+as they are touched (nx_pager.c lend_zeroes, for a campaign level); xbox_commit_pages has nothing left to do in them.
+0: no more. */
+int xbox_released_take(unsigned long *from, unsigned long *to)
+{
+	if (!released_count)
+		return 0;
+	*from = released_from[--released_count];
+	*to = released_to[released_count];
+	return 1;
+}
+
 /* The executable's zeroed data that is still zero, in runs of whole pages of 64 KB and more: what else a console of
 64 MB might give back, to be found in halo3.map and then read about. With the memory lines, once, at their third
 (HALO3_XBOX_ZERO_PAGES=1). The XBE's header is at the image's base: the section count at 0x11c, the section
@@ -2046,7 +2381,7 @@ headers' address at 0x120, 0x38 bytes each (virtual address at 4, virtual size a
 static void report_zero_pages(void)
 {
 	const unsigned char *image = (const unsigned char *)0x00010000UL;
-	unsigned long sections = *(const unsigned long *)(image + 0x11C), section, lines = 0, total = 0, every = 0, all = 0;
+	unsigned long sections = *(const unsigned long *)(image + 0x11C), section, lines = 0, total = 0;
 	const unsigned long *header = *(const unsigned long *const *)(image + 0x120);
 	char text[160];
 
@@ -2063,11 +2398,11 @@ static void report_zero_pages(void)
 
 			if (page < end)
 			{
-				int given_back = 0;
+				int given_back = !MmIsAddressValid((PVOID)page); /* (lent: nx_pager.c) */
 
 				for (index = 0; index < released_count; index++)
 					given_back |= page >= released_from[index] && page < released_to[index];
-				if (!given_back && !xbox_demand_absent(page))
+				if (!given_back)
 				{
 					const unsigned long *words = (const unsigned long *)page;
 
@@ -2076,11 +2411,9 @@ static void report_zero_pages(void)
 					zero = index == 1024;
 				}
 			}
-			all += page < end;
 			if (zero)
 			{
 				run += 4096;
-				every++;
 				continue;
 			}
 			if (run >= 0x10000UL)
@@ -2097,9 +2430,6 @@ static void report_zero_pages(void)
 	}
 	snprintf(text, sizeof(text), "halo3-xbox: zeroed data still zero: %lu KB in %lu runs of 64 KB and more; %lu KB were given back at start-up\n",
 		total / 1024, lines, pool_released / 1024);
-	nx_print(text);
-	snprintf(text, sizeof(text), "halo3-xbox: zeroed data still zero: %lu KB in single pages and more, of %lu KB of zeroed data\n",
-		every * 4, all * 4);
 	nx_print(text);
 }
 
@@ -2151,7 +2481,7 @@ void xbox_game_memory_report(void)
 	xbox_report_interface();
 	xbox_report_havok();
 	xbox_report_rasterizer();
-	if (count == 3 || count % 10 == 0)
+	if (count == 3)
 	{
 		const char *setting = port_xbox_getenv("HALO3_XBOX_ZERO_PAGES");
 
@@ -2174,20 +2504,14 @@ int xbox_main_thread_draws(void)
 }
 
 /* the pager's block area and a larger console's blocks (below, after the scratch window) */
+static void scratch_window_below(unsigned long window_begin);
 static unsigned long pager_block_area(unsigned long window_begin, unsigned long bytes);
 static void pager_large_pool(void);
-
-static unsigned long demand_growth;
-
-unsigned long xbox_demand_pool_growth(void)
-{
-	return demand_growth;
-}
 
 static void reserve_pool(void)
 {
 	MM_STATISTICS statistics;
-	unsigned long size, extra = 0, blocks = 0, block_base = 0, demand = 0;
+	unsigned long size, extra = 0, blocks = 0, block_base = 0;
 	void *block = NULL;
 
 	memset(&statistics, 0, sizeof(statistics));
@@ -2200,8 +2524,6 @@ static void reserve_pool(void)
 	pool_large_extra = xbox_pager_extra_large();
 	/* a 128 MB console (or the emulator set to it): the pool from the upper
 	64 MB, and all of the lower left to everything else */
-	if (statistics.TotalPhysicalPages > 0x4000UL + 0x100UL)
-		demand_larger_console();
 	if (statistics.TotalPhysicalPages > 0x4000UL + 0x100UL && reserve_pool_high(statistics.TotalPhysicalPages))
 	{
 		pager_large_pool();
@@ -2223,7 +2545,6 @@ static void reserve_pool(void)
 			pool_small = 1;
 			nx_print("halo3-xbox:   a console of 64 MB: the game's fixed sizes are cut (HALO3_XBOX_SMALL=0: as on a larger one)\n");
 			release_for_small_console();
-			demand = xbox_demand_give_back();
 			memset(&statistics, 0, sizeof(statistics));
 			statistics.Length = sizeof(statistics);
 			MmQueryStatistics(&statistics);
@@ -2238,18 +2559,7 @@ static void reserve_pool(void)
 		unsigned long margin = pool_small ? XBOX_POOL_FREE_MARGIN_SMALL : XBOX_POOL_FREE_MARGIN;
 
 		if (setting && setting[0] >= '1' && setting[0] <= '9')
-			margin = strtoul(setting, NULL, 10) << 20;
-		/* (build 98, nx_demand.c) of the zeroed data given back, what the game touches again stays out of the pool too */
-		if (demand)
-		{
-			const char *kept = port_xbox_getenv("HALO3_XBOX_DEMAND_KB");
-			unsigned long again = kept && kept[0] >= '0' && kept[0] <= '9' ? strtoul(kept, NULL, 10) << 10 : XBOX_DEMAND_AGAIN;
-
-			margin += again < demand ? again : demand;
-			/* (what the pool would have been) */
-			demand_growth = pool_available_at_start - demand > margin - (again < demand ? again : demand) ?
-				(pool_available_at_start - demand - (margin - (again < demand ? again : demand))) & ~(XBOX_POOL_GRANULE - 1UL) : 0;
-		}
+			margin = strtoul(setting, NULL, 10) << (strtoul(setting, NULL, 10) < 1024 ? 20 : 10); /* (from 1024 on: KB) */
 		size = pool_available_at_start > margin ? pool_available_at_start - margin : 0;
 	}
 	size &= ~(XBOX_POOL_GRANULE - 1UL);
@@ -2264,7 +2574,6 @@ static void reserve_pool(void)
 		pool_failure = "no contiguous block large enough";
 		return;
 	}
-	demand_growth = demand && demand_growth && size > demand_growth ? size - demand_growth : 0;
 	/* a console of 64 MB that pages: the window larger than the memory, the addresses above it empty for the tags,
 	and an area below it, outside the pool, for the blocks the pager takes (nx_pager.c) */
 	if (pool_small && (extra = xbox_pager_extra()) && !prepare_window(XBOX_WINDOW_END - extra, extra))
@@ -2272,6 +2581,7 @@ static void reserve_pool(void)
 		nx_print("halo3-xbox:   no page tables for the tags' paging: the pool without it\n");
 		extra = 0;
 	}
+	scratch_window_below(XBOX_WINDOW_END - extra - size);
 	if (extra && (blocks = xbox_pager_blocks()))
 	{
 		block_base = pager_block_area(XBOX_WINDOW_END - extra - size, blocks);
@@ -2329,12 +2639,7 @@ unsigned long xbox_pool_physical_address(const void *address)
 	/* (a tag page of a console of 64 MB that is on the disk, or the hole below the tags, has none; the page cache's
 	processor part, when the cache is split, has the pager's frames, lent and never the GPU's: nx_pager.c) */
 	if (!(entry & PAGE_PRESENT) || xbox_pager_gpu_refused((unsigned long)address))
-	{
-		/* (build 99: an empty page of the cache's memory part that is lent to the pager: its own memory) */
-		const unsigned long lent = xbox_pager_lent_physical((unsigned long)address);
-
-		return lent ? lent | ((unsigned long)address & 0xFFFUL) : 0;
-	}
+		return 0;
 	return (entry & 0xFFFFF000UL) | ((unsigned long)address & 0xFFFUL);
 }
 
@@ -2366,8 +2671,8 @@ are ours, so:
 
 What does not go through a page table entry of ours is not seen: the disc
 and hard disk drivers write a read's bytes by physical address. The game
-loads a saved state only with the render thread halted, which unlocks the
-primary: the override reports that (xbox_mirror_all_stale) and the next
+loads a saved state only with the render thread halted: the override reports
+that load (game_state_prepare_for_load, xbox_mirror_all_stale) and the next
 copy of each mirror is whole. Any other read into the primary is reported
 by the file layer (xbox_mirror_note_read: xbox_win32.c, nx_read_file_ex):
 its pages are stale in every mirror, and an overlapped read's are marked
@@ -2386,8 +2691,6 @@ static int mirror_log_by_reports;
 /* HALO3_XBOX_MIRROR_CHECK=1: each copy by pages compared with its primary afterwards (a test) */
 static int mirror_check;
 static unsigned long mirror_checked, mirror_check_failures;
-/* (build 100) the mirrors' pages found written since their copy: by the fix-ups and by the drawing */
-static unsigned long mirror_written;
 
 static void mirror_log(void);
 /* the primary the last copy was of (the first page of the copy's page numbering, and its bytes) */
@@ -2535,10 +2838,7 @@ void xbox_mirror_copy(void *mirror, const void *primary, unsigned long size, uns
 					mirror_stale[other][page] = 1;
 			}
 			if (*page_table_entry(address + shift) & PAGE_DIRTY)
-			{
 				mirror_stale[mirror_index][page] = 1;
-				mirror_written++;
-			}
 		}
 		for (page = 0; page < pages; )
 		{
@@ -2644,21 +2944,21 @@ static void mirror_log(void)
 	/* (the times are the processor's cycles: KeQueryPerformanceCounter) */
 	const unsigned long long now = KeQueryPerformanceCounter(), frequency = KeQueryPerformanceFrequency();
 	const unsigned long long copying_microseconds = frequency ? mirror_time * 1000000ULL / frequency : 0;
-	char text[420];
+	char text[300];
 
 	if (!mirror_copies || !frequency)
 		return;
 	snprintf(text, sizeof(text), "halo3-xbox: game state mirror: %lu copies in %lu ms, %lu of them whole; of the others' %lu pages, %lu copied; "
-		"%lu us a copy, %lu ms of copying in all; %lu reads into the primary; %lu pages of the mirrors written after their copy",
+		"%lu us a copy, %lu ms of copying in all; %lu reads into the primary",
 		mirror_copies, (unsigned long)((now - mirror_time_from) * 1000ULL / frequency), mirror_whole, mirror_pages_seen,
 		mirror_pages_copied, (unsigned long)(copying_microseconds / mirror_copies), (unsigned long)(copying_microseconds / 1000),
-		mirror_reads_seen, mirror_written);
+		mirror_reads_seen);
 	if (mirror_check)
 		snprintf(text + strlen(text), sizeof(text) - strlen(text), "; checked %lu copies by pages, %lu with differences in all",
 			mirror_checked, mirror_check_failures);
 	strcat(text, "\n");
 	nx_log_quiet(text);
-	mirror_copies = mirror_whole = mirror_pages_seen = mirror_pages_copied = mirror_reads_seen = mirror_written = 0;
+	mirror_copies = mirror_whole = mirror_pages_seen = mirror_pages_copied = mirror_reads_seen = 0;
 	mirror_time = 0;
 	mirror_time_from = now;
 }
@@ -2713,18 +3013,34 @@ the screen and in the log, and holds the thread. */
 /* (the block the game last took for a map's resources: the pool's sixth stage, noted by xbox_pool_log) */
 static unsigned long resources_room;
 
+extern long xbox_page_cache_refusals(void); /* tag_resource_cache_paging.cpp */
+
+/* the end of both reports below: they stay to be read, and START leaves (they asked for the console's reset) */
+static void leave_on_start(void)
+{
+	port_input_gamepad pad;
+	unsigned long user;
+
+	nx_log_flush();
+	for (;; Sleep(50))
+		for (user = 0; user < 4; user++)
+			if (port_input_hardware_state(user, &pad, user == 0) && (pad.buttons & PORT_XINPUT_START))
+				nx_exit_to_launcher();
+}
+
 void xbox_map_does_not_fit(unsigned long necessary, unsigned long room)
 {
 	char text[400];
 
-	/* (the cache's own window is what it last grew to, not what it may have) */
-	if (resources_room > room)
+	/* (the cache's own window is what it last grew to, not what it may have; the graphics chip's pages have the memory's
+	part of it alone) */
+	if (resources_room > room && !xbox_page_cache_refusals())
 		room = resources_room;
 
 	snprintf(text, sizeof(text), "\nhalo3-xbox: THIS MAP DOES NOT FIT IN MEMORY YET.\n"
 		"Its resources need %lu MB at once; the console has %lu MB for them.\n"
 		"Nothing is wrong with the disc or the console: the map must be cut down further\n"
-		"(port/xbox/tools/h3x_resources.py). Reset the console.\n",
+		"(port/xbox/tools/h3x_resources.py). Press START to leave.\n",
 		(necessary + 1048575UL) >> 20, room >> 20);
 	nx_watchdog_quiet();
 	nx_gpu_show_console();
@@ -2739,8 +3055,7 @@ void xbox_map_does_not_fit(unsigned long necessary, unsigned long room)
 	xbox_pager_split_report(text, sizeof(text));
 	if (text[0])
 		nx_print(text);
-	for (;;)
-		Sleep(1000);
+	leave_on_start();
 }
 
 /* A map whose tags the pool has no room for (the override of cache_files.cpp calls this when the pool refuses
@@ -2752,9 +3067,8 @@ void xbox_tags_do_not_fit(unsigned long tags, unsigned long room)
 
 	snprintf(text, sizeof(text), "\nhalo3-xbox: THIS MAP DOES NOT FIT IN MEMORY YET.\n"
 		"Its tags need %lu MB; the console has %lu MB left for them and the map's resources.\n"
-		"Nothing is wrong with the disc or the console.%s Reset the console.\n",
-		(tags + 1048575UL) >> 20, room >> 20,
-		pool_small ? " A console of 64 MB holds the main menu, not a level yet." : "");
+		"Nothing is wrong with the disc or the console. Press START to leave.\n",
+		(tags + 1048575UL) >> 20, room >> 20);
 	nx_watchdog_quiet();
 	nx_gpu_show_console();
 	nx_print(text);
@@ -2764,8 +3078,7 @@ void xbox_tags_do_not_fit(unsigned long tags, unsigned long room)
 		nx_print(pool_summary);
 		nx_print("\n");
 	}
-	for (;;)
-		Sleep(1000);
+	leave_on_start();
 }
 
 /* The page cache against the block the pool gave it (the override of tag_resource_cache_external_access.cpp calls
@@ -2839,6 +3152,14 @@ whatever was last written anywhere in the window. */
 static unsigned long scratch_window_base = SCRATCH_WINDOW_BASE_DEFAULT;
 #define SCRATCH_WINDOW_BASE scratch_window_base
 #define SCRATCH_WINDOW_BYTES 0x01000000UL
+
+/* (a pool window that reaches into the scratch window: that one's page table would take the place of the pool's own) */
+static void scratch_window_below(unsigned long window_begin)
+{
+	window_begin &= ~0x3FFFFFUL;
+	if (window_begin < scratch_window_base + SCRATCH_WINDOW_BYTES)
+		scratch_window_base = window_begin - SCRATCH_WINDOW_BYTES;
+}
 
 /* The pager's block area (nx_pager.c): below the pool's window, in page directory entries of its own (none shared
 with the window's), and below the scratch window where the two would meet. */
@@ -3628,9 +3949,213 @@ int nx_launch_info(unsigned long *type, void *data)
 	return 1;
 }
 
+/* ---------- the overclock (HALO3_XBOX_OVERCLOCK)
+
+The nForce's clock coefficients: PCI bus 0, device 0, function 3, register 0x6C: bits 0-7 the divider M, 8-15 the
+multiplier N, then the dividers of the bus and of the memory. The bus is 16.667 MHz / M x N; the processor runs at 5.5
+times it, the memory at 1.5 times it. The console's own setting (M 1, N 8: 133 MHz) is M 4, N 32 in finer steps, and the
+clock moves one of them (4.17 MHz) at a time. It is outside every other clock: the timer behind nx_microseconds, the
+picture's and the sound's stay as they are.
+How far a console goes is its own, so the number is not a setting: port/xbox/tools/ramtest finds it and writes it to
+T:\\clock.txt ("bus <N> ..."), on this console's drive and not beside the game. T:\\clock.on is there from before the change
+to the game's first played frame: a start that finds it knows that the last one got no further, and leaves the clock
+alone, until the memory test, which removes it, has run again. */
+#define CLOCK_OWN 0x230801UL      /* the low 24 bits of the console's own setting */
+#define CLOCK_LOWEST 32
+#define CLOCK_HIGHEST 36          /* 225 MHz of memory: the most the memory test gives */
+static unsigned long clock_own;   /* the register as found; 0: not changed */
+static int clock_n = CLOCK_LOWEST;
+static char clock_line[128];      /* what became of it: said at the start, before the network's log runs, and once more when the game plays */
+
+static void clock_say(const char *text)
+{
+	snprintf(clock_line, sizeof(clock_line), "halo3-xbox: overclock: %s\n", text);
+	nx_print(clock_line);
+	nx_log_flush();
+}
+
+static unsigned long clock_read(void)
+{
+	unsigned long value = 0;
+
+	HalReadWritePCISpace(0, 0x60, 0x6C, &value, sizeof(value), FALSE);
+	return value;
+}
+
+static void clock_put(unsigned long value)
+{
+	KIRQL irql = KeRaiseIrqlToDpcLevel();
+
+	__asm__ __volatile__("cli; sfence; nop; nop; nop; nop; nop" ::: "memory");
+	HalReadWritePCISpace(0, 0x60, 0x6C, &value, sizeof(value), TRUE);
+	__asm__ __volatile__("nop; nop; nop; nop; nop; sfence; sti" ::: "memory");
+	KfLowerIrql(irql);
+	KeStallExecutionProcessor(50000);
+}
+
+static void clock_to(int n)
+{
+	while (clock_n != n)
+	{
+		clock_n += clock_n < n ? 1 : -1;
+		clock_put((clock_own & 0xFFFF0000UL) | (unsigned long)clock_n << 8 | 4);
+	}
+}
+
+void nx_clock_start(void)
+{
+	const char *setting = port_xbox_getenv("HALO3_XBOX_OVERCLOCK");
+	char text[200] = "";
+	DWORD size = 0;
+	HANDLE file;
+	int n = 0;
+
+	if (!setting || atoi(setting) != 1)
+		return;
+	file = CreateFileA("T:\\clock.txt", GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file != INVALID_HANDLE_VALUE)
+	{
+		if (!ReadFile(file, text, 100, &size, NULL))
+			size = 0;
+		CloseHandle(file);
+	}
+	text[size] = 0;
+	if (!strncmp(text, "bus ", 4))
+		n = atoi(text + 4);
+	if ((clock_read() & 0xFFFFFF) != CLOCK_OWN)
+	{
+		clock_say("the clock is not the console's own already (only switching off resets it): left as it is");
+		return;
+	}
+	if (n <= CLOCK_LOWEST || n > CLOCK_HIGHEST)
+	{
+		clock_say("no clock found for this console (run the memory test): its own is used");
+		return;
+	}
+	if (GetFileAttributesA("T:\\clock.on") != INVALID_FILE_ATTRIBUTES)
+	{
+		clock_say("off: the last start with it did not reach the game (run the memory test again)");
+		return;
+	}
+	file = CreateFileA("T:\\clock.on", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return;
+	FlushFileBuffers(file);
+	CloseHandle(file);
+	snprintf(text, sizeof(text), "processor %d MHz, memory %d MHz", (n * 2292 + 50) / 100, (n * 625 + 50) / 100);
+	clock_say(text);
+	Sleep(100);
+	clock_own = clock_read();
+	clock_put((clock_own & 0xFFFF0000UL) | CLOCK_LOWEST << 8 | 4);
+	clock_to(n);
+}
+
+void nx_clock_played(void)
+{
+	if (clock_own)
+		DeleteFileA("T:\\clock.on");
+	if (clock_line[0])
+		nx_print(clock_line);
+}
+
+/* The next program gets the console as it was (the power button alone resets the register). The clock may move only while
+nothing runs: from here on no other thread does, and the graphics chip has emptied its push buffer and drawn it (PFIFO's
+put and get, PGRAPH's status; a chip that hangs is not waited for longer than 200 ms). */
+static void clock_back(void)
+{
+	volatile unsigned long *const put = (volatile unsigned long *)0xFD003240, *const get = (volatile unsigned long *)0xFD003244;
+	volatile unsigned long *const graphics = (volatile unsigned long *)0xFD400700;
+	KIRQL irql;
+	int wait;
+
+	if (!clock_own)
+		return;
+	irql = KeRaiseIrqlToDpcLevel();
+	for (wait = 0; wait < 2000 && (*put != *get || *graphics); wait++)
+		KeStallExecutionProcessor(100);
+	clock_to(CLOCK_LOWEST);
+	clock_put(clock_own);
+	clock_own = 0;
+	KfLowerIrql(irql);
+	clock_say((clock_read() & 0xFFFFFF) == CLOCK_OWN ? "the console's own clock is back" : "THE CLOCK IS NOT BACK");
+}
+
 void nx_launch_dashboard(void)
 {
+	clock_back();
+	nx_shutdown_expected();
 	HalReturnToFirmware(HalQuickRebootRoutine);
+}
+
+/* XLaunchNewImage takes only paths on D:, so D: is pointed at the launcher's folder first.
+Everything that can be found wrong is found before D: moves; after that the console
+restarts one way or the other, so D: is never put back. */
+void nx_exit_to_launcher(void)
+{
+	static const struct { char letter; const char *device; } partitions[] = {
+		{ 'C', "\\Device\\Harddisk0\\Partition2" }, { 'E', "\\Device\\Harddisk0\\Partition1" },
+		{ 'F', "\\Device\\Harddisk0\\Partition6" }, { 'G', "\\Device\\Harddisk0\\Partition7" },
+	};
+	static volatile LONG leaving = 0;
+	const char *path = port_xbox_getenv("HALO3_XBOX_LAUNCHER");
+	const char *device = NULL;
+	char target[260], image[80], text[340];
+	char *name;
+	unsigned long index;
+	ANSI_STRING link, string;
+	OBJECT_ATTRIBUTES attributes;
+	IO_STATUS_BLOCK io;
+	HANDLE file;
+	NTSTATUS status;
+
+	/* the menu's exit and the network's can meet: the second waits for the first's restart */
+	if (InterlockedExchange((LONG *)&leaving, 1))
+		Sleep(INFINITE);
+	for (index = 0; path && index < sizeof(partitions) / sizeof(partitions[0]); index++)
+	{
+		if ((path[0] & ~0x20) == partitions[index].letter && path[1] == ':' && path[2] == '\\')
+			device = partitions[index].device;
+	}
+	if (!device || strlen(path) >= 200)
+	{
+		snprintf(text, sizeof(text), "halo3-xbox: no launcher to exit to (HALO3_XBOX_LAUNCHER=%.200s); restarting\n",
+			path ? path : "");
+		goto dashboard;
+	}
+	snprintf(target, sizeof(target), "%s%s", device, path + 2);
+	name = strrchr(target, '\\') + 1;
+	RtlInitAnsiString(&string, target);
+	InitializeObjectAttributes(&attributes, &string, OBJ_CASE_INSENSITIVE, NULL, NULL);
+	status = NtOpenFile(&file, GENERIC_READ | SYNCHRONIZE, &attributes, &io, FILE_SHARE_READ,
+		FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT);
+	if (!NT_SUCCESS(status) || strlen(name) >= sizeof(image) - 3)
+	{
+		snprintf(text, sizeof(text), "halo3-xbox: launcher %s does not open (%08lx); restarting\n", path,
+			(unsigned long)status);
+		goto dashboard;
+	}
+	NtClose(file);
+	snprintf(image, sizeof(image), "D:\\%s", name);
+	name[-1] = 0;
+	snprintf(text, sizeof(text), "halo3-xbox: exiting to the launcher %s\n", path);
+	nx_gpu_gamma(1.0f);     /* (the next program gets the video output as it was) */
+	nx_print(text);
+	/* (the log's own thread may be writing: without the wait the last lines, this one too, are not on the disk) */
+	for (index = 0; index < 50 && !log_file_drain(1); index++)
+		Sleep(10);
+	nx_log_flush();
+	clock_back();
+	RtlInitAnsiString(&link, "\\??\\D:");
+	RtlInitAnsiString(&string, target);
+	IoDeleteSymbolicLink(&link);
+	nx_shutdown_expected();
+	if (NT_SUCCESS(IoCreateSymbolicLink(&link, &string)))
+		XLaunchNewImageA(image, NULL); /* returns only if it fails */
+	snprintf(text, sizeof(text), "halo3-xbox: the launcher did not start (%lu); restarting\n", (unsigned long)GetLastError());
+dashboard:
+	nx_print(text);
+	nx_log_flush();
+	nx_launch_dashboard();
 }
 
 void *nx_framebuffer(void)

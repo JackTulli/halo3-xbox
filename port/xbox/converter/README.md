@@ -36,9 +36,10 @@ python3 Halo3XboxConverter.py
 ```
 
 It needs Python 3.8 or newer with Tk (Debian and Ubuntu: `sudo apt install python3-tk`; macOS: the python.org
-installer has it). For the campaign and for every multiplayer map but Construct it also needs numpy and Pillow, which paint
-the skies and the ground (Debian and Ubuntu: `sudo apt install python3-numpy python3-pil`; elsewhere `python3 -m pip
-install numpy pillow`). The two small native libraries come built for Linux. On macOS the converter builds them the first time with the Xcode command line tools (`xcode-select --install`).
+installer has it), and numpy and Pillow, which paint the levels' skies (Debian and Ubuntu: `sudo apt install python3-numpy
+python3-pil`; elsewhere: `python3 -m pip install numpy pillow`).
+The small native libraries come built for Linux. On macOS the converter builds them the
+first time with the Xcode command line tools (`xcode-select --install`).
 
 ## In the window
 
@@ -47,18 +48,11 @@ install numpy pillow`). The two small native libraries come built for Linux. On 
 2. **Your console**:
    - **128 MB**: campaign and multiplayer. This is for consoles with upgraded memory, or for xemu set to 128 MB
      (xemu: Machine, Settings, System, Memory 128 MiB).
-   - **64 MB**: a console as it came from the shop. Multiplayer with smaller textures and, since 1.13.0, the whole
-     campaign: its levels are paged from the hard disk all the time, so they run slower than on 128 MB and stop for a
-     moment where something new comes into view. The campaign needs about 220 MB free on the console's hard disk (drives E:
-     and Z:) while it runs: 76 MB on E:, the rest on Z:, or on E: as well when Z: is full.
+   - **64 MB**: a console as it came from the shop. Campaign and multiplayer, with smaller textures. The game
+     needs about 128 MB free on the console's `E:`.
    - **Processor**: keep **733 MHz** unless your console has a CPU upgrade. Then choose its speed, so that the
      game's clock runs at the right rate.
    - **Campaign** and **Multiplayer**: leave one out to make a smaller disc in less time.
-   - **720p picture** (128 MB only, off by default): 1280x720 instead of 640x480, at a lower frame rate. The console
-     needs the component cable (High Definition AV Pack), an NTSC video region and 720p turned on in its dashboard;
-     without one of them the game stays at 480p. In a few areas of the campaign some surfaces are plain grey at 720p,
-     because the larger picture leaves less memory for textures. To change it later, edit `HALO3_XBOX_720P` in
-     `halo3-xbox.txt` beside `default.xbe`, or make the disc again (minutes, with the same work folder).
 3. **Where it goes**:
    - **Disc image**: an `.iso` for xemu, or to burn to a DVD.
    - **Folder for the console's hard disk**: copy it to the console by FTP (for example to `E:\Games\Halo 3`)
@@ -81,7 +75,7 @@ python3 Halo3XboxConverter.py --cli halo3.iso --iso "Halo 3 Xbox.iso" --console 
 Halo3XboxConverter.exe --cli halo3.iso --folder "Halo 3 Xbox" --console 64 --log convert.log
 ```
 
-Options: `--console 128|64`, `--cpu 733|933|1100|1400`, `--720p`, `--iso FILE`, `--folder DIR`, `--work DIR`,
+Options: `--console 128|64`, `--cpu 733|933|1100|1400`, `--iso FILE`, `--folder DIR`, `--work DIR`,
 `--no-campaign`, `--no-multiplayer`, `--at-once N` (maps converted at once), `--jobs N` (processes for each map's
 own pools; default: the processors shared between the maps),
 `--discard-work` (delete the work folder at the end). The Windows program has no console, so give it `--log`
@@ -102,59 +96,40 @@ For each map the converter runs the repository's own tools with the options the 
 ([recipes.py](recipes.py)):
 
 - [h3x_resources.py](../tools/h3x_resources.py) cuts the textures down and re-tiles them for the NV2A, strips
-  geometry, re-bakes the lightmaps and repacks the map's resources. On High Ground it also takes the colour and
-  detail maps the Xbox 360 stores in linear light to the display's terms, as the console draws every texture
-  (`--linear-colours display`, [h3x_display.py](../tools/h3x_display.py)); Guardian's lightmap rolls off where it is
-  brightest instead of clipping (`--lightmap-shoulder`). The option sets are in
+  geometry, re-bakes the lightmaps and repacks the map's resources. On every map but the main menu it takes the colour
+  and detail maps the Xbox 360 stores in linear light to the display's terms, as the console draws every texture
+  (`--linear-colours display`, [h3x_display.py](../tools/h3x_display.py)): about half of a level's colour maps, which
+  were far too dark before (the grass of The Covenant was black). The baked light goes with them, one rule for every
+  level (`_LIGHT` in [recipes.py](recipes.py)): the exposure of the Xbox 360's camera, fitted to its pictures. Materials
+  and terrains have one rule too (`_MATERIALS`): the mean colour of the maps the console does not draw, and the
+  ground's grain. The
+  option sets are in
   [port/xbox/tools/look](../tools/look). A 64 MB console's maps are made by
   [port/xbox/tools64](../tools64), the copy of the tools they were made and tested with, which also cuts objects
   out and trims the tag section (1.0.0 ran the 64 MB recipes with `tools/` and stopped at Valhalla). Since 1.5.0
-  the 64 MB maps have the 128 MB game's look (lightmap exposure, Guardian's and High Ground's own), and the sheen
+  the 64 MB maps have the 128 MB game's look, and the sheen
   masks only where they fit (Guardian, Epitaph). Since 1.6.0 they have dual wielding again (its animations page
   from the hard disk like the rest) and the crosshairs at the 128 MB game's sizes; Last Resort's decorators, which
-  the 64 MB disc never draws, keep their tags but no data.
-- The campaign's people since 1.15.0: [h3x_people.py](../tools/h3x_people.py) lights the relief maps of faces, uniforms and
-  armour into their pictures (`--people-relief`), with the colour under the skin and its shine, since the console draws a
-  person with one picture; and it gives Sergeant Johnson's head and cap four triangles for one on a curved surface
-  (`--people-smooth`). The lists are in [look/b110](../tools/look/b110).
-- The campaign levels have the original's colours since 1.10.0 (the Epilogue since 1.13.0): the baked light at the exposure the
-  camera has in each part of the level, the colour maps in the display's terms, and their skies.
-  [h3x_sky.py](../tools/h3x_sky.py) has [h3x_skybake.py](../tools/h3x_skybake.py) paint each sky's own model (clouds,
-  mountains, rings) into one picture as seen from the level, and leaves the model out of the map.
+  the 64 MB disc never draws, keep their tags but no data. Since 2026-12-24 `tools64/` makes the 128 MB console's
+  maps too: textures at 256 where they were 512, by the sharper filter, and the memory that frees keeps the map's
+  sounds and tags from the hard disk ([SMALL_CONSOLE.md](../SMALL_CONSOLE.md); `tools/h3x_memory128.py`).
 - Each multiplayer map then raises some textures into the memory its smaller animations leave: the guns players
   start with, the arms and the Spartan first, then the level's own (`look/raises`, chosen for each map and console
   by what was left; on 64 MB only Construct, Guardian and Epitaph have room since the crosshairs and dual wielding).
-- The campaign's people, vehicles, weapons and props have sharper textures since 1.13.0 (`look/b105`): each level's as
-  sharp as the memory its largest area leaves on a 128 MB console. A 64 MB console draws from copies of them on the hard
-  disk, so its levels have the same textures.
 - [h3x_animpack.py](../tools/h3x_animpack.py) packs the map's animations smaller: multiplayer maps within 2 degrees
   and 10 mm of the original at every frame, first-person animations within a quarter of that (0.5 degree, 2.5 mm)
-  (codec 10), the campaign and the main menu without loss (codec 9). On a 64 MB console the campaign's are packed closer
-  too: within 2 degrees, cutscenes and first-person ones within 0.5. Its arithmetic is plain Python, float32 step by
-  step, so every computer writes the same bytes; the long cutscenes are worked out by the native library, which gives the
-  same bytes faster.
-- [h3x_plants.py](../tools/h3x_plants.py) thins out the small plants, pebbles and litter: one in four stays on a 128 MB
-  disc and fades at 0.6 of its distance, none on a 64 MB disc, whose program never drew them. Trees and the big bushes
-  stay as they are, and so does the grass behind the main menu. On Guardian the plants were four of every five things the
-  console drew ([more](../notes/MEMORY_AND_SPEED.md)).
-- Since 1.12.0 the multiplayer maps leave out what no match can bring up, and on 64 MB, which has no Forge, what only Forge
-  could place ([h3x_objcut.py](../tools/h3x_objcut.py), `look/unused104.args`, `look/b104`, `look/mb64`). Narrows keeps no
-  vehicle, Isolation only those it places. The room went to the vehicles, the Warthog and the Mongoose first.
-- [h3x_paint.py](../tools/h3x_paint.py) gives the Wraith a colour. Its own is black: on the Xbox 360 all of it is reflection,
-  which this renderer does not draw on vehicles. In a work folder of 1.11.0 the five campaign levels with a Wraith are kept
-  and only this step is done.
-- [h3x_ground.py](../tools/h3x_ground.py) makes the blended grounds (sand into grass into rock) layer by layer: a tile for
-  each layer from its own detail maps with its bump maps' relief lit into it, a picture of the ground's colours, and the
-  weights the layers are mixed by. The recipes are the `ground_*.json` beside it: the multiplayer maps' written by hand, the
-  campaign levels' worked out by [h3x_groundplan.py](../tools/h3x_groundplan.py) from their own materials (1.14.0).
-- [h3x_meters.py](../tools/h3x_meters.py) puts the HUD's round counters in: the pictures of the rounds left in a magazine,
-  exact to the texel, with a table that says in which order they go out. A finished map of 1.13.0 is kept and only this
-  step is done, where nothing else of it changed (1.14.0).
-- [h3x_masks.py](../tools/h3x_masks.py) halves the base textures whose fourth channel only says how strongly a surface
-  shines: the campaign of a 64 MB console, and Tsavo Highway for 128 MB. The shine is then even over the surface (1.14.0).
-- [h3x_far.py](../tools/h3x_far.py) takes contrast out of the ground's repeating pictures where they are far away, so that the
-  same spot does not come back in rows on a distant hill (1.14.0).
+  (codec 10), the campaign and the main menu without loss (codec 9). Its arithmetic is plain Python, float32 step by
+  step, so every computer writes the same bytes.
+- [h3x_order.py](../tools/h3x_order.py), the last step of a map, puts its header, tags, pages and string tables in the console's
+  byte order (the Xbox 360's is the other way round), so the console converts nothing while it loads. It runs the
+  console's own code for it (`port/data`), which needs a C++ compiler or the package's library; without either the maps
+  stay as they were and the console turns them round itself, some seconds of a campaign level's load. The programs of
+  before 2026-12-24 cannot read maps made with this step.
 - [h3x_sound.py](../tools/h3x_sound.py) transcodes the map's sounds into a bank the console streams.
+- [h3x_cubes.py](../tools/h3x_cubes.py) makes the level's cube maps small, for what objects mirror (`.h3c`).
+- [h3x_pictures.py](../tools/h3x_pictures.py) makes the menus' map pictures (`maps/images/*.blf`, JPEG and PNG files on
+  the disc) textures the console draws as they are.
+- [h3x_mapinfo.py](../tools/h3x_mapinfo.py) puts the menus' map list (`maps/info`) in the console's byte order.
 - The checksum salt the converted maps need is read from your disc's `default.xex`
   ([xex_salt.py](xex_salt.py)).
 
@@ -164,20 +139,29 @@ certificate, as [xbe_flags.py](../tools/xbe_flags.py) writes it at link time), a
 [xiso_write.py](xiso_write.py) writes the image in the original Xbox's disc format, without other tools.
 
 The pages are compressed with zlib 1.3 ([port/xbox/tools/zlib](../tools/zlib), zlib licence) on every system,
-so every copy of the converter writes the same files; only the ten levels' painted skies may differ in a few texels with
-another version of numpy. The converted maps and banks are byte for byte those of the build 110 discs (build 108's
-multiplayer maps, build 88's main menu), except the 128 MB main menu, where a newer tool keeps one first-person plasma rifle texture a little larger (20 KB).
+so every copy of the converter writes the same files. The converted maps and banks are byte for byte those of
+the build 91, 93 and 94 discs (128 MB: build 91's multiplayer maps, build 88's campaign and main menu; 64 MB: build
+91's multiplayer maps, build 88's main menu), except the 128 MB main menu, where a newer tool keeps one first-person
+plasma rifle texture a little larger (20 KB). Since then the 64 MB maps' textures are made smaller by a sharper filter
+(`--sharper`, [tools64/README.md](../tools64/README.md)), so those maps differ from the discs', and since 2026-12-24
+the 128 MB ones do too.
 
 ## Building the packages
 
-The converter runs from this folder as it is: `python3 converter_main.py`. The packages add the console
+The converter runs from this folder as it is: `python3 converter_main.py`. It then takes the console program you built
+(`build-xbox-rxdk/xbe/default.xbe`: [README.md](../../../README.md), "Building") where `port/xbox/programs` has none, and builds
+its libraries with `cc`, `gcc` or `clang` ([h3x_cc.py](../tools/h3x_cc.py)). The packages add the console
 programs (`port/xbox/programs/<128mb|128mb-933mhz|128mb-1.1ghz|128mb-1.4ghz|64mb>/default.xbe`: since 1.17.0
 build 111's, which take the maps of 1.15.0 and later: with 1.14.0's campaign maps the larger pictures of the people, the glows and the shine are missing,
 with older ones the new grounds and the round counters too; the 64 MB one goes with the 64 MB maps and the `halo3-xbox.txt` of 1.12.0 or later, and needs the 64 MB
 campaign maps of 1.13.0; the 128 MB ones need the campaign maps of 1.10.0 or later, older ones give the wrong light; since 1.5.0 the programs read the packed animations, older ones cannot; the multiplayer maps of 1.8.0 and
-the programs of 1.8.0 go together: either with an older one gives the wrong light and colours) and the two
+the programs of 1.8.0 go together: either with an older one gives the wrong light and colours; maps with painted skies
+([SKY.md](../render/SKY.md)) and the programs that draw them go together too: either with an older one gives a sky that is too bright or too dark) and the five
 libraries (`port/xbox/lib`: `h3x_sound_dsp` from [h3x_sound_dsp.c](../tools/h3x_sound_dsp.c) with
-`port/sdk/audio/xma_decoder.c`, and `h3x_deflate` from [h3x_deflate.c](../tools/h3x_deflate.c) with the zlib
-sources). The Windows package is made with Python 3.8, numpy 1.24 and Pillow 10.4, the last ones for Windows 7, and carries the
-Universal C Runtime of the Windows SDK, which Windows 7 has only with an update. It is a PyInstaller folder (`--windowed --collect-all tkinterdnd2 --collect-data
-sv_ttk --hidden-import numpy --hidden-import PIL.Image`, with `port/` added as data). `tkinterdnd2` (drag and drop) and `sv_ttk` (the dark theme) are optional.
+`port/sdk/audio/xma_decoder.c`, `h3x_deflate` from [h3x_deflate.c](../tools/h3x_deflate.c) with the zlib
+sources, `h3x_texels` from [h3x_texels.c](../tools/h3x_texels.c) with [stb](../tools/stb)'s headers, built with
+`-ffp-contract=off`, `h3x_lod` from [h3x_lod.c](../tools/h3x_lod.c), built the same way, and `h3x_order` from [h3x_order.cpp](../tools/h3x_order.cpp) with two files of `port/data`, built
+all as [h3x_cc.py](../tools/h3x_cc.py) does). The Windows package is made with Python 3.8 and numpy 1.24, the last ones for Windows 7, and carries the
+Universal C Runtime of the Windows SDK, which Windows 7 has only with an update. It is a PyInstaller folder
+(`--windowed --collect-all tkinterdnd2 --collect-data sv_ttk --hidden-import numpy --hidden-import PIL.Image`, with `port/` added as data).
+`tkinterdnd2` (drag and drop) and `sv_ttk` (the dark theme) are optional.

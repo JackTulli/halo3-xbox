@@ -1,6 +1,7 @@
 #include "cache_swap.h"
 
 #include "cache_swap_internal.h"
+#include "resource_swap.h"
 
 #include "data_crt.h"
 
@@ -380,6 +381,11 @@ static inline int va_range_valid(const s_swap_ctx *ctx, uint32_t va, uint64_t by
 }
 
 static inline int test_and_mark_visited(uint8_t *bitmap, uint32_t byte_off) {
+#if defined(PORT_XBOX)
+    /* one bit a word there: everything that is marked starts on one, and a console loading a second map has no 2.4 MB
+     * for a bit a byte (Snowbound's tags: "the game data could not be read") */
+    byte_off >>= 2;
+#endif
     uint32_t idx = byte_off >> 3;
     uint8_t  bit = (uint8_t)(1u << (byte_off & 7u));
     if (bitmap[idx] & bit) return 1;
@@ -600,7 +606,11 @@ static uint32_t g_private_count, g_private_capacity;
 static void release_private_copies(const void *tag_buffer) {
     uint32_t kept = 0;
     for (uint32_t i = 0; i < g_private_count; ++i) {
+#if defined(PORT_XBOX)
+        if (1) { /* (one map's tags at a time, each map's at an address of its own) */
+#else
         if (g_private_copies[i].tag_buffer == tag_buffer) {
+#endif
 #if !(defined(__x86_64__) || defined(_M_X64))
             free(g_private_copies[i].data);
 #endif
@@ -681,119 +691,52 @@ static s_block_owner *owner_slot(s_swap_ctx *ctx, uint32_t off, int insert) {
 
 static void swap_struct_array(s_swap_ctx *ctx, uint8_t *base, uint32_t struct_idx, uint32_t count);
 
-#if defined(PORT_XBOX)
-/* (build 101) The original Xbox keeps no big-endian snapshot of the tags (that is all of them again), but what it needs
- * of one is still there: the bytes are as the first owner of the block left them, and where that owner is a leaf (plain
- * values, no blocks or pointers) its own swap, done once more, gives back the bytes of the cache file. A map has 5 to 34
- * such blocks that come out different, 162 bytes at most (every map of the game, measured on a computer against the
- * pass with a snapshot); their copies are kept here until the next map. Before this they stayed in the first owner's
- * form: a cluster's list of one portal, 1, read as 256 (The Storm crashed entering its zone set 3), animations' frame
- * and sound events, rigid bodies' numbers and the game types' social settings had their halves in the wrong place. */
-extern "C" {
-volatile unsigned int port_cache_swap_own_copies, port_cache_swap_own_bytes, port_cache_swap_own_refused;
-}
-struct s_own_copy {
-    uint32_t off, struct_idx, count;
-    uint8_t *data; /* NULL: looked at, the shared bytes are right as they are */
-};
-enum { k_own_copies = 160, k_own_pool_words = 512, k_own_largest = 512 };
-static s_own_copy g_own_copies[k_own_copies];
-static uint32_t g_own_pool[k_own_pool_words];
-static uint32_t g_own_count, g_own_words;
-
-static void own_copies_reset(void) {
-    g_own_count = g_own_words = 0;
-    port_cache_swap_own_copies = port_cache_swap_own_bytes = port_cache_swap_own_refused = 0;
-}
-
-static void own_copy_from_owner(
-    s_swap_ctx *ctx, uint8_t *header, uint32_t off, uint32_t struct_idx, uint32_t count, uint32_t byte_len)
-{
-    const s_block_owner *owner = owner_slot(ctx, off, 0);
-    if (!owner || owner->struct_tag == 0) return;
-    const uint32_t owner_struct = owner->struct_tag - 1u;
-    if (owner_struct == struct_idx && byte_len <= owner->byte_len) return;
-    for (uint32_t i = 0; i < g_own_count; ++i) {
-        const s_own_copy &made = g_own_copies[i];
-        if (made.off == off && made.struct_idx == struct_idx && made.count == count) {
-            if (made.data) store_u32(header + 4, ctx->va_base + (uint32_t)(made.data - ctx->tag_base));
-            return;
-        }
-    }
-    uint8_t owner_widths[64], widths[64];
-    const uint32_t owner_size = leaf_widths(owner_struct, owner_widths, sizeof(owner_widths), 0);
-    const uint32_t size = leaf_widths(struct_idx, widths, sizeof(widths), 0);
-    if (owner_size != 0 && size != 0 && byte_len <= owner->byte_len) {
-        /* the same widths at every byte, whatever the structures are called: sharing is exact */
-        uint32_t at = 0;
-        while (at < byte_len && owner_widths[at % owner_size] == widths[at % size]) ++at;
-        if (at == byte_len) return;
-    }
-    if (byte_len > k_own_largest || owner_size == 0 || byte_len > owner->byte_len || g_own_count == k_own_copies) {
-        port_cache_swap_own_refused += 1;
-        return;
-    }
-    /* the cache file's bytes: whole elements of the owner, swapped back (a swap is its own inverse) */
-    uint8_t bytes[k_own_largest + 64];
-    const uint32_t whole = (byte_len + owner_size - 1u) / owner_size * owner_size;
-    memcpy(bytes, ctx->tag_base + off, whole);
-    for (uint32_t at = 0; at < whole;) {
-        const uint32_t width = owner_widths[at % owner_size];
-        if (width == 2) swap16_n(bytes + at, 1);
-        else if (width == 4) swap32_n(bytes + at, 1);
-        else if (width == 8) swap64_n(bytes + at, 1);
-        at += width;
-    }
-    const uint32_t words = (byte_len + 3u) >> 2;
-    if (g_own_words + words > k_own_pool_words) {
-        port_cache_swap_own_refused += 1;
-        return;
-    }
-    uint8_t *copy = (uint8_t *)(g_own_pool + g_own_words);
-    g_own_words += words;
-    s_own_copy &made = g_own_copies[g_own_count++];
-    made.off = off;
-    made.struct_idx = struct_idx;
-    made.count = count;
-    made.data = 0;
-    memcpy(copy, bytes, byte_len);
-    swap_struct_array(ctx, copy, struct_idx, count);
-    if (memcmp(copy, ctx->tag_base + off, byte_len) == 0) {
-        /* no difference (zeros, mostly): the shared bytes serve, and the room is given back if nothing took more */
-        if (copy == (uint8_t *)(g_own_pool + g_own_words - words)) g_own_words -= words;
-        return;
-    }
-    made.data = copy;
-    store_u32(header + 4, ctx->va_base + (uint32_t)(copy - ctx->tag_base));
-    port_cache_swap_own_copies += 1;
-    port_cache_swap_own_bytes += byte_len;
-    if (ctx->stats) ctx->stats->private_blocks += 1;
-}
-#endif
-
 /* A block (header at `header`, host order) overlapping previously claimed data: keep sharing when an identical
  * layout already owns at least `byte_len` bytes starting at `off`; otherwise convert a private copy from BE snapshot. */
 static void privatize_shared_block(
     s_swap_ctx *ctx, uint8_t *header, uint32_t off, uint32_t struct_idx, uint32_t count, uint32_t byte_len)
 {
-#if defined(PORT_XBOX)
-    own_copy_from_owner(ctx, header, off, struct_idx, count, byte_len);
-    return;
-#endif
-    if (!ctx->be_snapshot) return;
     const s_block_owner *owner = owner_slot(ctx, off, 0);
     if (owner && owner->struct_tag != 0 && byte_len <= owner->byte_len &&
         layouts_equivalent(owner->struct_tag - 1u, struct_idx, 0)) {
         return; /* identical layout over >= byte_len at the exact start offset: sharing in place is exact */
     }
+    /* No snapshot (the original Xbox): the big-endian bytes are the owner's converted once more, if it is plain
+     * numbers. That is every case in the retail maps, 5 to 34 blocks of a few bytes in each; left shared, Crow's Nest
+     * and The Storm stopped at a change of zone set (an object reference {0, 16} read as {16, 0}). */
+    uint32_t undo = 0, copy_len = byte_len;
+    if (!ctx->be_snapshot) {
+        uint8_t widths[64];
+        if (!owner || owner->struct_tag == 0 || byte_len > owner->byte_len) return;
+        const uint32_t size = leaf_widths(owner->struct_tag - 1u, widths, sizeof(widths), 0);
+        if (size == 0) return;
+        undo = (byte_len + size - 1u) / size;
+        copy_len = undo * size;
+        /* (most are zeroes, the same bytes as either: those need no memory) */
+        uint8_t trial[64];
+        if (copy_len <= sizeof(trial) && leaf_widths(struct_idx, widths, sizeof(widths), 0) != 0) {
+            memcpy(trial, ctx->tag_base + off, copy_len);
+            swap_struct_array(ctx, trial, owner->struct_tag - 1u, undo);
+            swap_struct_array(ctx, trial, struct_idx, count);
+            if (memcmp(trial, ctx->tag_base + off, byte_len) == 0) return;
+            for (uint32_t i = 0; i < g_private_count; ++i) {
+                const s_private_copy &made = g_private_copies[i];
+                if (made.shared_va == ctx->va_base + off && made.struct_idx == struct_idx && made.count == count) {
+                    store_u32(header + 4, made.va);
+                    return;
+                }
+            }
+        }
+    }
     uint32_t copy_va = 0;
     uint8_t *copy = (uint8_t *)private_copy_alloc(
-        ctx->tag_base, byte_len, ctx->va_base, ctx->va_base + off, struct_idx, count, &copy_va);
+        ctx->tag_base, copy_len, ctx->va_base, ctx->va_base + off, struct_idx, count, &copy_va);
     if (!copy) {
         record_bounds_error(ctx, ctx->va_base + off);
         return;
     }
-    memcpy(copy, ctx->be_snapshot + off, byte_len);
+    memcpy(copy, (ctx->be_snapshot ? ctx->be_snapshot : ctx->tag_base) + off, copy_len);
+    if (undo) swap_struct_array(ctx, copy, owner->struct_tag - 1u, undo);
     /* the block's address in tag space (the host maps tag space at tag_base) */
     store_u32(header + 4, copy_va);
     swap_struct_array(ctx, copy, struct_idx, count);
@@ -1430,7 +1373,7 @@ const s_tag_resource_swap_type *find_resource_type(const void *identifier) {
 
 extern "C" void PORT_MS_ABI port_cache_swap_header(void *header_0x3000) {
     uint8_t *h = (uint8_t *)header_0x3000;
-    if (!h) return;
+    if (!h || port_cache_map_host_order(h)) return;     /* (such a map's header is in host order on disc too) */
 
     swap32_n(h + 0x000, 7);   /* header_signature .. total_tags_size */
     swap16_n(h + 0x13c, 2);   /* scenario_type, flags */
@@ -1503,11 +1446,16 @@ extern "C" int PORT_MS_ABI port_cache_swap_tags(
     if (total_tags_size == 0) return 1;
     /* the copies the last conversion of this buffer made belong to the tags it held */
     if (from_big_endian) release_private_copies(tag_buffer);
-#if defined(PORT_XBOX)
-    if (from_big_endian) own_copies_reset();
-#endif
+    if (from_big_endian && port_cache_map_host_order(hdr)) {
+        port_resource_register_page_index(hdr, tag_buffer);
+        return 1;
+    }
 
+#if defined(PORT_XBOX)
+    size_t visited_bytes = ((size_t)total_tags_size + 31u) >> 5; /* (test_and_mark_visited) */
+#else
     size_t visited_bytes = ((size_t)total_tags_size + 7u) >> 3;
+#endif
     uint8_t *visited = (uint8_t *)scratch_calloc(visited_bytes ? visited_bytes : 1u, 1u);
     if (!visited) { port_cache_swap_failure = __LINE__; return 0; }
 
@@ -1515,7 +1463,7 @@ extern "C" int PORT_MS_ABI port_cache_swap_tags(
     uint8_t *be_snapshot = NULL;
 #if defined(PORT_XBOX)
     /* (h3_v9.py) the original Xbox: no claimed bits and no big-endian snapshot (an eighth of the tag section and
-     * all of it again, which a console does not have while a map loads): shared blocks are converted in place */
+     * all of it again, which a console does not have while a map loads): privatize_shared_block does without */
     if (0) {
 #else
     if (from_big_endian) {

@@ -1,9 +1,11 @@
 /build-pc/
 /build-xbox/
+/build-xbox-rxdk/
 /build/
 /tmp/
 /local/
 /disc/
+/xbox_deploy.env
 live_account*.json
 *.o
 *.obj
@@ -12,4 +14,8 @@ live_account*.json
 __pycache__/
 *.pyc
 port/xbox/tools/*.so
+port/xbox/tools/*.dll
+/port/xbox/programs/
+/port/xbox/lib/
 *.orig
+slopbox_accounts.json*

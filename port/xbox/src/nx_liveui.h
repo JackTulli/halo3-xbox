@@ -1,17 +1,21 @@
 /*
 NX_LIVEUI.H
 
-The console's SlopBox Live screen (nx_liveui.c works it, the renderer's
-xr_liveui.c draws it): signing in, creating an account, adding one from a
-PC, signing out, for each controller. The console has no Guide, so this is
-its sign-in screen: a controller opens it by holding BACK and pressing START,
-and the game opens it when it asks a player to sign in to Xbox Live
-(XShowSigninUI). Its keyboard is also the game's own (XShowKeyboardUI): a
-service tag, a map's or a film's name. While it shows, the game sees idle controllers (XAM's
-dialog rule: port/sdk/xam/xam_ui.h).
+The console's SlopBox Live screen: signing in, creating an account, adding
+one from a PC, signing out, for each controller; the friends list and the
+players met lately, finding a player by name, adding one to the friends,
+inviting one to the party the player is in, and joining theirs by an invite.
+The console has no Guide, so this is its sign-in screen: a controller opens it
+by holding BACK and pressing START, and the game opens it when it asks a
+player to sign in to Xbox Live (XShowSigninUI).
 
-The renderer reads it through a view: a copy of what to draw, taken under
-the screen's lock once a frame.
+nx_liveui.c has the pages and what they do; the game's own menus show them
+(port/xbox/override/extra/guide_menu.cpp: panes of the start menu, dialogs,
+toasts), through a view: a copy of what to show. Only the keyboard is drawn
+over the game (the renderer's xr_liveui.c), as the game's menus have none. It
+is also the game's own (XShowKeyboardUI): a service tag, a map's or a film's
+name. While it shows, the game sees idle controllers (XAM's dialog rule:
+port/sdk/xam/xam_ui.h).
 */
 
 #ifndef NX_LIVEUI_H
@@ -31,6 +35,9 @@ enum
 	NX_LIVEUI_PAGE_WORKING,    /* waiting for the server */
 	NX_LIVEUI_PAGE_IMPORT,     /* account files copied from a PC */
 	NX_LIVEUI_PAGE_REMOVE,     /* forgetting an account: yes or no */
+	NX_LIVEUI_PAGE_FRIENDS,    /* the friends, to invite one to the party */
+	NX_LIVEUI_PAGE_RECENT,     /* the players met lately, for the same and to add one to the friends */
+	NX_LIVEUI_PAGE_FOUND,      /* the players of a name, for the same */
 	NX_LIVEUI_PAGE_MESSAGE     /* a result with one button */
 };
 
@@ -50,15 +57,6 @@ enum
 	NX_LIVEUI_NOTE_INFO,
 	NX_LIVEUI_NOTE_GOOD,
 	NX_LIVEUI_NOTE_ERROR
-};
-
-/* an item's look */
-enum
-{
-	NX_LIVEUI_ITEM_ACTION,       /* a plain choice */
-	NX_LIVEUI_ITEM_ACCOUNT,      /* an account: its gamertag, a picture beside it */
-	NX_LIVEUI_ITEM_DANGER,       /* sign out, remove */
-	NX_LIVEUI_ITEM_PRIMARY       /* the page's main choice */
 };
 
 /* The on-screen keyboard: five rows of ten columns, a key one or more columns
@@ -96,17 +94,19 @@ static const struct nx_liveui_key nx_liveui_keys[] =
 #define NX_LIVEUI_GAMERTAG_MAX 15
 /* and the longest text of the game's (a film's description) */
 #define NX_LIVEUI_TEXT_MAX 127
-/* the most items a page shows at once (more scroll) */
-#define NX_LIVEUI_ITEMS 6
+/* the most items a page has */
+#define NX_LIVEUI_ITEMS 33
 /* the buttons a hint names */
 enum { NX_LIVEUI_BUTTON_A, NX_LIVEUI_BUTTON_B, NX_LIVEUI_BUTTON_X, NX_LIVEUI_BUTTON_Y, NX_LIVEUI_BUTTON_START,
 	NX_LIVEUI_BUTTON_LT };
+/* the keyboard's sounds, the game's menus' (user_interface_sound_effect_types.h, by value) */
+enum { NX_LIVEUI_SOUND_NONE = -1, NX_LIVEUI_SOUND_ERROR, NX_LIVEUI_SOUND_VERTICAL, NX_LIVEUI_SOUND_HORIZONTAL,
+	NX_LIVEUI_SOUND_A, NX_LIVEUI_SOUND_B, NX_LIVEUI_SOUND_X };
 
 struct nx_liveui_item
 {
 	char text[40];
-	char value[40];              /* drawn at the right: "signed in", "E:\", "3 saved" */
-	unsigned char kind;          /* NX_LIVEUI_ITEM_ */
+	char value[40];              /* at the right: "signed in", "E:\", "online" */
 	unsigned char enabled;
 };
 
@@ -119,40 +119,39 @@ struct nx_liveui_hint
 struct nx_liveui_view
 {
 	int showing;                 /* the screen is up */
-	unsigned long shown_ms;      /* since it opened (it fades in) */
-	unsigned long page_ms;       /* since the page changed (its contents slide in) */
-	unsigned long now_ms;
-	unsigned long player;        /* 1 to 4 */
+	int asked;                   /* it is only the keyboard, for a text the game asks for */
+	unsigned long now_ms, shown_ms; /* shown_ms: since the page changed */
+	unsigned long user;          /* the controller, from 0 */
 	int page;
 	char title[48];
 	char subtitle[96];
-	int status;                  /* NX_LIVEUI_STATUS_ */
-	char gamertag[32];           /* signed in or signing in as */
-	char server[48];
-	char notice[200];
+	char notice[232];
 	int notice_kind;             /* NX_LIVEUI_NOTE_ */
-	int item_count, selection, first_item;
+	int item_count, selection;
 	struct nx_liveui_item items[NX_LIVEUI_ITEMS];
-	int more_above, more_below;
+	int hint_count;
+	struct nx_liveui_hint hints[5];
 	/* the keyboard */
 	char entry[NX_LIVEUI_TEXT_MAX + 1];
 	int limit;                   /* the most characters it may have */
-	int asked;                   /* the game asks for it: no gamertag */
 	int marked;                  /* the whole text is marked: the next character takes its place */
 	int caps;
 	int key;                     /* the chosen key: its index in nx_liveui_keys */
-	/* waiting */
-	char working[96];
-	int hint_count;
-	struct nx_liveui_hint hints[5];
-	/* a note in the corner while the screen is not up ("Signed in to SlopBox Live as ...") */
-	char toast[96];
-	int toast_kind;
-	unsigned long toast_ms;      /* since it came */
 };
 
-/* the view to draw now; 1 when something shows (the screen or a note) */
+/* what to show now; 1 while the screen is up (and view->showing) */
 int nx_liveui_view(struct nx_liveui_view *view);
+/* the keyboard is up (for the renderer, before it takes a view) */
+int guide_showing(void);
+/* the game's menus: on this page (nothing happens when another shows by now) the player went to an item; pressed A, B
+or X on it; left the start menu */
+void nx_liveui_select(int page, int index);
+void nx_liveui_press(int page, int index, int button);
+void nx_liveui_closed(void);
+/* a note to show while the screen is not up ("Signed in to SlopBox Live as ..."), once: 1 and its text */
+int nx_liveui_take_toast(char *text, unsigned long size);
+/* the keyboard's next sound, NX_LIVEUI_SOUND_NONE when there is none */
+int nx_liveui_take_sound(void);
 
 /* XShowSigninUI asked for an Xbox Live sign-in (only Live profiles): the
 screen opens for that controller. 1 when it opened. */

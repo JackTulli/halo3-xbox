@@ -9,8 +9,8 @@ of a level's own colour textures are linear; Guardian 23 of 36, Valhalla 38 of 5
 
 This module takes such textures to the display's terms as the converter writes them (each colour channel to the power
 1 / 2.2; alpha as it stands) and marks them xRGB (curve 1), by which the renderer knows their colours are the
-display's. Only plain 2D textures that are no pair's, whose bitmap's usage is a diffuse map (0) or a detail map (4),
-whose alpha is a channel of its own. A detail map then needs nothing more: the Xbox 360 multiplies a detail map by
+display's. Only plain 2D textures that are no pair's, whose bitmap's usage is a diffuse map (0), a detail map (4) or a self-illumination
+map (5), whose alpha is a channel of its own. A detail map then needs nothing more: the Xbox 360 multiplies a detail map by
 4.59479 (2 to the power 2.2) in linear light, which in the display's terms is (d * 4.59479)^(1 / 2.2) = 2 * d^(1 / 2.2)
 for a linear one, the renderer's "twice the detail map" (render_mesh.cpp), as it already is for an xRGB one.
 
@@ -29,7 +29,7 @@ import h3x_fast
 
 GAMMA = 1.0 / 2.2
 TABLE = [int(round(255.0 * (v / 255.0) ** GAMMA)) for v in range(256)]
-COLOUR_USAGES = (0, 4)      # bitmap usage: diffuse map, detail map
+COLOUR_USAGES = (0, 4, 5)   # bitmap usage: diffuse map, detail map, self-illumination map
 EFFECT_PREFIXES = ("fx\\", "effects\\", "shaders\\default_bitmaps\\", "ui\\")   # tag names left as they are
 
 
@@ -44,48 +44,30 @@ def usage_of(m, t):
 def mark(m, textures, options, log):
     """Sets t.to_display on every texture this converts (--linear-colours display), False on the rest."""
     import h3x_native     # (not at the top: h3x_native imports this module)
-    for t in textures:
-        t.to_display = False
+    import h3x_policy
     if getattr(options, "linear_colours", "retail") != "display" or getattr(options, "layout", "") != "console":
         return 0
+    # (what a glow is multiplied by is a surface's colour wherever its tag lies: port_xbox_glows)
+    glows = {tag for tag, uses in h3x_policy.material_uses(m.path).items() if all(
+        kind == "glow" or name.startswith(("overlay_", "self_illum_")) and kind == "glow_mask" for kind, name, _ in uses)}
+
     def qualifies(t):
         if t.pair_index is not None or t.type != 0 or curve_of(m, t) != 3 or usage_of(m, t) not in COLOUR_USAGES:
             return False
         # (effects stay as they are: particles, gradients, lens flares and decals mostly add light, where the gamma
         # makes them brighter rather than right; the surfaces' colours are in levels\, objects\ and the like)
-        if (t.tag_name or "").lower().startswith(EFFECT_PREFIXES):
+        if t.tag not in glows and (t.tag_name or "").lower().startswith(EFFECT_PREFIXES):
             return False
         c = h3x_native.channels(t.d3d_format)
         return c is not None and c[3] not in c[:3]
 
-    # A map's bitmaps share identical bitmap_data records (High Ground: 188 records held by two to eight bitmaps,
-    # a level's colour map with a decal's or an effect's): the curve byte this writes is the record's, so a record is
-    # taken to the display's terms only if every bitmap holding it qualifies
-    holders = {}
+    # A map's bitmaps share identical bitmap_data records (The Covenant's ground colours with its blend maps); their
+    # texels are each their own. The curve byte written is the record's, and so a blend map's or an effect's too: the
+    # renderer asks it of detail maps alone (render_mesh.cpp, two_detail).
+    count = 0
     for t in textures:
-        holders.setdefault(t.data_at, []).append(t)
-    count = held = 0
-    also = []
-    for members in holders.values():
-        answers = [qualifies(t) for t in members]
-        if all(answers):
-            for t in members:
-                t.to_display = True
-                count += 1
-        elif any(answers):
-            for t, answer in zip(members, answers):
-                # (build 96, --display-also) taken to the display's terms though its record is shared: the record's
-                # curve stays linear (Sandtrap's sand shares its record with two blend maps)
-                if answer and matches(t, getattr(options, "display_also", None)):
-                    t.to_display = t.display_shared = True
-                    also.append(t.tag_name.split(chr(92))[-1])
-                elif answer:
-                    held += 1
-    if also:
-        log("--display-also: to the display's terms, their shared bitmap_data left marked linear: " + ", ".join(also))
-    if held:
-        log(f"--linear-colours display: {held} linear colour textures left as they are: their bitmap_data is shared "
-            "with a bitmap that stays linear (an effect's, a height map's)")
+        t.to_display = qualifies(t)
+        count += t.to_display
     log(f"--linear-colours display: {count} linear colour textures (diffuse and detail maps) to the display's terms")
     return count
 

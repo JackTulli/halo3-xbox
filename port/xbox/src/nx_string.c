@@ -20,6 +20,7 @@ clears it again there.
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 typedef uint32_t __attribute__((__may_alias__, __aligned__(1))) unaligned_word;
 
@@ -74,7 +75,9 @@ static inline __attribute__((always_inline)) void copy_apart(void *to, const voi
 		/* the first 16 bytes, then from the destination's next 16-byte
 		boundary 64 and 16 at a time, then the last 16 bytes. The Pentium III
 		fetches nothing ahead by itself: a large copy asks for the lines it
-		comes to (a prefetch of an address that is not there does nothing). */
+		comes to (a prefetch of an address that is not there does nothing), past
+		the second-level cache: it is 128 KB, and the frame's indices alone are
+		600 on their way to the push buffer. */
 		const size_t head = 16 - ((uintptr_t)to & 15);
 		char *last_to = (char *)to + size - 16;
 		const char *last_from = (const char *)from + size - 16;
@@ -92,8 +95,8 @@ static inline __attribute__((always_inline)) void copy_apart(void *to, const voi
 		if (blocks)
 			__asm__ __volatile__(
 				"1:\n\t"
-				"prefetcht0 256(%1)\n\t"
-				"prefetcht0 288(%1)\n\t"
+				"prefetchnta 256(%1)\n\t"
+				"prefetchnta 288(%1)\n\t"
 				"movups (%1), %%xmm0\n\t"
 				"movups 16(%1), %%xmm1\n\t"
 				"movups 32(%1), %%xmm2\n\t"
@@ -127,11 +130,10 @@ static inline __attribute__((always_inline)) void copy_apart(void *to, const voi
 fastest for large blocks (nx_copy_pages) */
 static int large_by_string;
 
+/* These three stand in front of the C library's (the RXDK's are plain string instructions; the program's own object
+files come first at the link). */
 void *memcpy(void *destination, const void *source, size_t size)
 {
-	void *to = destination;
-	const void *from = source;
-
 	/* a few bytes (most of the game's copies: vectors, small structures):
 	plain moves, which cost less than the string instructions' start-up
 	(the compiler makes no call of these loops: -fno-builtin) */
@@ -140,69 +142,122 @@ void *memcpy(void *destination, const void *source, size_t size)
 		unsigned char *d = destination;
 		const unsigned char *s = source;
 
+		if (d - s > 0 && (size_t)(d - s) < size)
+			return memmove(destination, source, size);
 		for (; size >= 4; size -= 4, d += 4, s += 4)
 			*(unaligned_word *)d = *(const unaligned_word *)s;
 		for (; size; size--)
 			*d++ = *s++;
 		return destination;
 	}
-	/* Only in a thread's own context, and only blocks that do not overlap:
-	overlapping ones (memmove's downward moves come through here) keep the
-	order below. */
-	if (size >= 1024 && large_by_string && !(((uintptr_t)to | (uintptr_t)from) & 3))
+	/* (the library's memcpy takes overlapping blocks as its memmove does; and the vector registers are a thread's own) */
+	if ((uintptr_t)destination - (uintptr_t)source < size || (uintptr_t)source - (uintptr_t)destination < size ||
+		!NX_STRING_VECTORS_ALLOWED())
+		return memmove(destination, source, size);
+	if (size >= 1024 && large_by_string && !(((uintptr_t)destination | (uintptr_t)source) & 3))
 	{
+		void *to = destination;
 		size_t words = size >> 2;
 
 		size &= 3;
-		__asm__ __volatile__("rep movsl" : "+D"(to), "+S"(from), "+c"(words) : : "memory");
-		__asm__ __volatile__("rep movsb" : "+D"(to), "+S"(from), "+c"(size) : : "memory");
+		__asm__ __volatile__("rep movsl" : "+D"(to), "+S"(source), "+c"(words) : : "memory");
+		__asm__ __volatile__("rep movsb" : "+D"(to), "+S"(source), "+c"(size) : : "memory");
 		return destination;
 	}
-	if ((uintptr_t)to - (uintptr_t)from >= size && (uintptr_t)from - (uintptr_t)to >= size && NX_STRING_VECTORS_ALLOWED())
-	{
-		copy_apart(to, from, size);
-		return destination;
-	}
-	/* A large block: 64 bytes a pass through four vector registers, the
-	destination aligned. */
-	if (size >= 512 && NX_STRING_VECTORS_ALLOWED())
-	{
-		size_t head = (0u - (uintptr_t)to) & 15, blocks;
+	copy_apart(destination, source, size);
+	return destination;
+}
 
-		size -= head;
-		__asm__ __volatile__("rep movsb" : "+D"(to), "+S"(from), "+c"(head) : : "memory");
-		blocks = size >> 6;
-		size &= 63;
-		__asm__ __volatile__(
-			"1:\n\t"
-			"movups (%1), %%xmm0\n\t"
-			"movups 16(%1), %%xmm1\n\t"
-			"movups 32(%1), %%xmm2\n\t"
-			"movups 48(%1), %%xmm3\n\t"
-			"movaps %%xmm0, (%0)\n\t"
-			"movaps %%xmm1, 16(%0)\n\t"
-			"movaps %%xmm2, 32(%0)\n\t"
-			"movaps %%xmm3, 48(%0)\n\t"
-			"addl $64, %1\n\t"
-			"addl $64, %0\n\t"
-			"decl %2\n\t"
-			"jnz 1b\n\t"
-			: "+r"(to), "+r"(from), "+r"(blocks) : : "xmm0", "xmm1", "xmm2", "xmm3", "memory", "cc");
-	}
-	if (size >= 16)
+void *memset(void *destination, int value, size_t size)
+{
+	void *to = destination;
+	uint32_t pattern = (uint32_t)(unsigned char)value * 0x01010101u;
+
+	if (size < 16)
 	{
-		/* bytes up to an aligned destination, then words */
+		unsigned char *d = destination;
+
+		for (; size >= 4; size -= 4, d += 4)
+			*(unaligned_word *)d = pattern;
+		for (; size; size--)
+			*d++ = (unsigned char)pattern;
+		return destination;
+	}
+	/* (build 94) as copy_apart: the first 16 bytes, whole blocks from the next
+	boundary, the last 16 bytes; no string instruction */
+	if (NX_STRING_VECTORS_ALLOWED())
+	{
+		char *last = (char *)to + size - 16;
+		size_t blocks, sixteens;
+		four_floats four;
+
+		if (pattern)
+			__asm__ __volatile__(
+				"movss %1, %0\n\t"
+				"shufps $0, %0, %0\n\t"
+				: "=x"(four) : "m"(pattern));
+		else
+			__asm__ __volatile__("xorps %0, %0\n\t" : "=x"(four));
+		__asm__ __volatile__("movups %1, (%0)\n\t" : : "r"(to), "x"(four) : "memory");
+		if (size > 32)
+		{
+			const size_t head = 16 - ((uintptr_t)to & 15);
+
+			to = (char *)to + head;
+			size -= head;
+			blocks = size >> 6;
+			sixteens = (size & 63) >> 4;
+			if (blocks)
+				__asm__ __volatile__(
+					"1:\n\t"
+					"movaps %2, (%0)\n\t"
+					"movaps %2, 16(%0)\n\t"
+					"movaps %2, 32(%0)\n\t"
+					"movaps %2, 48(%0)\n\t"
+					"addl $64, %0\n\t"
+					"decl %1\n\t"
+					"jnz 1b\n\t"
+					: "+r"(to), "+r"(blocks) : "x"(four) : "memory", "cc");
+			for (; sixteens; sixteens--)
+			{
+				__asm__ __volatile__("movaps %1, (%0)\n\t" : : "r"(to), "x"(four) : "memory");
+				to = (char *)to + 16;
+			}
+		}
+		__asm__ __volatile__("movups %1, (%0)\n\t" : : "r"(last), "x"(four) : "memory");
+		return destination;
+	}
+	{
 		size_t head = (0u - (uintptr_t)to) & 3;
 		size_t words;
 
 		size -= head;
 		words = size >> 2;
 		size &= 3;
-		__asm__ __volatile__("rep movsb" : "+D"(to), "+S"(from), "+c"(head) : : "memory");
-		__asm__ __volatile__("rep movsl" : "+D"(to), "+S"(from), "+c"(words) : : "memory");
+		__asm__ __volatile__("rep stosb" : "+D"(to), "+c"(head) : "a"(pattern) : "memory");
+		__asm__ __volatile__("rep stosl" : "+D"(to), "+c"(words) : "a"(pattern) : "memory");
 	}
-	__asm__ __volatile__("rep movsb" : "+D"(to), "+S"(from), "+c"(size) : : "memory");
+	__asm__ __volatile__("rep stosb" : "+D"(to), "+c"(size) : "a"(pattern) : "memory");
 	return destination;
+}
+
+int memcmp(const void *first, const void *second, size_t size)
+{
+	const unsigned char *a = first;
+	const unsigned char *b = second;
+
+	while (size >= 4 && *(const unaligned_word *)a == *(const unaligned_word *)b)
+	{
+		a += 4;
+		b += 4;
+		size -= 4;
+	}
+	for (; size; size--, a++, b++)
+	{
+		if (*a != *b)
+			return *a - *b;
+	}
+	return 0;
 }
 
 /* (build 94) Whole pages (nx_kernel.c, xbox_mirror_copy: some hundreds of
@@ -316,292 +371,3 @@ void nx_copy_pages(void *destination, const void *source, unsigned long size)
 	}
 }
 
-void *memmove(void *destination, const void *source, size_t size)
-{
-	unsigned char *to = destination;
-	const unsigned char *from = source;
-
-	if (to == from || size == 0)
-		return destination;
-	if (to < from || to >= from + size)
-		return memcpy(destination, source, size);
-	/* (build 94) up to 64 bytes: all of it read before any of it is written */
-	if (size >= 16 && size <= 64 && NX_STRING_VECTORS_ALLOWED())
-	{
-		copy_apart(to, from, size);
-		return destination;
-	}
-	/* the destination overlaps the source from above: backwards, the odd
-	bytes at the end first, then words down to the start */
-	{
-		unsigned char *last_to = to + size - 1;
-		const unsigned char *last_from = from + size - 1;
-		size_t tail = size & 3;
-		size_t words = size >> 2;
-
-		__asm__ __volatile__(
-			"std\n\t"
-			"rep movsb\n\t"
-			"subl $3, %%esi\n\t"
-			"subl $3, %%edi\n\t"
-			"movl %3, %%ecx\n\t"
-			"rep movsl\n\t"
-			"cld"
-			: "+D"(last_to), "+S"(last_from), "+c"(tail)
-			: "r"(words)
-			: "memory", "cc");
-	}
-	return destination;
-}
-
-static inline __attribute__((always_inline)) void *fill_memory(void *destination, int value, size_t size)
-{
-	void *to = destination;
-	uint32_t pattern = (uint32_t)(unsigned char)value * 0x01010101u;
-
-	if (size < 16)
-	{
-		unsigned char *d = destination;
-
-		for (; size >= 4; size -= 4, d += 4)
-			*(unaligned_word *)d = pattern;
-		for (; size; size--)
-			*d++ = (unsigned char)pattern;
-		return destination;
-	}
-	/* (build 94) as copy_apart: the first 16 bytes, whole blocks from the next
-	boundary, the last 16 bytes; no string instruction */
-	if (NX_STRING_VECTORS_ALLOWED())
-	{
-		char *last = (char *)to + size - 16;
-		size_t blocks, sixteens;
-		four_floats four;
-
-		if (pattern)
-			__asm__ __volatile__(
-				"movss %1, %0\n\t"
-				"shufps $0, %0, %0\n\t"
-				: "=x"(four) : "m"(pattern));
-		else
-			__asm__ __volatile__("xorps %0, %0\n\t" : "=x"(four));
-		__asm__ __volatile__("movups %1, (%0)\n\t" : : "r"(to), "x"(four) : "memory");
-		if (size > 32)
-		{
-			const size_t head = 16 - ((uintptr_t)to & 15);
-
-			to = (char *)to + head;
-			size -= head;
-			blocks = size >> 6;
-			sixteens = (size & 63) >> 4;
-			if (blocks)
-				__asm__ __volatile__(
-					"1:\n\t"
-					"movaps %2, (%0)\n\t"
-					"movaps %2, 16(%0)\n\t"
-					"movaps %2, 32(%0)\n\t"
-					"movaps %2, 48(%0)\n\t"
-					"addl $64, %0\n\t"
-					"decl %1\n\t"
-					"jnz 1b\n\t"
-					: "+r"(to), "+r"(blocks) : "x"(four) : "memory", "cc");
-			for (; sixteens; sixteens--)
-			{
-				__asm__ __volatile__("movaps %1, (%0)\n\t" : : "r"(to), "x"(four) : "memory");
-				to = (char *)to + 16;
-			}
-		}
-		__asm__ __volatile__("movups %1, (%0)\n\t" : : "r"(last), "x"(four) : "memory");
-		return destination;
-	}
-	{
-		size_t head = (0u - (uintptr_t)to) & 3;
-		size_t words;
-
-		size -= head;
-		words = size >> 2;
-		size &= 3;
-		__asm__ __volatile__("rep stosb" : "+D"(to), "+c"(head) : "a"(pattern) : "memory");
-		__asm__ __volatile__("rep stosl" : "+D"(to), "+c"(words) : "a"(pattern) : "memory");
-	}
-	__asm__ __volatile__("rep stosb" : "+D"(to), "+c"(size) : "a"(pattern) : "memory");
-	return destination;
-}
-
-/* (build 99, nx_demand.c) zeros over the game's own zeroed data: a page of it that nothing has touched yet is zeros
-and takes no memory, and is left so. (The game clears its large tables at the start, used or not: 1.7 to 2.4 MB.) */
-extern unsigned long xbox_demand_begin, xbox_demand_size;
-extern int xbox_demand_absent(unsigned long address);
-#define CLEAR_PAGES_FROM 512UL
-
-static __attribute__((noinline)) void *clear_pages(void *destination, size_t size)
-{
-	unsigned long at = (unsigned long)destination;
-	const unsigned long end = at + size;
-
-	while (at < end)
-	{
-		const unsigned long next = (at & ~4095UL) + 4096UL;
-		const unsigned long to = next < end ? next : end;
-
-		/* (a part of a page as well: what is not there is zeros throughout) */
-		if (!xbox_demand_absent(at))
-			fill_memory((void *)at, 0, to - at);
-		at = to;
-	}
-	return destination;
-}
-
-void *memset(void *destination, int value, size_t size)
-{
-	if (size >= CLEAR_PAGES_FROM && !(unsigned char)value && (unsigned long)destination - xbox_demand_begin < xbox_demand_size)
-		return clear_pages(destination, size);
-	return fill_memory(destination, value, size);
-}
-
-int memcmp(const void *first, const void *second, size_t size)
-{
-	const unsigned char *a = first;
-	const unsigned char *b = second;
-
-	/* (build 99) sixteen bytes a step while they are the same */
-	while (size >= 16 && !((((const unaligned_word *)a)[0] ^ ((const unaligned_word *)b)[0]) |
-		(((const unaligned_word *)a)[1] ^ ((const unaligned_word *)b)[1]) |
-		(((const unaligned_word *)a)[2] ^ ((const unaligned_word *)b)[2]) |
-		(((const unaligned_word *)a)[3] ^ ((const unaligned_word *)b)[3])))
-	{
-		a += 16;
-		b += 16;
-		size -= 16;
-	}
-	while (size >= 4 && *(const unaligned_word *)a == *(const unaligned_word *)b)
-	{
-		a += 4;
-		b += 4;
-		size -= 4;
-	}
-	for (; size; size--, a++, b++)
-	{
-		if (*a != *b)
-			return *a - *b;
-	}
-	return 0;
-}
-
-/* strncpy: the string's bytes up to its end or the size, and zeros to the
-size, as PDCLib's (which moves a byte per loop pass, the zeros too: the game
-copies names into fixed buffers of a few hundred bytes every frame) */
-char *strncpy(char *restrict destination, const char *restrict source, size_t size)
-{
-	size_t length = 0;
-
-	while (length < size && source[length])
-		length++;
-	memcpy(destination, source, length);
-	if (length < size)
-		memset(destination + length, 0, size - length);
-	return destination;
-}
-
-/* qsort: nxdk's (PDCLib's, after Raymond Gardner's), step for step, so that
-elements that compare equal end in the same order as before; only its swap
-of two elements, which PDCLib does a byte per loop pass, moves words when the
-elements are whole words apart and aligned (the game's sorts are of indices,
-pointers and structures of words). */
-static void swap_elements(char *i, char *j, size_t size)
-{
-	if (!(((uintptr_t)i | (uintptr_t)j | size) & 3))
-	{
-		uint32_t *a = (uint32_t *)i, *b = (uint32_t *)j, t;
-
-		for (size >>= 2; size; size--, a++, b++)
-		{
-			t = *a;
-			*a = *b;
-			*b = t;
-		}
-		return;
-	}
-	/* (PDCLib's loop: a zero size swaps one byte) */
-	do
-	{
-		const char t = *i;
-
-		*i++ = *j;
-		*j++ = t;
-	} while (--size);
-}
-
-void qsort(void *base, size_t nmemb, size_t size, int (*compar)(const void *, const void *))
-{
-	char *i, *j;
-	const size_t thresh = 7 * size;
-	char *base_ = (char *)base;
-	char *limit = base_ + nmemb * size;
-	/* (fast78) not zeroed: a pair is read (stackptr != stack) only after it was pushed */
-	char *stack[64] __attribute__((uninitialized)), **stackptr = stack;
-
-	for (;;)
-	{
-		if ((size_t)(limit - base_) > thresh)
-		{
-			i = base_ + size;
-			j = limit - size;
-			swap_elements((((size_t)(limit - base_) / size) / 2) * size + base_, base_, size);
-			if (compar(i, j) > 0)
-				swap_elements(i, j, size);
-			if (compar(base_, j) > 0)
-				swap_elements(base_, j, size);
-			if (compar(i, base_) > 0)
-				swap_elements(i, base_, size);
-			for (;;)
-			{
-				/* (qsort_bounds.py) both scans bounded, as MSVC's are: an inconsistent comparison (the AI's prop sort
-				answers "after" for equal weights, even for an element against itself) gives no sentinels */
-				do
-					i += size;
-				while (i < limit && compar(i, base_) < 0);
-				do
-					j -= size;
-				while (j > base_ && compar(j, base_) > 0);
-				if (i > j)
-					break;
-				swap_elements(i, j, size);
-			}
-			swap_elements(base_, j, size);
-			if (j - base_ > limit - i)
-			{
-				stackptr[0] = base_;
-				stackptr[1] = j;
-				stackptr += 2;
-				base_ = i;
-			}
-			else
-			{
-				stackptr[0] = i;
-				stackptr[1] = limit;
-				stackptr += 2;
-				limit = j;
-			}
-		}
-		else
-		{
-			for (j = base_, i = j + size; i < limit; j = i, i += size)
-			{
-				for (; compar(j, j + size) > 0; j -= size)
-				{
-					swap_elements(j, j + size, size);
-					if (j == base_)
-						break;
-				}
-			}
-			if (stackptr != stack)
-			{
-				stackptr -= 2;
-				base_ = stackptr[0];
-				limit = stackptr[1];
-			}
-			else
-				break;
-		}
-	}
-}

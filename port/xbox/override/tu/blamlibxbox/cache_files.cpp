@@ -43,15 +43,18 @@ extern "C" unsigned long xbox_pager_scratch(void *begin, unsigned long size);
 // (h3_v9.py) why the last conversion of the tags failed (port/data/cache_swap.cpp)
 extern "C" volatile unsigned int port_cache_swap_failure;
 extern "C" volatile unsigned int port_cache_swap_last_header_va, port_cache_swap_last_size, port_cache_swap_last_base;
-// (build 101) blocks whose bytes another block of a different layout had already turned: how many got a copy of their own
-extern "C" volatile unsigned int port_cache_swap_own_copies, port_cache_swap_own_bytes;
 // (with the tags' paging, only the part of that room that is memory while the tags load: port/xbox/src/nx_pager.c)
 extern "C" unsigned long xbox_pager_scratch(void *begin, unsigned long size);
+extern "C" int xbox_pager_load_paged(void);
 extern "C" void xbox_tags_do_not_fit(unsigned long tags, unsigned long room);
 // (large_scratch_patch.py) the large paging on a console of 128 MB (HALO3_XBOX_LARGE_PAGING=1): the tags load in the
 // top of the pool's memory as on 64 MB, and a campaign level's tables (4.8 MB of visited bits for Sierra 117's 38 MB
 // of tags) are more than the heap has
 extern "C" int xbox_pager_large_active(void);
+extern "C" unsigned long long nx_microseconds(void);
+extern "C" void nx_log_quiet(const char *text);
+// (port/data/resource_swap.h) a map the converter put in this processor's byte order already (tools/h3x_order.py)
+extern "C" int port_cache_map_host_order(const void *header);
 static __forceinline bool xbox_cache_file_tags_to_host(const s_cache_file_header *header, void *tag_buffer)
 {
     if (xbox_memory_small() || xbox_pager_large_active())
@@ -59,8 +62,17 @@ static __forceinline bool xbox_cache_file_tags_to_host(const s_cache_file_header
         c_basic_buffer<void> spare = physical_memory_current_stage_buffer();
         port_cache_swap_set_scratch(spare.m_address, (unsigned int)xbox_pager_scratch(spare.m_address, (unsigned long)spare.m_size));
     }
+    const unsigned long long from = nx_microseconds();
     bool result = cache_file_tags_to_host(header, tag_buffer);
     port_cache_swap_set_scratch(0, 0);
+    {
+        // (what the maps' Xbox 360 byte order costs a load: the pages' share is xbox_page_swap's)
+        char text[96];
+        csnzprintf(text, sizeof(text), port_cache_map_host_order(header) ?
+            "halo3-xbox: byte order: the map is in the console's (%lu ms to list its pages)\n" :
+            "halo3-xbox: byte order: the tags turned round in %lu ms\n", (unsigned long)((nx_microseconds() - from) / 1000));
+        nx_log_quiet(text);
+    }
     return result;
 }
 #include "scenario/scenario_tag.h"
@@ -359,6 +371,8 @@ static __forceinline void cache_files_dispose_all_tags(s_cache_file_tags_header 
     }
 }
 extern "C" void xbox_sound_map_loaded(const char *name);
+extern "C" unsigned long xbox_sound_kept_bytes(const char *name);
+extern "C" void xbox_sound_kept_given(void *block, unsigned long bytes);
 // @address 0x1a17e8 scenario_tags_unload
 extern "C" void scenario_tags_unload(void)
 {
@@ -589,6 +603,7 @@ extern "C" void xbox_tags_log(const char *step, unsigned long a, unsigned long b
 extern "C" void xbox_census_tags(const void *begin, unsigned long size, const char *path);
 extern "C" int xbox_pager_tags_placed(void *tags, unsigned long size, void *free_begin, const char *path);
 extern "C" unsigned long xbox_pager_tags_converted(void);
+extern "C" void xbox_pager_copies_map(const unsigned char *header);
 // (fixcheck.py) the resources' fix-up lists in tag memory checked (tag_resource_cache_paging.cpp)
 extern "C" void xbox_fixup_check(const char *when);
 extern "C" void xbox_pager_filler(void *block, unsigned long size);
@@ -827,8 +842,14 @@ bool scenario_tags_load(const char *scenario_path)
             if (success)
             {
                 loading_basic_progress_phase_begin(1, (unsigned int)cache_file_round_up_read_size(cache_file_globals_get_header()->total_tags_size));
-                success = cache_file_blocking_read(2, cache_file_globals_get_header()->tags_offset,
-                    cache_file_round_up_read_size(cache_file_globals_get_header()->total_tags_size), g_cache_file_globals.tag_cache_base_address);
+                // (a map with more tags than the console's memory, Sierra 117: a piece at a time, each kept in memory while
+                // the drive writes it and then the pager's to put away: nx_pager.c load_paged)
+                const long tags_read_size = (long)cache_file_round_up_read_size(cache_file_globals_get_header()->total_tags_size);
+                const long tags_piece = xbox_pager_load_paged() ? 0x100000 : tags_read_size;
+                for (long at = 0; success && at < tags_read_size; at += tags_piece)
+                    success = cache_file_blocking_read(2, cache_file_globals_get_header()->tags_offset + at,
+                        tags_read_size - at < tags_piece ? tags_read_size - at : tags_piece,
+                        (char *)g_cache_file_globals.tag_cache_base_address + at);
                 loading_basic_progress_phase_end();
                 xbox_tags_log("the tags read: ok, first word", (unsigned long)success,
                     *(const unsigned long *)g_cache_file_globals.tag_cache_base_address);
@@ -923,6 +944,7 @@ bool scenario_tags_load(const char *scenario_path)
             // language pack and the page cache come from memory.
             if (success)
             {
+                xbox_pager_copies_map((const unsigned char *)cache_file_globals_get_header());
                 unsigned long filler = xbox_pager_tags_converted();
                 if (filler)
                     xbox_pager_filler(_physical_memory_malloc((memory_stage)5, (const char *)0, (long)filler, 4,
@@ -936,8 +958,6 @@ bool scenario_tags_load(const char *scenario_path)
                 success = success && tags_header->instance_count > 0;
                 success = success && tags_header->signature == 'tags';
                 xbox_tags_log("the tags' header: address, ok", (unsigned long)tags_header, (unsigned long)success);
-                xbox_tags_log("blocks that share their bytes with another layout, given a copy: number, bytes",
-                    port_cache_swap_own_copies, port_cache_swap_own_bytes);
                 if (success)
                     g_cache_file_globals.tags_header = tags_header;
             }
@@ -971,7 +991,12 @@ bool scenario_tags_load(const char *scenario_path)
     if (success)
         xbox_census_tags(g_cache_file_globals.tag_cache_base_address,
             (unsigned long)cache_file_globals_get_header()->total_tags_size, scenario_path);
-    // the map's sound bank beside it (port/xbox/src/xbox_sound.c)
+    // the map's sound bank beside it (port/xbox/src/xbox_sound.c), and on a console of 128 MB memory to keep it in
+    {
+        const unsigned long kept = success ? xbox_sound_kept_bytes(g_cache_file_globals.header.name) : 0;
+        xbox_sound_kept_given(kept ? _physical_memory_malloc((memory_stage)5, (const char *)0, (long)kept, 0,
+            (const char *)0, -1) : 0, kept);
+    }
     xbox_sound_map_loaded(success ? g_cache_file_globals.header.name : 0);
     // the page census (port/xbox/src/nx_pager.c, HALO3_XBOX_PAGE_CENSUS): which of the tags' pages the game touches
     if (success)

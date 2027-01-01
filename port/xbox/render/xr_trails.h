@@ -1,67 +1,75 @@
 /*
 XR_TRAILS.H
 
-(Build 110) Halo 3's other effects that lived on the Xbox 360's GPU, which nothing drew here: trails (a 'cntl': what
-falls burning, a rocket's or a plasma bolt's tail, wingtips), beams (a 'beam': a cannon's, the Ark's light, sentinels) and
-light volumes (a 'ltvl': the glow of a plasma bolt, headlights, engines, gravity lifts). The game still decides where
-each is and what its tags say of it (the hooks at the end of port/xbox/override/tu/blamlibxbox/contrails.cpp); here each
-becomes a strip that faces the eye, in the sprites' vertices, program and combiners. Included by xr_particles.c.
+Trails ('cntl': what falls burning, a rocket's or a plasma bolt's tail, wingtips), beams ('beam': a cannon's, the Ark's
+light, sentinels) and light volumes ('ltvl': a plasma bolt's glow, headlights, engines, gravity lifts). The Xbox 360 moved
+and drew them on its GPU; here the game hands them over (the hook at the end of
+port/xbox/override/tu/blamlibxbox/contrails.cpp) and each becomes quads among the sprites' vertices, drawn as sprites are.
+Included by xr_particles.c.
 
-A trail's points are kept here and age here. A light volume was a row of glowing sprites along its way: here one strip
-with a round end at each side, as bright as the row was together.
+The shapes and the numbers are the engine's shaders' (contrail_render.hlsl, contrail_update.hlsl, beam.fx,
+light_volume.fx). A trail's points are kept and moved here, as the memory export kept them there. A light volume is a row
+of round sprites whose alpha its shader divides by how many lie over each other, so that it is as bright from every side
+and at any density: the row drawn here is as thin as that allows.
 
-HALO3_XBOX_STRIPS=0: none, as before; HALO3_XBOX_STRIPS_DEBUG=1: each new look in the log.
+HALO3_XBOX_STRIPS=0: none; HALO3_XBOX_PARTICLES_DEBUG=1 logs each new look.
 */
 
-#define STRIP_LOOKS 48
-#define STRIP_TRAILS 96
-#define STRIP_POINTS 768
-#define STRIP_RUNS 224
+#define STRIP_LOOKS 24
+#define STRIP_TRAILS 64
 #define STRIP_KNOTS 28                  /* the points one trail is drawn through, at most */
+#define STRIP_SIDES 8                   /* ponytail: a tube of more sides is drawn with these */
+#define STRIP_VOLUME_SPRITES 16
+#define STRIP_VOLUME_OVERDRAW 3.0f      /* sprites over each other along a light volume: enough for no beads to show */
 
 struct strip_point
 {
 	unsigned char alive, temporary;
-	short trail;
-	short previous;
+	short trail, previous;
 	unsigned short serial, previous_serial;
 	float position[3], velocity[3];
-	float age, inverse_lifespan;
-	float length, size, start;
+	float age, inverse_lifespan, length;
 	float color[4];
+};
+
+struct strip_trail
+{
+	unsigned long key, used_frame;
+	short look, last;
+	unsigned short last_serial;
+	float alpha, intensity, offset[2];
+};
+
+struct strip_look
+{
+	unsigned long key, used_frame;
+	struct xr_game_strip_look data;
+	int missing_logged;
+};
+
+struct strip_memory
+{
+	struct strip_look looks[STRIP_LOOKS];
+	struct strip_trail trails[STRIP_TRAILS];
+	struct strip_point points[];
 };
 
 static struct
 {
-	int setting;                         /* 0 not read, 1 on, 2 off */
-	struct strip_point *points;
+	int setting;                         /* 0 not read, 1 on, 2 off (or no memory) */
+	struct strip_memory *memory;         /* of the first one's making */
 	long room, next, alive;
-	struct
-	{
-		unsigned long key, used_frame;
-		short look, last;
-		unsigned short last_serial;
-		float alpha, intensity;
-	} trails[STRIP_TRAILS];
-	struct
-	{
-		unsigned long key, used_frame;
-		struct xr_game_strip_look data;
-		int missing_logged;
-	} looks[STRIP_LOOKS];
-	struct
-	{
-		short look, row;
-		unsigned long first, count;      /* sprites of the block, from its start */
-	} runs[STRIP_RUNS];
-	long run_count;
-	int fires;                           /* the heads of far trails, for their glow (xr_flare.h: xr_game_far_fire) */
-	float fire[8][3];
 	unsigned short serial;
 	unsigned long open;                  /* the frame + 1 whose view the last particles were drawn for */
-	float eye[3], forward[3], up[3], left[3], seconds;
-	unsigned long quads, trails_drawn, volumes, beams, dropped, unseen, frames;
-} strips;
+	float eye[3], forward[3], left[3], up[3];
+	const float *view_projection;
+	/* the quads written and not yet drawn, all of one look */
+	int look;                            /* -1: none */
+	struct sprite_source source;
+	unsigned long first, count;
+	unsigned char rows[PARTICLES_MAXIMUM];
+	unsigned long frames, quads, trails, beams, volumes, dropped;
+} strips = { .look = -1 };
 
 static int strips_on(void)
 {
@@ -69,69 +77,50 @@ static int strips_on(void)
 	{
 		const char *text = port_xbox_getenv("HALO3_XBOX_STRIPS");
 
-		strips.setting = text && *text == '0' ? 2 : 1;
+		strips.setting = (text && *text == '0') || xr_game_particle_limit() <= 0 ? 2 : 1;
 	}
-	return strips.setting == 1 && xr_game_particle_limit() > 0;
-}
-
-/* the sprites' vertices left for strips past the particles' */
-static unsigned long strips_vertices(void)
-{
-	return !strips_on() ? 0 : xr_game_particle_limit() > 128 ? 1536 : 512;
-}
-
-static int strips_debug(void)
-{
-	static int debug = -1;
-
-	if (debug < 0)
-	{
-		const char *text = port_xbox_getenv("HALO3_XBOX_STRIPS_DEBUG");
-
-		debug = text && *text == '1';
-	}
-	return debug;
+	return strips.setting == 1;
 }
 
 static int strips_start(void)
 {
-	static int tried;
-
-	if (!tried)
+	if (!strips.memory)
 	{
-		const long room = xr_game_particle_limit() > 128 ? STRIP_POINTS : STRIP_POINTS / 3;
+		const unsigned long bytes = particles.limit > 128 ? 64UL * 1024 : 24UL * 1024;
 
-		tried = 1;
-		strips.points = nx_physical_alloc(((unsigned long)room * sizeof(struct strip_point) + 4095UL) & ~4095UL, 0xffffffffUL,
-			4096, PAGE_READWRITE);
-		if (strips.points)
+		strips.memory = nx_physical_alloc(bytes, 0xffffffffUL, 4096, PAGE_READWRITE);
+		if (!strips.memory)
 		{
-			memset(strips.points, 0, (unsigned long)room * sizeof(struct strip_point));
-			strips.room = room;
+			strips.setting = 2;
+			xr_log("strips: no memory for %lu KB of trails: no trails, beams or light volumes", bytes / 1024);
+			return 0;
 		}
-		xr_log("strips: %ld points for trails (%lu KB; HALO3_XBOX_STRIPS=0: no trails, beams or light volumes)", strips.room,
-			(unsigned long)room * sizeof(struct strip_point) / 1024);
+		memset(strips.memory, 0, bytes);
+		strips.room = (long)((bytes - sizeof(struct strip_memory)) / sizeof(struct strip_point));
+		xr_log("strips: %lu KB for %ld points of trails (HALO3_XBOX_STRIPS=0: no trails, beams or light volumes)", bytes / 1024,
+			strips.room);
 	}
-	return strips.room > 0;
+	return 1;
 }
 
+/* another map's */
 static void strips_forget(void)
 {
-	if (strips.points)
-		memset(strips.points, 0, (unsigned long)strips.room * sizeof(struct strip_point));
-	memset(strips.trails, 0, sizeof(strips.trails));
-	memset(strips.looks, 0, sizeof(strips.looks));
-	strips.alive = strips.run_count = 0;
+	if (strips.memory)
+		memset(strips.memory, 0, sizeof(struct strip_memory) + (unsigned long)strips.room * sizeof(struct strip_point));
+	strips.alive = 0;
 	strips.open = 0;
+	strips.look = -1;
+	strips.count = 0;
 }
 
 static int strip_look_find(unsigned long key)
 {
 	int index;
 
-	for (index = 0; index < STRIP_LOOKS; index++)
+	for (index = 0; strips.memory && index < STRIP_LOOKS; index++)
 	{
-		if (strips.looks[index].key == key && strips.looks[index].used_frame)
+		if (strips.memory->looks[index].key == key && strips.memory->looks[index].used_frame)
 			return index;
 	}
 	return -1;
@@ -142,91 +131,100 @@ int xr_game_strip_wants_look(unsigned long key)
 	return strips_on() && strip_look_find(key) < 0;
 }
 
-static int strip_look_take(unsigned long key, const struct xr_game_strip_look *look)
+/* a look's place, made of what the hook brought if it is new; -1: none (all are in use) */
+static int strip_look_take(unsigned long key, const struct xr_game_strip_look *data)
 {
+	const unsigned long now = xr_frame_count() + 1;
 	int index = strip_look_find(key), oldest = 0;
 
 	if (index < 0)
 	{
-		if (!look)
+		struct strip_look *look;
+
+		if (!data)
 			return -1;
 		for (index = 1; index < STRIP_LOOKS; index++)
 		{
-			if (strips.looks[index].used_frame < strips.looks[oldest].used_frame)
+			if (strips.memory->looks[index].used_frame < strips.memory->looks[oldest].used_frame)
 				oldest = index;
 		}
 		index = oldest;
-		strips.looks[index].key = key;
-		strips.looks[index].data = *look;
-		strips.looks[index].missing_logged = 0;
-		if (strips_debug())
-			xr_log("strips: look %d: tag %08lx, kind %ld, blend %ld, texture %s, alpha map %s, palette %s, fogged %ld; along %ld and %ld/1000, "
-				"across %ld and %ld/1000; size %ld..%ld/1000, alpha %ld %ld %ld/1000, colour %ld %ld %ld/1000", index,
-				(unsigned long)look->tag, look->kind, look->blend_mode, look->texture_header ? "yes" : "no",
-				look->alpha_header ? "yes" : "no", look->palette_header ? "yes" : "no", look->fogged, (long)(look->tiling[0] * 1000.0f),
-				(long)(look->scroll[0] * 1000.0f), (long)(look->tiling[1] * 1000.0f), (long)(look->scroll[1] * 1000.0f),
-				(long)(look->size[0] * 1000.0f), (long)(look->size[SAMPLES - 1] * 1000.0f), (long)(look->alpha[0] * 1000.0f),
-				(long)(look->alpha[SAMPLES / 2] * 1000.0f), (long)(look->alpha[SAMPLES - 1] * 1000.0f), (long)(look->color[0][0] * 1000.0f),
-				(long)(look->color[1][0] * 1000.0f), (long)(look->color[2][0] * 1000.0f));
+		look = &strips.memory->looks[index];
+		if (look->used_frame && look->used_frame + 1 >= now)
+			return -1;
+		look->key = key;
+		look->data = *data;
+		look->missing_logged = 0;
+		if (debug_looks())
+			xr_log("strips: look %d: tag %08lx, kind %ld, shape %ld of %ld sides, blend %ld, alpha map %s, palette %s; along %ld and %ld/1000, "
+				"across %ld and %ld/1000; size %ld..%ld, alpha %ld %ld %ld, colour %ld %ld %ld/1000", index, (unsigned long)data->tag,
+				data->kind, data->shape, data->sides, data->blend_mode, data->alpha_header ? "yes" : "no",
+				data->palette_header ? "yes" : "no", (long)(data->tiling[0] * 1000.0f), (long)(data->scroll[0] * 1000.0f),
+				(long)(data->tiling[1] * 1000.0f), (long)(data->scroll[1] * 1000.0f), (long)(data->size[0] * 1000.0f),
+				(long)(data->size[SAMPLES - 1] * 1000.0f), (long)(data->alpha[0] * 1000.0f), (long)(data->alpha[SAMPLES / 2] * 1000.0f),
+				(long)(data->alpha[SAMPLES - 1] * 1000.0f), (long)(data->color[0][0] * 1000.0f), (long)(data->color[1][0] * 1000.0f),
+				(long)(data->color[2][0] * 1000.0f));
 	}
-	strips.looks[index].used_frame = xr_frame_count() + 1;
+	strips.memory->looks[index].used_frame = now;
 	return index;
 }
 
 /* a new point at a trail's head (the last one, when it was only there for a tick, makes way) */
 void xr_game_trail_point(const struct xr_game_trail_point *source, const struct xr_game_strip_look *look)
 {
+	const unsigned long now = xr_frame_count() + 1;
 	struct strip_point *point = NULL, *last = NULL;
-	int trail, free_trail = -1, look_index;
+	struct strip_trail *trail = NULL, *oldest = NULL;
+	int look_index, index;
 	long tries, slot = -1;
 
-	if (!strips_on() || !source || particles.map_generation != map_now() || !strips_start())
+	if (!source || !strips_on() || particles.map_generation != map_now() || !strips_start())
 		return;
-	for (trail = 0; trail < STRIP_TRAILS; trail++)
+	for (index = 0; index < STRIP_TRAILS && !trail; index++)
 	{
-		if (strips.trails[trail].key == source->trail)
-			break;
-		if (free_trail < 0 || strips.trails[trail].used_frame < strips.trails[free_trail].used_frame)
-			free_trail = trail;
+		struct strip_trail *candidate = &strips.memory->trails[index];
+
+		if (candidate->key == source->trail)
+			trail = candidate;
+		else if (!oldest || candidate->used_frame < oldest->used_frame)
+			oldest = candidate;
 	}
-	if (trail == STRIP_TRAILS)
+	if (!trail)
 	{
-		/* (the one not added to for the longest; another's points end with it) */
-		trail = free_trail;
-		if (strips.trails[trail].key && strips.trails[trail].used_frame + 4 > xr_frame_count() + 1)
+		/* (the one not added to for the longest; its points end with it) */
+		if (oldest->key && oldest->used_frame + 4 > now)
 		{
 			strips.dropped++;
 			return;
 		}
-		strips.trails[trail].key = 0;
-		strips.trails[trail].last = -1;
+		trail = oldest;
+		trail->key = 0;
+		trail->last = -1;
 	}
 	look_index = strip_look_take(source->look, look);
 	if (look_index < 0)
 		return;
-	if (strips.trails[trail].key && strips.trails[trail].last >= 0 && strips.trails[trail].last < strips.room)
+	if (trail->key && trail->last >= 0)
 	{
-		last = &strips.points[strips.trails[trail].last];
-		if (!last->alive || last->serial != strips.trails[trail].last_serial)
+		last = &strips.memory->points[trail->last];
+		if (!last->alive || last->serial != trail->last_serial)
 			last = NULL;
 	}
 	if (last && last->temporary)
 	{
-		slot = strips.trails[trail].last;
+		slot = trail->last;
 		point = last;
 	}
 	else
 	{
-		for (tries = 0; tries < strips.room; tries++)
+		for (tries = 0; tries < strips.room && !point; tries++)
 		{
 			const long candidate = (strips.next + tries) % strips.room;
 
-			if (!strips.points[candidate].alive)
+			if (!strips.memory->points[candidate].alive)
 			{
 				slot = candidate;
-				point = &strips.points[slot];
-				strips.next = (slot + 1) % strips.room;
-				break;
+				point = &strips.memory->points[slot];
 			}
 		}
 		if (!point)
@@ -234,17 +232,18 @@ void xr_game_trail_point(const struct xr_game_trail_point *source, const struct 
 			strips.dropped++;
 			return;
 		}
-		point->previous = last ? strips.trails[trail].last : (short)-1;
+		strips.next = (slot + 1) % strips.room;
+		point->previous = last ? trail->last : (short)-1;
 		point->previous_serial = last ? last->serial : 0;
-		strips.serial = (unsigned short)(strips.serial + 1);
-		point->serial = strips.serial;
+		point->serial = ++strips.serial;
 		strips.alive++;
 	}
+	point->alive = 1;
 	point->temporary = source->temporary != 0;
-	/* (points nearer together than a trail seen from here can show: the head moves on instead) */
-	if (!point->temporary && point->previous >= 0 && point->previous < strips.room)
+	/* (nearer the point before than the eye could tell apart, a hundredth of the way to it: the head moves on instead) */
+	if (!point->temporary && point->previous >= 0)
 	{
-		const struct strip_point *before = &strips.points[point->previous];
+		const struct strip_point *before = &strips.memory->points[point->previous];
 		const float x = source->position[0] - before->position[0], y = source->position[1] - before->position[1];
 		const float z = source->position[2] - before->position[2], a = source->position[0] - strips.eye[0];
 		const float b = source->position[1] - strips.eye[1], c = source->position[2] - strips.eye[2];
@@ -252,315 +251,466 @@ void xr_game_trail_point(const struct xr_game_trail_point *source, const struct 
 		if (before->alive && before->serial == point->previous_serial && x * x + y * y + z * z < 0.0001f * (a * a + b * b + c * c))
 			point->temporary = 1;
 	}
-	point->trail = (short)trail;
+	point->trail = (short)(trail - strips.memory->trails);
 	memcpy(point->position, source->position, sizeof(point->position));
 	memcpy(point->velocity, source->velocity, sizeof(point->velocity));
 	point->age = 0.0f;
 	point->inverse_lifespan = source->inverse_lifespan;
 	point->length = source->length;
-	point->size = source->size;
-	point->start = source->start;
 	memcpy(point->color, source->color, sizeof(point->color));
-	point->alive = 1;
-	strips.trails[trail].key = source->trail;
-	strips.trails[trail].look = (short)look_index;
-	strips.trails[trail].last = (short)slot;
-	strips.trails[trail].last_serial = point->serial;
-	strips.trails[trail].alpha = source->alpha;
-	strips.trails[trail].intensity = source->intensity;
-	strips.trails[trail].used_frame = xr_frame_count() + 1;
+	trail->key = source->trail;
+	trail->look = (short)look_index;
+	trail->last = (short)slot;
+	trail->last_serial = point->serial;
+	trail->alpha = source->alpha;
+	trail->intensity = source->intensity;
+	memcpy(trail->offset, source->offset, sizeof(trail->offset));
+	trail->used_frame = now;
 }
 
-/* every point a step on, once a frame */
+/* every point a step on, once a frame (contrail_update.hlsl) */
 static void strips_advance(float step)
 {
 	long index;
 
-	if (!strips.alive)
-		return;
-	for (index = 0; index < strips.room; index++)
+	if (++strips.frames >= log_frames())
 	{
-		struct strip_point *point = &strips.points[index];
+		if (strips.quads || strips.dropped)
+			xr_log("strips: %lu trails, %lu beams and %lu light volumes in %lu frames, %lu quads a frame, %lu without room; %ld points alive",
+				strips.trails, strips.beams, strips.volumes, strips.frames, strips.quads / strips.frames, strips.dropped, strips.alive);
+		strips.frames = strips.quads = strips.trails = strips.beams = strips.volumes = strips.dropped = 0;
+	}
+	for (index = 0; strips.alive && index < strips.room; index++)
+	{
+		struct strip_point *point = &strips.memory->points[index];
+		const float *acceleration;
 		int axis;
 
 		if (!point->alive)
 			continue;
 		point->age += point->inverse_lifespan * step;
-		if (!(point->age < 1.0f) || point->trail < 0 || point->trail >= STRIP_TRAILS)
+		if (!(point->age < 1.0f))
 		{
 			point->alive = 0;
 			strips.alive--;
 			continue;
 		}
+		acceleration = strips.memory->looks[strips.memory->trails[point->trail].look].data.acceleration;
 		for (axis = 0; axis < 3; axis++)
 		{
-			point->velocity[axis] += strips.looks[strips.trails[point->trail].look].data.acceleration[axis] * step;
 			point->position[axis] += point->velocity[axis] * step;
+			point->velocity[axis] += acceleration[axis] * step;
 		}
 	}
 }
 
-/* ---------- strips into the sprites' vertices */
-
-/* one place along a strip */
-struct strip_knot
+/* a view whose particles were drawn: its strips may come */
+static void strips_view(const float *eye, const float *forward, const float *left, const float *up, const float *view_projection)
 {
-	float position[3], side[3];          /* side: half its width, across */
-	float along;                         /* the texture's coordinate */
-	float color[4], row, black;
-};
-
-static int strip_way(const struct xr_game_strip_look *look, int *blend)
-{
-	int mode = look->blend_mode >= 0 && look->blend_mode < XR_BLEND_COUNT ? (int)look->blend_mode : XR_BLEND_ALPHA;
-
-	if (mode == XR_BLEND_ADD_SOURCE_TIMES_DESTINATION_ALPHA)
-		mode = XR_BLEND_ADD_SOURCE_TIMES_SOURCE_ALPHA;
-	if (mode == XR_BLEND_OPAQUE || mode == XR_BLEND_MOTION_BLUR_STATIC || mode == XR_BLEND_MOTION_BLUR_INHIBIT)
-		mode = XR_BLEND_ALPHA;
-	*blend = mode == XR_BLEND_ADD_SOURCE_TIMES_SOURCE_ALPHA ? XR_BLEND_ADDITIVE : mode;
-	return mode == XR_BLEND_MULTIPLY ? SPRITE_MULTIPLIES : mode == XR_BLEND_DOUBLE_MULTIPLY ? SPRITE_MULTIPLIES_TWICE :
-		mode == XR_BLEND_ADDITIVE || mode == XR_BLEND_MAXIMUM || mode == XR_BLEND_MULTIPLY_ADD || mode == XR_BLEND_PREMULTIPLIED_ALPHA ?
-		(look->alpha_header ? SPRITE_ADDS_SHAPED : SPRITE_ADDS) : mode == XR_BLEND_ADD_SOURCE_TIMES_SOURCE_ALPHA ? SPRITE_ADDS_SHAPED :
-		SPRITE_COVERS;
-}
-
-/* the quads between knots, written for the frame and noted as runs of one palette row. What adds more light than a colour
-holds is drawn again: its middle goes to white and its edges keep the hue, as the Xbox 360's bright colours came out. */
-static void strip_write(int look_index, const struct strip_knot *knots, long count, float down, float up_to)
-{
-	const struct xr_game_strip_look *look = &strips.looks[look_index].data;
-	struct sprite_vertex *vertices = particles.vertices[xr_frame_count() & 1UL];
-	unsigned long words[STRIP_KNOTS + 4], seconds[STRIP_KNOTS + 4];
-	int blend, way = strip_way(look, &blend), pass, passes = 1;
-	float most = 0.0f, base;
-	long index;
-
-	if (count < 2 || count > STRIP_KNOTS + 4)
+	if (!strips_on())
 		return;
-	if (way == SPRITE_ADDS || way == SPRITE_ADDS_SHAPED)
-	{
-		for (index = 0; index < count; index++)
-		{
-			const float *color = knots[index].color;
-			float value = color[0] > color[1] ? color[0] : color[1];
-
-			value = (value > color[2] ? value : color[2]) * color[3];
-			most = value > most ? value : most;
-		}
-		passes = most > 2.4f ? 3 : most > 1.3f ? 2 : 1;
-	}
-	for (index = 0; index < count; index++)
-	{
-		float color[4];
-
-		memcpy(color, knots[index].color, sizeof(color));
-		color[0] /= (float)passes;
-		color[1] /= (float)passes;
-		color[2] /= (float)passes;
-		sprite_colors(color, way, knots[index].black, look->fogged ? xr_fog_at(knots[index].position) : 0xFF000000UL, &words[index],
-			&seconds[index]);
-	}
-	base = (float)(long)knots[0].along;
-	for (pass = 0; pass < passes; pass++)
-	{
-		for (index = 0; index + 1 < count; index++)
-		{
-			const struct strip_knot *ends[2] = { &knots[index], &knots[index + 1] };
-			struct sprite_vertex quad[4] __attribute__((aligned(16)));
-			const unsigned long first = particles.vertex_cursor / 4;
-			long row;
-			int corner, part;
-
-			if (!((words[index] | words[index + 1]) >> 24) && way != SPRITE_ADDS)
-				continue;
-			if (way == SPRITE_ADDS && !((words[index] | words[index + 1]) & 0xFFFFFFUL))
-				continue;
-			if (particles.vertex_cursor + 4 > particles.vertex_room)
-			{
-				strips.dropped++;
-				return;
-			}
-			row = 0;
-			if (look->palette_header)
-			{
-				const float place = 0.5f * (ends[0]->row + ends[1]->row);
-
-				/* (every third of the palette's sixteen rows: fewer draws) */
-				row = 3 * (long)((place <= 0.0f ? 0.0f : place >= 1.0f ? 1.0f : place) * 5.0f + 0.5f);
-			}
-			for (corner = 0; corner < 4; corner++)
-			{
-				const struct strip_knot *knot = ends[corner == 1 || corner == 2];
-				const float which = corner >= 2 ? 1.0f : -1.0f;
-
-				quad[corner].x = knot->position[0] + knot->side[0] * which;
-				quad[corner].y = knot->position[1] + knot->side[1] * which;
-				quad[corner].z = knot->position[2] + knot->side[2] * which;
-				quad[corner].u = knot->along - base;
-				quad[corner].v = corner >= 2 ? up_to : down;
-				quad[corner].color = words[index + (corner == 1 || corner == 2)];
-				quad[corner].second = seconds[index + (corner == 1 || corner == 2)];
-				quad[corner].corner[0] = (short)(corner == 1 || corner == 2);
-				quad[corner].corner[1] = (short)(corner >= 2);
-			}
-			for (part = 0; part < 8; part++)
-				stream_16((unsigned char *)(vertices + particles.vertex_cursor) + part * 16, (const unsigned char *)quad + part * 16);
-			if (!strips.run_count || strips.runs[strips.run_count - 1].look != look_index ||
-				(strips.runs[strips.run_count - 1].row != row && strips.run_count < STRIP_RUNS) ||
-				strips.runs[strips.run_count - 1].first + strips.runs[strips.run_count - 1].count != first)
-			{
-				if (strips.run_count >= STRIP_RUNS)
-				{
-					strips.dropped++;
-					return;
-				}
-				strips.runs[strips.run_count].look = (short)look_index;
-				strips.runs[strips.run_count].row = (short)row;
-				strips.runs[strips.run_count].first = first;
-				strips.runs[strips.run_count].count = 0;
-				strips.run_count++;
-			}
-			strips.runs[strips.run_count - 1].count++;
-			particles.vertex_cursor += 4;
-			strips.quads++;
-		}
-	}
-}
-
-/* across a way as the eye sees it, half as long as wide; 0: the way points at the eye */
-static int strip_side(const float *place, const float *way, float half, float *side)
-{
-	const float x = strips.eye[0] - place[0], y = strips.eye[1] - place[1], z = strips.eye[2] - place[2];
-	const float a = way[1] * z - way[2] * y, b = way[2] * x - way[0] * z, c = way[0] * y - way[1] * x;
-	const float squared = a * a + b * b + c * c;
-
-	if (!(squared > 1.0e-10f))
-	{
-		side[0] = side[1] = side[2] = 0.0f;
-		return 0;
-	}
-	half /= xr_sqrtf(squared);
-	side[0] = a * half;
-	side[1] = b * half;
-	side[2] = c * half;
-	return 1;
-}
-
-static float strip_clock(float rate)
-{
-	const float place = strips.seconds * rate;
-
-	return place - (float)(long)place;
-}
-
-/* a trail's points, from its head back */
-static void strips_trails(void)
-{
-	int trail;
-
-	strips.fires = 0;
-	for (trail = 0; trail < STRIP_TRAILS; trail++)
-	{
-		const struct xr_game_strip_look *look;
-		struct strip_knot knots[STRIP_KNOTS];
-		const struct strip_point *chain[STRIP_KNOTS];
-		long count = 0, index, slot = strips.trails[trail].last, steps = 0, skip = 1, total = 0;
-		unsigned short serial = strips.trails[trail].last_serial;
-		int seen = 0;
-
-		if (!strips.trails[trail].key || slot < 0 || strips.trails[trail].look < 0 || strips.trails[trail].look >= STRIP_LOOKS)
-			continue;
-		look = &strips.looks[strips.trails[trail].look].data;
-		/* (how many it has: past the knots' room every second, third... is drawn) */
-		for (; slot >= 0 && slot < strips.room && strips.points[slot].alive && strips.points[slot].serial == serial && total < strips.room;
-			serial = strips.points[slot].previous_serial, slot = strips.points[slot].previous)
-			total++;
-		if (total < 2)
-			continue;
-		skip = (total + STRIP_KNOTS - 2) / (STRIP_KNOTS - 1);
-		slot = strips.trails[trail].last;
-		serial = strips.trails[trail].last_serial;
-		for (; slot >= 0 && slot < strips.room && strips.points[slot].alive && strips.points[slot].serial == serial && steps < total; steps++)
-		{
-			if ((steps % skip == 0 || steps == total - 1) && count < STRIP_KNOTS)
-				chain[count++] = &strips.points[slot];
-			serial = strips.points[slot].previous_serial;
-			slot = strips.points[slot].previous;
-		}
-		if (count < 2)
-			continue;
-		strips.looks[strips.trails[trail].look].used_frame = xr_frame_count() + 1;
-		for (index = 0; index < count; index++)
-		{
-			const struct strip_point *point = chain[index], *ahead = chain[index ? index - 1 : 0];
-			const struct strip_point *behind = chain[index + 1 < count ? index + 1 : index];
-			const float way[3] = { ahead->position[0] - behind->position[0], ahead->position[1] - behind->position[1],
-				ahead->position[2] - behind->position[2] };
-			const float width = sample(look->size, point->age);
-			float fade = 1.0f;
-			int channel;
-
-			if (xr_game_particle_in_view(point->position, width + 1.0f))
-				seen = 1;
-			memcpy(knots[index].position, point->position, sizeof(knots[index].position));
-			strip_side(point->position, way, width * 0.5f, knots[index].side);
-			knots[index].along = point->length * look->tiling[0] + strip_clock(look->scroll[0]) + point->start;
-			/* (nothing at the emitter, all of it some way behind: the tags' fade of the origin) */
-			if (look->fade_range > 0.0f || look->fade_cutoff > 0.0f)
-			{
-				const float back = point->length;
-
-				fade = look->fade_range > 0.0001f ? (back - look->fade_cutoff) / look->fade_range : back > look->fade_cutoff ? 1.0f : 0.0f;
-				fade = fade < 0.0f ? 0.0f : fade > 1.0f ? 1.0f : fade;
-			}
-			for (channel = 0; channel < 3; channel++)
-				knots[index].color[channel] = point->color[channel] * sample(look->color[channel], point->age) *
-					strips.trails[trail].intensity;
-			knots[index].color[3] = point->color[3] * sample(look->alpha, point->age) * fade * strips.trails[trail].alpha;
-			knots[index].row = sample(look->row, point->age);
-			knots[index].black = sample(look->black, point->age);
-		}
-		if (!seen)
-		{
-			strips.unseen++;
-			continue;
-		}
-		if (strips.fires < 8)
-			memcpy(strips.fire[strips.fires++], chain[0]->position, sizeof(strips.fire[0]));
-		/* (from the back, whose coordinates are the smallest) */
-		for (index = 0; index < count / 2; index++)
-		{
-			const struct strip_knot swapped = knots[index];
-
-			knots[index] = knots[count - 1 - index];
-			knots[count - 1 - index] = swapped;
-		}
-		strip_write(strips.trails[trail].look, knots, count, strip_clock(look->scroll[1]),
-			strip_clock(look->scroll[1]) + look->tiling[1]);
-		strips.trails_drawn++;
-	}
+	memcpy(strips.eye, eye, sizeof(strips.eye));
+	memcpy(strips.forward, forward, sizeof(strips.forward));
+	memcpy(strips.left, left, sizeof(strips.left));
+	memcpy(strips.up, up, sizeof(strips.up));
+	strips.view_projection = view_projection;
+	strips.open = xr_frame_count() + 1;
 }
 
 int xr_game_strips_open(void)
 {
-	return strips_on() && particles.ready && strips.open == xr_frame_count() + 1;
+	return strips.open == xr_frame_count() + 1 && xr_in_frame();
+}
+
+/* ---------- quads */
+
+/* what was written, drawn */
+static void strips_flush(void)
+{
+	if (strips.count)
+		strips.quads += sprites_submit(&strips.source, 0, particles.vertices[xr_frame_count() & 1UL] + strips.first, strips.rows,
+			strips.count, strips.view_projection);
+	strips.count = 0;
+	strips.look = -1;
+}
+
+/* the quads that follow are this look's; 0: it cannot be drawn */
+static int strips_begin(int index)
+{
+	static struct look material;       /* (its headers and blend, as the particles' own code asks for them) */
+	struct strip_look *look = &strips.memory->looks[index];
+
+	if (strips.look == index)
+		return 1;
+	strips_flush();
+	material.data.particle_tag = look->data.tag;
+	material.data.bitmap_tag = -1;
+	material.data.blend_mode = look->data.blend_mode;
+	material.data.texture_header = material.data.base_header = look->data.texture_header;
+	material.data.alpha_header = look->data.alpha_header;
+	material.data.palette_header = look->data.palette_header;
+	material.missing_logged = look->missing_logged;
+	if (!sprite_source_find(&material, 1, &strips.source))
+	{
+		look->missing_logged = material.missing_logged;
+		return 0;
+	}
+	strips.look = index;
+	strips.first = particles.vertex_cursor;
+	return 1;
+}
+
+static void strip_quad(const struct sprite_vertex quad[4], unsigned char row)
+{
+	int part;
+
+	if (particles.vertex_cursor + 4 > particles.vertex_room)
+	{
+		strips.dropped++;
+		return;
+	}
+	if (strips.count == PARTICLES_MAXIMUM)
+	{
+		const int look = strips.look;
+
+		strips_flush();
+		if (!strips_begin(look))
+			return;
+	}
+	/* (96 bytes: six lots of sixteen) */
+	for (part = 0; part < 6; part++)
+		stream_16((unsigned char *)(particles.vertices[xr_frame_count() & 1UL] + particles.vertex_cursor) + part * 16,
+			(const unsigned char *)quad + part * 16);
+	strips.rows[strips.count++] = row;
+	particles.vertex_cursor += 4;
+}
+
+static unsigned long strip_word(const float color[4])
+{
+	const float light = xr_game_view_light();
+	const float lit[4] = { color[0] * light, color[1] * light, color[2] * light, color[3] };
+
+	return color_of(lit, strips.source.premultiplied, blend_adds(strips.source.blend));
+}
+
+/* across b, a unit long; 0: they lie along each other */
+static int strip_across(const float a[3], const float b[3], float out[3])
+{
+	const float x = a[1] * b[2] - a[2] * b[1], y = a[2] * b[0] - a[0] * b[2], z = a[0] * b[1] - a[1] * b[0];
+	const float squared = x * x + y * y + z * z;
+	float scale;
+
+	if (!(squared > 1.0e-10f))
+		return 0;
+	scale = 1.0f / xr_sqrtf(squared);
+	out[0] = x * scale;
+	out[1] = y * scale;
+	out[2] = z * scale;
+	return 1;
+}
+
+/* ---------- trails and beams */
+
+/* one place along a strip */
+struct strip_knot
+{
+	float position[3], way[3];           /* way: along the strip there, of any length */
+	float width, along;                  /* along: the texture's coordinate */
+	float color[4], row;
+};
+
+/* how far the texture has moved on: the part of it that shows */
+static float strip_clock(float rate)
+{
+	const float place = particles.seconds * rate;
+
+	return place - (float)(long)place;
+}
+
+/* the faces of a strip through these places: a ribbon turned to the eye, a cross of two that lie in the world, or a tube's
+sides that face the eye (contrail_render.hlsl and beam.fx; the tags' turn and offset of a profile are not applied) */
+static void strip_write(const struct xr_game_strip_look *look, const struct strip_knot *knots, long count, float across)
+{
+	const int sides = look->sides < 3 ? 3 : look->sides > STRIP_SIDES ? STRIP_SIDES : (int)look->sides;
+	const int faces = look->shape == XR_GAME_STRIP_CROSS ? 2 : look->shape == XR_GAME_STRIP_TUBE ? sides : 1;
+	const float middle = 0.5f + strip_clock(look->scroll[1]) + across, base = (float)(long)knots[0].along;
+	struct sprite_vertex ends[STRIP_KNOTS][2];
+	unsigned char rows[STRIP_KNOTS];
+	int face;
+	long index;
+
+	for (face = 0; face < faces; face++)
+	{
+		int facing = look->shape != XR_GAME_STRIP_TUBE;
+
+		for (index = 0; index < count; index++)
+		{
+			const struct strip_knot *knot = &knots[index];
+			const unsigned long word = strip_word(knot->color);
+			const float to[3] = { knot->position[0] - strips.eye[0], knot->position[1] - strips.eye[1], knot->position[2] - strips.eye[2] };
+			static const float world_up[3] = { 0.0f, 0.0f, 1.0f };
+			float basis[2][3] = { { 0.0f, 1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f } }, place[2][2] = { { -0.5f, 0.0f }, { 0.5f, 0.0f } };
+			float v[2] = { -0.5f, 0.5f };
+			int end;
+
+			if (look->shape == XR_GAME_STRIP_RIBBON)
+			{
+				if (!strip_across(to, knot->way, basis[0]))
+					basis[0][1] = 0.0f;        /* (it points at the eye: no width) */
+			}
+			else if (strip_across(knot->way, world_up, basis[0]))
+				strip_across(basis[0], knot->way, basis[1]);
+			if (look->shape == XR_GAME_STRIP_CROSS && face)
+			{
+				place[0][1] = -0.5f;
+				place[1][1] = 0.5f;
+				place[0][0] = place[1][0] = 0.0f;
+			}
+			else if (look->shape == XR_GAME_STRIP_TUBE)
+			{
+				const float half = 3.14159265f / (float)sides, angle = half * (float)(2 * face + 1);
+				const float x = (float)cos((double)angle), y = -(float)sin((double)angle);
+
+				for (end = 0; end < 2; end++)
+				{
+					const float corner = half * (float)(2 * (face + end));
+
+					place[end][0] = 0.5f * (float)cos((double)corner);
+					place[end][1] = -0.5f * (float)sin((double)corner);
+					v[end] = (float)(face + end) / (float)sides - 0.5f;
+				}
+				/* (its other side is not drawn: outward along (x, y), against the way from the eye) */
+				if ((x * basis[0][0] + y * basis[1][0]) * to[0] + (x * basis[0][1] + y * basis[1][1]) * to[1] +
+					(x * basis[0][2] + y * basis[1][2]) * to[2] < 0.0f)
+					facing = 1;
+			}
+			for (end = 0; end < 2; end++)
+			{
+				struct sprite_vertex *vertex = &ends[index][end];
+
+				vertex->x = knot->position[0] + (basis[0][0] * place[end][0] + basis[1][0] * place[end][1]) * knot->width;
+				vertex->y = knot->position[1] + (basis[0][1] * place[end][0] + basis[1][1] * place[end][1]) * knot->width;
+				vertex->z = knot->position[2] + (basis[0][2] * place[end][0] + basis[1][2] * place[end][1]) * knot->width;
+				vertex->u = knot->along - base;
+				vertex->v = v[end] * look->tiling[1] + middle;
+				vertex->color = word;
+			}
+			end = (int)(knot->row * (float)strips.source.palette_rows);
+			rows[index] = (unsigned char)(end < 0 ? 0 : end < strips.source.palette_rows ? end : strips.source.palette_rows - 1);
+		}
+		for (index = 0; facing && index + 1 < count; index++)
+		{
+			const struct sprite_vertex quad[4] = { ends[index][0], ends[index + 1][0], ends[index + 1][1], ends[index][1] };
+
+			/* (nothing of it shows: every blend but the plain sum goes by the alpha, and that one's colour has it in it) */
+			if (((quad[0].color | quad[1].color) >> 24) || ((quad[0].color | quad[1].color) && strips.source.premultiplied))
+				strip_quad(quad, rows[index]);
+		}
+	}
+}
+
+/* a trail's points, from its head back */
+static void strip_trail_draw(struct strip_trail *trail)
+{
+	const struct xr_game_strip_look *look = &strips.memory->looks[trail->look].data;
+	const struct strip_point *points = strips.memory->points, *chain[STRIP_KNOTS];
+	struct strip_knot knots[STRIP_KNOTS];
+	const float scrolled = strip_clock(look->scroll[0]) + trail->offset[0];
+	long count = 0, index, slot, steps, skip, total = 0;
+	unsigned short serial = trail->last_serial;
+	int seen = 0;
+
+	/* (how many it has: past the knots' room every second, third... is drawn) */
+	for (slot = trail->last; slot >= 0 && points[slot].alive && points[slot].serial == serial && total < strips.room; total++)
+	{
+		serial = points[slot].previous_serial;
+		slot = points[slot].previous;
+	}
+	if (total < 2)
+		return;
+	strips.memory->looks[trail->look].used_frame = xr_frame_count() + 1;
+	skip = (total + STRIP_KNOTS - 3) / (STRIP_KNOTS - 1);
+	skip = skip < 1 ? 1 : skip;
+	for (steps = 0, slot = trail->last; steps < total; steps++, slot = points[slot].previous)
+	{
+		if ((steps % skip == 0 || steps == total - 1) && count < STRIP_KNOTS)
+			chain[count++] = &points[slot];
+	}
+	/* (written from its back, whose coordinates are the smallest) */
+	for (index = 0; index < count; index++)
+	{
+		const struct strip_point *point = chain[count - 1 - index];
+		const struct strip_point *ahead = chain[index + 1 < count ? count - 2 - index : 0], *behind = chain[index ? count - index : count - 1];
+		struct strip_knot *knot = &knots[index];
+		float fade = 1.0f;
+		int axis;
+
+		knot->width = sample(look->size, point->age);
+		if (!seen && xr_game_particle_in_view(point->position, knot->width + 1.0f))
+			seen = 1;
+		for (axis = 0; axis < 3; axis++)
+		{
+			knot->position[axis] = point->position[axis];
+			knot->way[axis] = ahead->position[axis] - behind->position[axis];
+			knot->color[axis] = point->color[axis] * sample(look->color[axis], point->age) * trail->intensity;
+		}
+		knot->along = point->length * look->tiling[0] + scrolled;
+		if (look->origin_scale > 0.0f)
+		{
+			const float value = look->origin_scale * (point->length - look->origin_cutoff);
+
+			fade = value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value;
+		}
+		if (look->edge_scale > 0.0f)
+		{
+			const float squared = knot->way[0] * knot->way[0] + knot->way[1] * knot->way[1] + knot->way[2] * knot->way[2];
+			float value = knot->way[0] * strips.forward[0] + knot->way[1] * strips.forward[1] + knot->way[2] * strips.forward[2];
+
+			value = squared > 0.0f ? value / xr_sqrtf(squared) : 1.0f;
+			value = value < 0.0f ? -value : value;
+			value = look->edge_scale * ((float)acos((double)(value > 1.0f ? 1.0f : value)) - look->edge_cutoff);
+			fade *= value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value;
+		}
+		knot->color[3] = point->color[3] * sample(look->alpha, point->age) * trail->alpha * fade;
+		knot->row = sample(look->row, point->age);
+	}
+	if (!seen || !strips_begin(trail->look))
+		return;
+	strip_write(look, knots, count, trail->offset[1]);
+	strips.trails++;
+}
+
+static void strip_beam_draw(const struct xr_game_strip *strip, const struct xr_game_strip_look *look, const float *origin, const float *way)
+{
+	struct strip_knot knots[XR_GAME_STRIP_PLACES];
+	const float scrolled = strip_clock(look->scroll[0]);
+	long index;
+	int axis;
+
+	for (index = 0; index < strip->count; index++)
+	{
+		const float at = strip->length * (float)index / (float)(strip->count - 1);
+		struct strip_knot *knot = &knots[index];
+
+		for (axis = 0; axis < 3; axis++)
+		{
+			knot->position[axis] = origin[axis] + way[axis] * (strip->offset + at);
+			knot->way[axis] = way[axis];
+		}
+		knot->width = strip->width[index];
+		knot->along = at * look->tiling[0] + scrolled;
+		memcpy(knot->color, strip->color[index], sizeof(knot->color));
+		knot->row = strip->row[index];
+		if (look->origin_scale > 0.0f)
+		{
+			const float value = look->origin_scale * ((strip->offset + at < 0.0f ? -strip->offset - at : strip->offset + at) - look->origin_cutoff);
+
+			knot->color[3] *= value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value;
+		}
+	}
+	strip_write(look, knots, strip->count, 0.0f);
+	strips.beams++;
+}
+
+/* a strip's value at a share of its way */
+static float strip_between(const float *values, long stride, long count, float share)
+{
+	const float place = share * (float)(count - 1);
+	const long index = (long)place < count - 1 ? (long)place : count - 2;
+
+	return values[index * stride] + (values[(index + 1) * stride] - values[index * stride]) * (place - (float)index);
+}
+
+/* light_volume.fx: sprites as wide as the volume, seen from the side as long as its profiles, turned to the eye and along the
+way; each as faint as so many lie over each other */
+static void strip_volume_draw(const struct xr_game_strip *strip, const float *origin, const float *way)
+{
+	static const float corners[4][2] = { { 0.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 1.0f }, { 0.0f, 1.0f } };
+	float ahead[3], basis[2][3], thickness, reach, sine, squared, dot, spacing;
+	long index, count;
+	int axis, corner;
+
+	for (axis = 0; axis < 3; axis++)
+		ahead[axis] = origin[axis] + way[axis] * (strip->offset + strip->length * 0.5f) - strips.eye[axis];
+	squared = ahead[0] * ahead[0] + ahead[1] * ahead[1] + ahead[2] * ahead[2];
+	if (!(squared > 0.0004f))
+		return;
+	dot = ahead[0] * way[0] + ahead[1] * way[1] + ahead[2] * way[2];
+	sine = 1.0f - dot * dot / squared;
+	sine = sine > 0.0f ? xr_sqrtf(sine) : 0.0f;
+	thickness = strip_between(strip->width, 1, strip->count, 0.5f);
+	reach = thickness + (strip->profile_length - thickness) * sine;
+	/* (seen from its end they all lie on one spot: a few will do) */
+	count = 2 + (long)(reach > 0.001f && strip->length * sine < reach * STRIP_VOLUME_SPRITES ?
+		STRIP_VOLUME_OVERDRAW * strip->length * sine / reach : (float)STRIP_VOLUME_SPRITES);
+	count = count > STRIP_VOLUME_SPRITES ? STRIP_VOLUME_SPRITES : count;
+	count = (float)count > strip->profiles ? (long)strip->profiles : count;
+	spacing = count > 1 ? strip->length / (float)(count - 1) : 0.0f;
+	for (index = 0; index < count; index++)
+	{
+		const float share = count > 1 ? (float)index / (float)(count - 1) : 0.5f;
+		struct sprite_vertex quad[4];
+		float position[3], to[3], color[4], overdraw;
+		unsigned long word;
+
+		for (axis = 0; axis < 3; axis++)
+		{
+			position[axis] = origin[axis] + way[axis] * (strip->offset + strip->length * share);
+			to[axis] = position[axis] - strips.eye[axis];
+		}
+		squared = to[0] * to[0] + to[1] * to[1] + to[2] * to[2];
+		if (!(squared > 0.0004f) || to[0] * strips.forward[0] + to[1] * strips.forward[1] + to[2] * strips.forward[2] < 0.08f)
+			continue;
+		dot = to[0] * way[0] + to[1] * way[1] + to[2] * way[2];
+		sine = 1.0f - dot * dot / squared;
+		sine = sine > 0.0f ? xr_sqrtf(sine) : 0.0f;
+		thickness = strip_between(strip->width, 1, strip->count, share);
+		reach = thickness + (strip->profile_length - thickness) * sine;
+		/* (fewer than the tags' where it is long and thin: then each reaches the next but one, or it would be beads) */
+		if ((float)count < strip->profiles && reach < 2.0f * spacing * sine)
+			reach = 2.0f * spacing * sine;
+		overdraw = reach > (float)count * spacing * sine ? (float)count : reach / (spacing * sine);
+		for (axis = 0; axis < 3; axis++)
+			color[axis] = strip_between(&strip->color[0][axis], 4, strip->count, share);
+		color[3] = strip_between(&strip->color[0][3], 4, strip->count, share) *
+			(strip->brightness_ratio + (1.0f - strip->brightness_ratio) * sine) / overdraw;
+		word = strip_word(color);
+		if (!strip_across(to, way, basis[1]))
+			memcpy(basis[1], strips.left, sizeof(basis[1]));
+		if (!strip_across(to, basis[1], basis[0]))
+			continue;
+		for (corner = 0; corner < 4; corner++)
+		{
+			const float x = (corners[corner][0] - 0.5f) * reach, y = (corners[corner][1] - 0.5f) * thickness;
+
+			quad[corner].x = position[0] + basis[0][0] * x + basis[1][0] * y;
+			quad[corner].y = position[1] + basis[0][1] * x + basis[1][1] * y;
+			quad[corner].z = position[2] + basis[0][2] * x + basis[1][2] * y;
+			quad[corner].u = corners[corner][0];
+			quad[corner].v = corners[corner][1];
+			quad[corner].color = word;
+		}
+		strip_quad(quad, 0);
+	}
+	strips.volumes++;
 }
 
 /* a beam or a light volume of this view, handed over by the game's hook after xr_game_particles_draw */
 void xr_game_strip(const struct xr_game_strip *strip, const struct xr_game_strip_look *look)
 {
-	struct strip_knot knots[STRIP_KNOTS + 2];
-	float origin[3], way[3], tilt[3], middle[3], ahead, sine, bright = 1.0f, scale;
+	float origin[3], way[3], middle[3], widest = 0.0f;
 	int look_index, axis;
-	long index, count;
+	long index;
 
-	if (!strip || !xr_game_strips_open() || strip->count < 2 || strip->count > XR_GAME_STRIP_PLACES)
+	if (!strip || !xr_game_strips_open() || strip->count < 2 || strip->count > XR_GAME_STRIP_PLACES || !strips_start())
 		return;
 	look_index = strip_look_take(strip->look, look);
 	if (look_index < 0)
+	{
+		strips.dropped++;
 		return;
-	look = &strips.looks[look_index].data;
+	}
+	look = &strips.memory->looks[look_index].data;
 	memcpy(origin, strip->origin, sizeof(origin));
 	memcpy(way, strip->way, sizeof(way));
 	if (strip->camera)
@@ -574,271 +724,37 @@ void xr_game_strip(const struct xr_game_strip *strip, const struct xr_game_strip
 	}
 	for (axis = 0; axis < 3; axis++)
 		middle[axis] = origin[axis] + way[axis] * (strip->offset + strip->length * 0.5f);
-	if (!xr_game_particle_in_view(middle, strip->length * 0.5f + strip->width[0] + strip->profile_length))
-	{
-		strips.unseen++;
+	for (index = 0; index < strip->count; index++)
+		widest = strip->width[index] > widest ? strip->width[index] : widest;
+	if (!(widest > 0.0f) || !xr_game_particle_in_view(middle, strip->length * 0.5f + widest + strip->profile_length) ||
+		!strips_begin(look_index))
 		return;
-	}
-	count = strip->count;
-	if (look->kind == 1)
-	{
-		for (index = 0; index < count; index++)
-		{
-			const float share = (float)index / (float)(count - 1), at = strip->length * share;
-			struct strip_knot *knot = &knots[index];
-
-			for (axis = 0; axis < 3; axis++)
-				knot->position[axis] = origin[axis] + way[axis] * (strip->offset + at);
-			strip_side(knot->position, way, strip->width[index] * 0.5f, knot->side);
-			knot->along = (strip->offset + at) * look->tiling[0] + strip_clock(look->scroll[0]) + strip->start;
-			memcpy(knot->color, strip->color[index], sizeof(knot->color));
-			knot->row = strip->row[index];
-			knot->black = strip->black[index];
-			if (look->fade_range > 0.0f || look->fade_cutoff > 0.0f)
-			{
-				const float fade = look->fade_range > 0.0001f ? (at - look->fade_cutoff) / look->fade_range : at > look->fade_cutoff;
-
-				knot->color[3] *= fade < 0.0f ? 0.0f : fade > 1.0f ? 1.0f : fade;
-			}
-		}
-		if (strip->reversed)
-			for (index = 0; index < count; index++)
-				knots[index].along = -knots[index].along;
-		scale = knots[0].along < knots[count - 1].along ? knots[0].along : knots[count - 1].along;
-		scale = (float)((long)scale - 1);
-		for (index = 0; index < count; index++)
-			knots[index].along -= scale;
-		strip_write(look_index, knots, count, strip_clock(look->scroll[1]), strip_clock(look->scroll[1]) + look->tiling[1]);
-		strips.beams++;
-		return;
-	}
-	/* a light volume: how much of its way the eye sees from the side */
-	for (axis = 0; axis < 3; axis++)
-		tilt[axis] = middle[axis] - strips.eye[axis];
-	ahead = xr_sqrtf(tilt[0] * tilt[0] + tilt[1] * tilt[1] + tilt[2] * tilt[2]);
-	if (!(ahead > 0.02f))
-		return;
-	scale = (tilt[0] * way[0] + tilt[1] * way[1] + tilt[2] * way[2]) / ahead;
-	sine = xr_sqrtf(scale * scale < 1.0f ? 1.0f - scale * scale : 0.0f);
-	/* the way as it lies across the view, for the ends' roundness */
-	for (axis = 0; axis < 3; axis++)
-		tilt[axis] = way[axis] - tilt[axis] / ahead * scale;
-	if (sine < 0.05f)
-		memcpy(tilt, strips.up, sizeof(tilt));
+	if (look->kind == XR_GAME_STRIP_BEAM)
+		strip_beam_draw(strip, look, origin, way);
 	else
-		for (axis = 0; axis < 3; axis++)
-			tilt[axis] /= sine;
-	for (index = 0; index < count; index++)
-	{
-		const float share = (float)index / (float)(count - 1), width = strip->width[index];
-		const float reach = width + (strip->profile_length - width) * sine;
-		struct strip_knot *knot = &knots[index + 1];
-		float overlap, spacing;
-
-		for (axis = 0; axis < 3; axis++)
-			knot->position[axis] = origin[axis] + way[axis] * (strip->offset + strip->length * share);
-		/* (across the view and the way; for a way at the eye, across the way the ends lie) */
-		strip_side(knot->position, sine < 0.05f ? tilt : way, width * 0.5f, knot->side);
-		knot->along = 0.5f;
-		memcpy(knot->color, strip->color[index], sizeof(knot->color));
-		/* how many of the row's sprites lie over each other here */
-		spacing = strip->length * sine / strip->profiles;
-		overlap = 0.45f * reach / (spacing > 0.0001f ? spacing : 0.0001f);
-		overlap = overlap < 1.0f ? 1.0f : overlap > strip->profiles ? strip->profiles : overlap;
-		bright = xr_game_volume_share((unsigned long)look->tag) * overlap * (strip->brightness_ratio + (1.0f - strip->brightness_ratio) * sine);
-		knot->color[0] *= bright;
-		knot->color[1] *= bright;
-		knot->color[2] *= bright;
-		knot->row = strip->row[index];
-		knot->black = strip->black[index];
-	}
-	/* the round ends */
-	knots[0] = knots[1];
-	knots[count + 1] = knots[count];
-	knots[0].along = 0.0f;
-	knots[count + 1].along = 1.0f;
-	{
-		const float first = 0.5f * (strip->width[0] + (strip->profile_length - strip->width[0]) * sine);
-		const float last = 0.5f * (strip->width[count - 1] + (strip->profile_length - strip->width[count - 1]) * sine);
-
-		for (axis = 0; axis < 3; axis++)
-		{
-			knots[0].position[axis] -= tilt[axis] * first;
-			knots[count + 1].position[axis] += tilt[axis] * last;
-		}
-	}
-	strip_write(look_index, knots, count + 2, 0.0f, 1.0f);
-	strips.volumes++;
+		strip_volume_draw(strip, origin, way);
 }
 
-/* the state for a look, and its runs */
-static void strips_look_draw(int look_index)
-{
-	const struct xr_game_strip_look *look = &strips.looks[look_index].data;
-	const struct xr_viewport *viewport = xr_viewport();
-	const float *view_projection = xr_game_view_projection();
-	static struct xr_texture sheet_copy;
-	struct xr_texture *texture, *alpha_texture = NULL;
-	float constants[SPRITE_CONSTANT_COUNT][4], half_width, half_height, depth_low, depth_range;
-	unsigned long formats[XR_SLOT_COUNT], offsets[XR_SLOT_COUNT], base, palette_width = 0, palette_height = 0;
-	int blend, way = strip_way(look, &blend), palettized, ramp, address;
-	long index;
-
-	if (!view_projection || viewport->right <= viewport->left || viewport->bottom <= viewport->top)
-		return;
-	texture = look->texture_header ? xr_bitmap_texture_capped(look->texture_header, 256) : NULL;
-	if (texture && look->alpha_header)
-	{
-		alpha_texture = xr_bitmap_texture_capped(look->alpha_header, 256);
-		texture = xr_bitmap_texture_capped(look->texture_header, 256);
-		if (alpha_texture && alpha_texture->linear)
-			alpha_texture = NULL;
-	}
-	if (!texture || (look->alpha_header && !alpha_texture))
-	{
-		if (!strips.looks[look_index].missing_logged)
-		{
-			unsigned long format = 0;
-			const void *header = texture ? look->alpha_header : look->texture_header;
-
-			strips.looks[look_index].missing_logged = 1;
-			xr_log("strips: no pixels for tag %08lx (%d, format %lu): not drawn", (unsigned long)look->tag,
-				header ? xr_bitmap_texture_missing(header, &format) : 1, format);
-		}
-		return;
-	}
-	palettized = look->palette_header && !texture->linear && (texture->format == XR_FORMAT_L8 ||
-		texture->format == XR_FORMAT_AL8 || texture->format == XR_FORMAT_A8) &&
-		xr_bitmap_console_size(look->palette_header, &palette_width, &palette_height) && palette_width <= 256;
-	ramp = !palettized && !look->palette_header && look->linear_base && way == SPRITE_COVERS && !texture->linear &&
-		(texture->format == XR_FORMAT_L8 || texture->format == XR_FORMAT_AL8);
-
-	memcpy(constants[0], view_projection, 16 * sizeof(float));
-	half_width = (float)(viewport->right - viewport->left) * 0.5f;
-	half_height = (float)(viewport->bottom - viewport->top) * 0.5f;
-	depth_low = viewport->min_depth * xr_depth_scale();
-	depth_range = (viewport->max_depth - viewport->min_depth) * xr_depth_scale();
-	constants[4][0] = half_width;
-	constants[4][1] = -half_height;
-	constants[4][2] = -depth_range;
-	constants[4][3] = 0.0f;
-	constants[5][0] = (float)viewport->left + half_width + SPRITE_PIXEL_CENTER;
-	constants[5][1] = (float)viewport->top + half_height + SPRITE_PIXEL_CENTER;
-	constants[5][2] = depth_low + depth_range;
-	constants[5][3] = 0.0f;
-	constants[6][0] = 1.0f;
-	constants[6][1] = 0.0f;
-	constants[6][2] = 0.0f;
-	constants[6][3] = 1.0f;
-
-	xr_state_overlay_program(program_sprite, sizeof(program_sprite) / sizeof(program_sprite[0]));
-	xr_state_constants(SPRITE_CONSTANT_FIRST, &constants[0][0], SPRITE_CONSTANT_COUNT);
-	xr_state_depth(XR_DEPTH_READ);
-	xr_state_cull(XR_CULL_NONE);
-	xr_state_alpha_test(-1);
-	xr_state_blend(blend);
-	xr_state_fog(XR_FOG_NONE, 0);
-	sprite_combiners(way, alpha_texture ? 1 : 0);
-	for (index = 0; index < XR_SLOT_COUNT; index++)
-	{
-		formats[index] = XR_SLOT_DISABLED;
-		offsets[index] = 0;
-	}
-	base = particles.vertices_physical[xr_frame_count() & 1UL];
-	formats[XR_SLOT_POSITION] = XR_SLOT_FLOATS(3, sizeof(struct sprite_vertex));
-	formats[XR_SLOT_TEXCOORD0] = XR_SLOT_FLOATS(2, sizeof(struct sprite_vertex));
-	formats[XR_SLOT_DIFFUSE] = XR_SLOT_COLOR(sizeof(struct sprite_vertex));
-	formats[XR_SLOT_SPECULAR] = XR_SLOT_COLOR(sizeof(struct sprite_vertex));
-	formats[XR_SLOT_TEXCOORD1] = XR_SLOT_SHORTS(2, sizeof(struct sprite_vertex));
-	xr_texture_touch(texture);
-	if (alpha_texture)
-		xr_texture_touch(alpha_texture);
-	address = look->kind == 2 || texture->linear ? XR_ADDRESS_CLAMP : XR_ADDRESS_WRAP;
-	xr_state_texture(1, alpha_texture, XR_FILTER_LINEAR, address, address == XR_ADDRESS_WRAP && look->tiling[1] > 1.01f ? address :
-		XR_ADDRESS_CLAMP);
-	xr_state_texture(2, NULL, 0, 0, 0);
-	xr_state_texture(3, NULL, 0, 0, 0);
-	for (index = 0; index < strips.run_count; index++)
-	{
-		unsigned long palette, first, left;
-
-		if (strips.runs[index].look != look_index)
-			continue;
-		palette = palettized ? palette_for(look->palette_header, strips.runs[index].row + (look->linear_palette && way == SPRITE_COVERS ?
-			RAMP_ROW : 0), palette_width, palette_height) : ramp ? palette_for(NULL, texture->format == XR_FORMAT_L8, 256, 1) : 0;
-		sheet_copy = *texture;
-		if (palette)
-		{
-			sheet_copy.format_word = (sheet_copy.format_word & ~0xFF00UL) | 0x0B00UL;
-			xr_push_end(xr_push1(xr_push_begin(2), NV097_SET_TEXTURE_PALETTE, palette));
-		}
-		xr_state_texture(0, &sheet_copy, XR_FILTER_LINEAR, address, address == XR_ADDRESS_WRAP && look->tiling[1] > 1.01f ? address :
-			XR_ADDRESS_CLAMP);
-		first = strips.runs[index].first;
-		for (left = strips.runs[index].count; left; )
-		{
-			const unsigned long some = left > PARTICLES_MAXIMUM ? PARTICLES_MAXIMUM : left;
-
-			offsets[XR_SLOT_POSITION] = base + first * 4 * sizeof(struct sprite_vertex);
-			offsets[XR_SLOT_TEXCOORD0] = offsets[XR_SLOT_POSITION] + 12;
-			offsets[XR_SLOT_DIFFUSE] = offsets[XR_SLOT_POSITION] + 20;
-			offsets[XR_SLOT_SPECULAR] = offsets[XR_SLOT_POSITION] + 24;
-			offsets[XR_SLOT_TEXCOORD1] = offsets[XR_SLOT_POSITION] + 28;
-			xr_state_forget_fetched_vertices();
-			xr_state_vertex_arrays(formats, offsets);
-			sprite_triangles(0, some);
-			xr_game_count_draw();
-			first += some;
-			left -= some;
-		}
-	}
-}
-
-/* what was handed over since xr_game_particles_draw, and the trails: what covers first, then what adds its light */
+/* the view's trails after them: what covers first, then what adds its light */
 void xr_game_strips_draw(void)
 {
 	unsigned long long before;
-	int pass, look_index, blend;
+	int adds, index;
 
-	if (!xr_game_strips_open() || !xr_in_frame())
+	if (!xr_game_strips_open())
 		return;
 	before = nx_microseconds();
-	if (strips.alive > 1)
-		strips_trails();
-	if (strips.run_count)
+	for (adds = 0; adds < 2 && strips.alive > 1; adds++)
 	{
-		unsigned char used[STRIP_LOOKS];
-		long index;
-
-		__asm__ __volatile__("sfence" ::: "memory");
-		memset(used, 0, sizeof(used));
-		for (index = 0; index < strips.run_count; index++)
-			used[strips.runs[index].look] = 1;
-		for (pass = 0; pass < 2; pass++)
+		for (index = 0; index < STRIP_TRAILS; index++)
 		{
-			for (look_index = 0; look_index < STRIP_LOOKS; look_index++)
-			{
-				if (used[look_index])
-				{
-					const int way = strip_way(&strips.looks[look_index].data, &blend);
+			struct strip_trail *trail = &strips.memory->trails[index];
 
-					if ((way == SPRITE_ADDS || way == SPRITE_ADDS_SHAPED) == (pass == 1))
-						strips_look_draw(look_index);
-				}
-			}
+			if (trail->key && blend_adds(strips.memory->looks[trail->look].data.blend_mode) == adds)
+				strip_trail_draw(trail);
 		}
 	}
-	for (pass = 0; pass < strips.fires; pass++)
-		xr_game_far_fire(strips.fire[pass]);
-	strips.fires = 0;
-	strips.run_count = 0;
+	strips_flush();
 	strips.open = 0;
 	particles.microseconds += (unsigned long)(nx_microseconds() - before);
-	if (++strips.frames >= log_frames())
-	{
-		xr_log("strips: in %lu views: %lu trails, %lu beams, %lu light volumes drawn, %lu quads a view, %lu out of sight, %lu without room; "
-			"%ld points alive", strips.frames, strips.trails_drawn, strips.beams, strips.volumes, strips.quads / strips.frames, strips.unseen,
-			strips.dropped, strips.alive);
-		strips.frames = strips.trails_drawn = strips.beams = strips.volumes = strips.quads = strips.unseen = strips.dropped = 0;
-	}
 }

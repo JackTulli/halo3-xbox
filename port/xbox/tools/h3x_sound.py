@@ -17,20 +17,21 @@ about 0.9 MB that held only tokens: FULL_ROOM): footsteps, gunfire (two permutat
 plasma impacts, the shield's, pickups, the multiplayer beeps, then -- while the set still fits FULL_ROOM -- the
 weapons' detonations (rocket, brute shot, laser...), bullet and grenade impacts on surfaces, scope zooms, weapon
 switches, dry fire, the vehicles' detonations; 22050 Hz (16000 or 11025 for the later ones), each cut to its first
-0.25 to 1.2 s (those that do not fit are streamed). SMALL (64 MB consoles, in the heap): footsteps, gunfire and the
-menu's clicks only, one permutation each (every permutation of the tag plays it), 11025 Hz, gunfire cut to its first
+0.25 to 1.2 s (those that do not fit are streamed). A 64 MB console plays the full set too, and reads its sounds from the
+disc like the streamed ones. SMALL (a 64 MB console without memory for that): footsteps, gunfire and the menu's clicks
+only, one permutation each (every permutation of the tag plays it), 11025 Hz, gunfire cut to its first
 0.25 s (a weapon's second fire sound left out, a fire loop's body cut to 0.4 s and blended to repeat seamlessly).
 
 STREAMED sounds, never held whole: the console reads each from the disc as it plays through a ring (full set only,
 but for the main menu's music, which the small set streams too). Music (the main menu's and the campaign's, stereo
-22050 Hz, MUSIC_PERMUTATIONS of each tag), mission and cinematic dialogue (22050 Hz), the multiplayer announcer
-(22050 Hz, English: the other languages' tags play it), the AI's combat dialogue (16000 Hz, one permutation; with
+MUSIC_PERMUTATIONS of each tag), mission and cinematic dialogue, the multiplayer announcer (English: the other
+languages' tags play it), the AI's combat dialogue (16000 Hz at most, one permutation; with
 --chatter families each family of voices -- marine1 to marine6 -- speaks with its first voice that has the line),
-ambience (stereo where it is, 22050 Hz, two permutations), vehicle engines (16000 Hz, two), looping objects
-(16000 Hz, one), and -- "prompt", dropped when no ring is free at once -- the weapons' actions (a grenade's throw,
-the laser's charge) and the extras the full set had no room for, and the units' and vehicles' animations (getting in
-and out, hatches), doors and overheating (16000 Hz, one). A permutation left out plays a kept one, chunk by chunk in
-proportion.
+ambience (stereo where it is, two permutations), vehicle engines (two), looping objects (one), and -- "prompt",
+dropped when no ring is free at once -- the weapons' actions (a grenade's throw, the laser's charge) and the extras the full set had no room for, the units' and vehicles' animations (getting in
+and out, hatches), doors, overheating, and every sound no rule names (one). The streamed sounds are at 22050 Hz
+(music, dialogue, ambience) or 16000 at most, and at 16000 or 11025 where they have little treble
+(STREAM_RATES). A permutation left out plays a kept one, chunk by chunk in proportion.
 
 Layout (little-endian), version 2:
   header   'H3SB', 2, resident stream count, full key count, small key count, offsets of the resident streams, the
@@ -40,7 +41,9 @@ Layout (little-endian), version 2:
            keys (count, offset): 84 bytes
   stream   data offset (in the file), data bytes, samples, rate, channels, flags (1 streamed, 2 small, 4 full; bits 4-5
            a streamed stream's priority for a ring, 1 ambience to 3 music and dialogue; 0x40 prompt: a claim on a
-           ring that is not met at once fails, xbox_sound.c CLAIM_PROMPT_MS): 16 bytes. Stream indices of
+           ring that is not met at once fails, xbox_sound.c CLAIM_PROMPT_MS; 0x80: the next stream, its data right
+           after this one's, is the same line over the radio, for the console to play when that is most of what is
+           heard of it; a line heard over the radio alone is kept as the radio leaves it): 16 bytes. Stream indices of
            the keys: the resident ones, then the streamed ones (resident count + i)
   key      the game's sound chunk it stands for (the chunk's file_offset, or 0xffffffff for any chunk of the tag;
            the sound tag's index), the stream, the stream's sample where the chunk begins, how many of its samples
@@ -52,15 +55,16 @@ Layout (little-endian), version 2:
 
 import argparse
 import array
+import bisect
 import ctypes
 import fnmatch
 import os
 import re
 import struct
-import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import h3x_cc  # noqa: E402
 from h3x_map import MapError, MapFile  # noqa: E402
 import h3x_resources  # noqa: E402
 
@@ -68,6 +72,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 RATES = {0: 22050, 1: 44100, 2: 32000}   # sound_sample_rate_samples_per_second (sound_definitions.cpp)
 STREAMED, SMALL, FULL = 1, 2, 4
 PRIORITY_SHIFT = 4
+WHOLE_BLOCKS_FROM = 3300   # (samples: 0.15 s) a stream this long is a whole number of 64-sample blocks
+OVER_RADIO = 0x80   # (a streamed stream's flag: the next stream is the same line as it sounds over the radio)
 PROMPT = 0x40   # (a streamed stream's flag: worth playing only on time, so a claim that gets no ring at once fails)
 
 # Halo 3's sound classes (tu/blamlibxbox/sound_classes.cpp)
@@ -93,13 +99,13 @@ C_MISSION_DIALOG, C_CINEMATIC_DIALOG, C_CINEMATIC_FOLEY, C_GAME_EVENT, C_UI = 47
 #   music, dialog, announcer, chatter, ambience, vehicle, loop, late, minor   streamed (STREAMED_KINDS)
 # A tag whose name has "_left\" or "_right\" where another tag has none (the SMG's dual-wield fire loops) plays that
 # tag's streams. Where every permutation of a tag plays one stream, the tag has one key for any of its chunks.
-# Left out: the classes the game drops when their data is not at hand at once (cache_miss_mode discard: flybys, the
-# far gunfire and detonations, particle impacts, vehicle collisions), which only the resident set could play, and
-# the objects' physics impacts (weapon drops, tyres: many, short, and streamed they would crowd the disc's reads).
+# Everything no rule names -- the far gunfire and detonations, casings, particle and physics impacts, vehicle
+# collisions, flybys -- is "minor": it plays when a ring is free at once and takes none from another sound. (Left out
+# until a console of 64 MB read every sound as it plays: 284 of Sierra 117's tags were silent.)
 RULES = [
     ("sound\\music\\*", None, "music"),
     ("sound\\characters\\footsteps\\*", None, "footstep"),
-    ("sound\\weapons\\*eject*", None, None),
+    ("sound\\weapons\\*eject*", None, "minor"),
     ("sound\\weapons\\*charging*", None, "late"),                        # (the spartan laser's charge)
     ("sound\\weapons\\chain_gun\\chain_spin\\*", None, "loop"),
     ("sound\\weapons\\energy_sword\\sword_on_sword", None, "minor"),
@@ -107,14 +113,14 @@ RULES = [
     ("sound\\weapons\\ball\\*", None, "minor"),
     ("sound\\weapons\\*lunge*", None, "minor"),
     ("sound\\weapons\\*shwoosh*", None, "minor"),
-    ("sound\\weapons\\*_dual_*", C_FIRE, None),
+    ("sound\\weapons\\*_dual_*", C_FIRE, "late"),
     ("sound\\weapons\\*_dual_*", None, "late"),          # (dual wielding's ready, reload and poses: streamed)
     ("sound\\weapons\\*", C_FIRE, "fire"),                                # weapon_fire
     ("sound\\weapons\\*melee*", C_MELEE, "melee"),                        # weapon_melee
     ("sound\\weapons\\*reload*", C_RELOAD, "reload"),                     # weapon_reload
     ("sound\\weapons\\frag_grenade\\frag_expl", None, "effect"),
     ("sound\\weapons\\plasma_grenade\\plasma_expl_h3", None, "effect"),
-    ("sound\\visual_fx\\h3_dist_explosion", None, None),                 # (the far one: the near ones play too)
+    ("sound\\visual_fx\\h3_dist_explosion", None, "minor"),              # (the far one: the near ones play too)
     ("sound\\game_sfx\\multiplayer\\comm*", None, None),
     ("sound\\visual_fx\\h3_*explosion*", None, "effect"),
     ("sound\\visual_fx\\human_explosion_small", None, "effect"),
@@ -156,6 +162,8 @@ RULES = [
     ("*", C_READY, "ready"),
     ("*", C_EMPTY, "empty"),
     ("*", C_IMPACT, "impact"),
+    ("sound\\dsp_effects\\*", None, None),    # (--radio-squelch off)
+    ("*", None, "minor"),
 ]
 FOOTSTEP = ["sound\\characters\\footsteps\\chief\\concrete_h3\\walk", "sound\\characters\\footsteps\\chief\\dirt\\walk",
             "sound\\characters\\footsteps\\chief\\*\\walk", "sound\\characters\\footsteps\\*"]
@@ -164,6 +172,14 @@ SMALL_UI = {"sound\\game_sfx\\ui\\button_based_ui_sounds\\cursor_vertical",
             "sound\\game_sfx\\ui\\button_based_ui_sounds\\a_button",
             "sound\\game_sfx\\ui\\button_based_ui_sounds\\b_button", "sound\\game_sfx\\ui\\back1"}
 SMALL_RATE, MUSIC_RATE = 11025, 22050
+# A streamed sound's rate is its kind's or a lower one of these, never a higher: the lowest that loses nothing to speak
+# of, by the loudest 50 ms of what is over the rate's reach against the loudest 50 ms of the sound, in dB. A console of
+# 64 MB reads every sound as it plays, and a stereo ambience at 11025 Hz takes 2.6 times fewer reads than at 22050; in a
+# fight ambience and loops were three reads of four, so those may lose more, and the music and the story's lines next to
+# nothing. (The resident sounds keep their kind's: each is one read at any.)
+STREAM_RATES = (11025, 16000)
+RATE_LOSS = {"ambience": -15, "loop": -15, "music": -35, "dialog": -35, "announcer": -35}
+RATE_LOSS_OTHERS = -25
 LIMITS = {  # kind: (full permutations, full seconds, full rate, small permutations, small seconds); a sound named
     # ...\loop (a looping sound's body: the SMG's fire) is never cut in the full set, and cut to SMALL_LOOP in the
     # small one. The full set is sized for FULL_ROOM.
@@ -186,7 +202,7 @@ def extra_rank(sound):
     name = sound.name
     return (2 if "_water" in name else 0 if name.startswith("sound\\weapons\\") and "\\equipment\\" not in name else 1,
             sound.index)
-# streamed kinds: (permutations, rate, channels (0: as the sound has, mono or stereo), priority for a ring, flags)
+# streamed kinds: (permutations, highest rate, channels (0: as the sound has, mono or stereo), priority for a ring, flags)
 STREAMED_KINDS = {
     "music": (2, MUSIC_RATE, 0, 3, 0), "dialog": (99, 22050, 1, 3, 0), "announcer": (99, 22050, 1, 3, 0),
     "chatter": (1, 16000, 1, 2, 0), "vehicle": (2, 16000, 1, 2, 0), "ambience": (2, 22050, 0, 1, 0),
@@ -212,10 +228,8 @@ def dsp():
     sources = [os.path.join(HERE, "h3x_sound_dsp.c"),
                os.path.join(HERE, "..", "..", "sdk", "audio", "xma_decoder.c")]
     out = os.environ.get("H3X_SOUND_LIB") or os.path.join(os.environ.get("H3X_SOUND_BUILD", HERE), "h3x_sound_dsp.so")
-    if not os.environ.get("H3X_SOUND_LIB") and (
-            not os.path.exists(out) or any(os.path.getmtime(s) > os.path.getmtime(out) for s in sources)):
-        subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-DPORT_MS_ABI=", "-I", os.path.dirname(sources[1]),
-                        "-o", out] + sources + ["-lm"], check=True)
+    if not os.environ.get("H3X_SOUND_LIB"):
+        h3x_cc.build(out, sources, ["-DPORT_MS_ABI=", "-I", os.path.dirname(sources[1])])
     lib = ctypes.CDLL(out)
     lib.h3s_decode.restype = ctypes.c_long
     lib.h3s_decode.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint), ctypes.c_uint, ctypes.c_uint,
@@ -228,6 +242,10 @@ def dsp():
     lib.h3s_resample.restype = ctypes.c_long
     lib.h3s_resample.argtypes = [ctypes.POINTER(ctypes.c_float), ctypes.c_long, ctypes.c_double, ctypes.c_double,
                                  ctypes.POINTER(ctypes.c_float), ctypes.c_long]
+    lib.h3s_treble.restype = ctypes.c_double
+    lib.h3s_treble.argtypes = [ctypes.POINTER(ctypes.c_float), ctypes.c_long, ctypes.c_double, ctypes.c_double]
+    lib.h3s_radio.restype = None
+    lib.h3s_radio.argtypes = [ctypes.POINTER(ctypes.c_float), ctypes.c_long]
     lib.h3s_adpcm.restype = ctypes.c_long
     lib.h3s_adpcm.argtypes = [ctypes.POINTER(ctypes.c_float), ctypes.c_long, ctypes.c_uint, ctypes.c_long,
                               ctypes.c_char_p]
@@ -315,6 +333,42 @@ def play_range(chunk, frames):
     return begin, min(end, frames * 512)
 
 
+def radio_lines(m):
+    """The lines the game sends over its radio: {sound tag's index: {"radio"} heard over it alone, {"radio", "place"} from
+    their speaker's place too (or both ways in different scenes)}. An effect (sfx+) goes there when its channel is 1, and
+    keeps its place with its flag 0; the mission's lines (mdlg) and the cinematics' (cine) name theirs."""
+    ways, lines = {}, {}
+    for t, group in m.tag_groups.items():
+        if group == "sfx+":
+            effects = m.block(m.at(m.tag_addresses[t]), 0x4C)
+            for i in range(effects.count):
+                name, flags, channel = struct.unpack_from(">I12xII", m.tags, effects.offset(i))
+                ways.setdefault(name, {"radio", "place"} if channel == 1 and flags & 1 else
+                                {"radio"} if channel == 1 else {"place"})
+    for t, group in m.tag_groups.items():
+        if group == "mdlg":
+            block = m.block(m.at(m.tag_addresses[t]), 0x14)
+            for i in range(block.count):
+                o = block.offset(i)
+                variants = m.block(o + 4, 0x18)
+                for j in range(variants.count):
+                    v = variants.offset(j)
+                    lines.setdefault(m.u32(v + 16) & 0xFFFF, set()).update(
+                        ways.get(m.u32(v + 20) or m.u32(o + 16), {"place"}))
+    ends = sorted(m.at(a) for a in m.tag_addresses.values()) + [len(m.tags)]
+    for t, group in m.tag_groups.items():
+        if group == "cine":
+            # (ponytail: a line's record is found by its sound reference and the effect 28 bytes on, not by the tag's layout)
+            at = m.at(m.tag_addresses[t])
+            end = ends[bisect.bisect_right(ends, at)]
+            o = m.tags.find(b"snd!", at, end)
+            while o >= 0 and o + 32 <= end:
+                if m.u32(o + 28) in ways:
+                    lines.setdefault(m.u32(o + 12) & 0xFFFF, set()).update(ways[m.u32(o + 28)])
+                o = m.tags.find(b"snd!", o + 4, end)
+    return {sound: way for sound, way in lines.items() if "radio" in way}
+
+
 class Bank:
     def __init__(self, lib):
         self.lib, self.streams = lib, []
@@ -350,10 +404,35 @@ class Bank:
             timeline += count * 512
         return played, layout
 
-    def add_stream(self, pcm, rate_in, rate, channels, seconds, flags, label, loop=False):
+    def rate_for(self, pcm, rate_in, highest, kind):
+        """The rate a sound needs (STREAM_RATES). (One too short for whole blocks at a lower rate stays: it is one read
+        at any.)"""
+        loss = 10 ** (RATE_LOSS.get(kind, RATE_LOSS_OTHERS) / 10)
+        count = len(pcm[0])
+        for rate in STREAM_RATES:
+            if rate < highest and count * rate / rate_in >= WHOLE_BLOCKS_FROM and all(
+                    self.lib.h3s_treble((ctypes.c_float * count).from_buffer(ch), count, float(rate_in), rate * 0.475) < loss
+                    for ch in pcm):
+                return rate
+        return highest
+
+    def radio(self, pcm, rate):
+        """A line as the game's radio leaves it, as long as it was."""
+        out = []
+        for ch in pcm:
+            up = array.array("f", bytes(4 * (int(len(ch) * 48000 / rate) + 1)))
+            floats = (ctypes.c_float * len(up)).from_buffer(up)
+            n = self.lib.h3s_resample((ctypes.c_float * len(ch)).from_buffer(ch), len(ch), float(rate), 48000.0, floats, len(up))
+            self.lib.h3s_radio(floats, n)
+            down = array.array("f", bytes(4 * len(ch)))
+            self.lib.h3s_resample(floats, n, 48000.0, float(rate), (ctypes.c_float * len(down)).from_buffer(down), len(down))
+            out.append(down)
+        return out
+
+    def add_stream(self, pcm, rate_in, rate, channels, seconds, flags, label, loop=False, own_rate=True):
         """Resamples (and downmixes or cuts) a permutation's samples (arrays of floats, one a channel) into a new
-        stream; returns its index and the ratio of its samples to the source's. A cut sound fades out; a cut loop
-        instead blends what followed the cut into its start, so that it repeats without a seam."""
+        stream, at `rate` or a lower one that does for it (rate_for); returns its index and the ratio of its samples to
+        the source's. A cut sound fades out; a cut loop instead blends what followed the cut into its start, so that it repeats without a seam."""
         if channels == 1 and len(pcm) == 2:
             left, right = pcm
             mono = array.array("f", left)
@@ -374,19 +453,27 @@ class Bank:
                 for ch in pcm:
                     for i in range(fade):
                         ch[limit - fade + i] *= 1.0 - (i + 1) / fade
+        if flags & STREAMED and own_rate:
+            rate = self.rate_for(pcm, rate_in, rate, label.split(" ", 1)[0])
         count = len(pcm[0])
         capacity = int(count * rate / rate_in) + 2
+        ratio = rate / rate_in
+        if capacity >= WHOLE_BLOCKS_FROM:
+            # the sound chip plays and repeats whole blocks: the length is brought to them (by at most 32 samples, under
+            # 1% of the pitch), or a loop would have a gap of up to 3 ms in every turn
+            capacity = int(count * ratio / 64 + 0.5) * 64
+            ratio = capacity / count
         planar = array.array("f", bytes(4 * capacity * len(pcm)))
         frames = 0
         for c, ch in enumerate(pcm):
             dst = (ctypes.c_float * capacity).from_buffer(planar, 4 * c * capacity)
-            frames = self.lib.h3s_resample((ctypes.c_float * count).from_buffer(ch), count, float(rate_in), float(rate),
+            frames = self.lib.h3s_resample((ctypes.c_float * count).from_buffer(ch), count, 1.0, ratio * (1 + 1e-9),
                                            dst, capacity)
         out = ctypes.create_string_buffer((frames + 63) // 64 * 36 * len(pcm))
         written = self.lib.h3s_adpcm((ctypes.c_float * len(planar)).from_buffer(planar), capacity, len(pcm), frames, out)
         self.streams.append({"data": out.raw[:written], "samples": frames, "rate": rate, "channels": len(pcm),
                              "flags": flags, "label": label})
-        return len(self.streams) - 1, rate / rate_in
+        return len(self.streams) - 1, ratio
 
     def key(self, lists, sound, chunk, stream, first, count):
         begin = chunk[3] if chunk[2] & 8 else 0
@@ -555,6 +642,7 @@ def main():
             return 0
         lib = dsp()
         bank = Bank(lib)
+        radio, radio_made = radio_lines(m), [0, 0]
         cache = {}
 
         def data_of(sound):
@@ -708,10 +796,8 @@ def main():
                 if bank.full_memory() > FULL_ROOM - EXTRA_MARGIN:
                     bank.drop_streams_from(mark)
                     n_left += 1
-                    # (one the game waits for -- every class but the impacts', which it drops when they are not at
-                    # hand -- is streamed instead: it starts a little later, from a ring)
-                    if kind != "impact":
-                        streamed_sounds["late"].append(sound)
+                    # (streamed instead: it starts a little later, from a ring)
+                    streamed_sounds["minor" if kind == "impact" else "late"].append(sound)
                     continue
                 n_kept += made != []
             extra_counts[kind] = (n_kept, n_left)
@@ -756,12 +842,29 @@ def main():
                     if not decoded:
                         continue
                     pcm, layout = decoded
-                    stream, ratio = bank.add_stream(pcm, sound.rate, rate, channels or sound.channels, 0, flags,
-                                                    kind + " " + sound.name)
+                    way = radio.get(sound.index, ()) if flags & STREAMED else ()
+                    line_rate = rate
+                    if way == {"radio"}:
+                        # (the rate is the line's own: the radio's distortion must not raise it)
+                        line_rate = bank.rate_for(pcm, sound.rate, rate, kind)
+                        pcm = bank.radio(pcm, sound.rate)
+                    stream, ratio = bank.add_stream(pcm, sound.rate, line_rate, channels or sound.channels, 0, flags,
+                                                    kind + " " + sound.name, own_rate=way != {"radio"})
+                    if "place" in way:
+                        # (the same line over the radio right behind it, block for block the same length)
+                        twin, _ = bank.add_stream(bank.radio(pcm, sound.rate), sound.rate, bank.streams[stream]["rate"],
+                                                  channels or sound.channels, 0, flags, kind + " " + sound.name + " (radio)",
+                                                  own_rate=False)
+                        assert twin == stream + 1 and bank.streams[twin]["samples"] == bank.streams[stream]["samples"]
+                        bank.streams[stream]["flags"] |= OVER_RADIO
+                        if kind == "chatter":
+                            bank.streams[twin]["chatter"] = True
+                    if way:
+                        radio_made["place" in way] += 1
                     if kind == "chatter":
                         bank.streams[stream]["chatter"] = True
                     total = bank.streams[stream]["samples"]
-                    seconds_total += total / rate
+                    seconds_total += total / bank.streams[stream]["rate"]
                     spans = []
                     for i, (chunk, begin, at) in enumerate(layout):
                         first = int(round(at * ratio))
@@ -788,6 +891,7 @@ def main():
             log(f"  streamed {kind}: {tags} tags ({aliases} more play another's), {keys_made} keys, "
                 f"{seconds_total:.0f} s, {data_bytes / 1048576:.1f} MB")
 
+        log(f"  over the radio: {radio_made[0]} lines alone, {radio_made[1]} from their place too (each kept both ways)")
         regions = bank.write(options.output)
         # the report: every stream, by set
         log("")

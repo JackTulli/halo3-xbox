@@ -46,7 +46,7 @@ class Texture:
     """One image of a bitmap tag."""
     __slots__ = ("tag", "tag_name", "image", "data_at", "resource", "pair_index", "control_at", "format_at",
                  "width", "height", "depth", "levels", "type", "split", "d3d_format", "primary_size", "secondary_size",
-                 "interface", "structure", "users", "record", "sprite", "to_display", "display_shared", "fade", "relief", "people")
+                 "interface", "structure", "users", "record", "sprite", "to_display", "fade", "relief", "people")
 
     def describe(self):
         return (f"{self.width}x{self.height}" + (f"x{self.depth}" if self.type in (1, 3) else "") +
@@ -170,7 +170,7 @@ def collect(m, with_users=True):
             texture.secondary_size = m.s32(texture.control_at + 0x14)
             texture.interface = texture.structure = False
             texture.to_display = False     # (h3x_display.py: a linear colour texture taken to the display's terms)
-            texture.display_shared = texture.fade = False     # (h3x_display.py: --display-also, --fade-mips)
+            texture.fade = False     # (h3x_display.py: --fade-mips)
             texture.relief = None     # (h3x_relief.py)
             texture.people = None     # (h3x_people.py)
             texture.users = ()

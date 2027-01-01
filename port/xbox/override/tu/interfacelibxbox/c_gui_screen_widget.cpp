@@ -1254,13 +1254,13 @@ void c_alternate_controller_datasource::get_column_names(long *const column_name
 }
 
 // ---- (build 110) the console port's STENCIL SHADOWS row in Settings > Screen Settings, after the map's rows
-// (port/xbox/src/xbox_shadows.c; its texts and what its picker does: start_menu_settings_controls.cpp's override)
+// (port/xbox/src/xbox_shadows.c; its texts and what A does: start_menu_settings_controls.cpp's override)
 extern "C" int xr_shadows_on(void);
+extern "C" int port_xbox_shadows_offered(void);
 enum
 {
     _port_string_shadows_name = 0x00fe0050,
     _port_string_shadows_description,
-    _port_string_shadows_values,
     _port_string_shadows_off,
     _port_string_shadows_on,
     k_port_shadows_element = 0x00fe0002,
@@ -1344,59 +1344,12 @@ private:
     }
 };
 
-class c_settings_shadows_values_datasource : public c_gui_ordered_data
-{
-public:
-    virtual void get_column_names(long *const column_names, long *column_count)
-    {
-        *column_count = 0;
-        column_names[(*column_count)++] = _string_id_value;
-        column_names[(*column_count)++] = _string_id_name;
-        column_names[(*column_count)++] = _string_id_description;
-    }
-    virtual bool get_integer_value(long element_handle, long value_name, long *value)
-    {
-        if ((unsigned long)element_handle > 1 || value_name != _string_id_value)
-            return false;
-        *value = element_handle;
-        return true;
-    }
-    virtual bool get_string_id_value(long element_handle, long value_name, long *value)
-    {
-        if ((unsigned long)element_handle > 1 || (value_name != _string_id_name && value_name != _string_id_description))
-            return false;
-        *value = value_name == _string_id_description ? _port_string_shadows_description :
-            element_handle ? _port_string_shadows_on : _port_string_shadows_off;
-        return true;
-    }
-
-protected:
-    virtual long get_current_item_count_internal() { return 2; }
-};
-
-// the page's rows, made by its own initialize_datasource (c_gui_screen_widget.cpp's override), and the picker's values
+// the page's rows, for its own initialize_datasource
 extern "C" c_gui_data *port_xbox_display_rows(void *memory, c_gui_data *base, c_player_profile_interface *profile, c_gui_screen_widget *screen)
 {
+    if (!port_xbox_shadows_offered())
+        return new (memory) c_alternate_controller_datasource(base, profile, screen);
     return new (memory) c_settings_display_port_items_datasource(base, profile, screen);
-}
-
-extern "C" void port_xbox_display_values(c_gui_screen_widget *screen)
-{
-    if (screen->m_datasource_count >= (long)(sizeof(screen->m_datasource) / sizeof(screen->m_datasource[0])))
-        return;
-    void *memory = user_interface_malloc_tracked(sizeof(c_settings_shadows_values_datasource), 0, 0);
-    if (memory != 0)
-    {
-        c_settings_shadows_values_datasource *values = new (memory) c_settings_shadows_values_datasource;
-        if (values->initialize(_port_string_shadows_values))
-        {
-            screen->m_datasource[screen->m_datasource_count] = values;
-            screen->m_datasource_count++;
-            return;
-        }
-        values->~c_settings_shadows_values_datasource();
-        user_interface_free(values);
-    }
 }
 
 // @address 0x4bebc8 ?initialize_datasource@c_start_menu_settings_display@@UAAXXZ
@@ -1414,7 +1367,6 @@ void c_start_menu_settings_display::initialize_datasource()
                     widget, controller_globals().controllers[controller].get_player_profile_interface(), this);
                 if (datasource->initialize()) {
                     add_datasource(datasource);
-                    port_xbox_display_values(this);
                     return;
                 }
                 datasource->~c_alternate_controller_datasource();

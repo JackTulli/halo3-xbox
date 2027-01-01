@@ -41,13 +41,6 @@ instead of three and the text screen as the depth buffer are 2.4 MB less to leav
 keeps its tables in the pool. 10.375 MB: with the main menu up on the rig about 9.5 MB of it are in use
 (port/xbox/SMALL_CONSOLE.md). */
 #define XBOX_POOL_FREE_MARGIN_SMALL 0x00A60000UL
-/* and what the game touches again of its zeroed data given back at start-up (nx_demand.c): 4.8 MB of its 7.2 MB in a
-fight on Last Resort, and some more (HALO3_XBOX_DEMAND_KB); the kernel has over 1 MB free beside it. The rest is the
-pager's: 1.2 MB more frames there when this was 6 MB, and in the emulator's fight 3 to 18 of about 38 seconds spent
-reading, where it was 20 to 28. */
-#define XBOX_DEMAND_AGAIN 0x00580000UL
-/* the same on a console of 128 MB (build 99): 4.9 MB of data and 1.1 of code in The Covenant, and 3 MB free beside it */
-#define XBOX_DEMAND_AGAIN_LARGE 0x00680000UL
 /* smaller than this and the game cannot start */
 #define XBOX_POOL_MINIMUM 0x01000000UL
 /* the game's stages round to 64 KB; the pool's size is tried in 1 MB steps */

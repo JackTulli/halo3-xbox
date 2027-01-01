@@ -1745,6 +1745,7 @@ static __forceinline void particle_block_queue_address(s_gpu_storage_ushort2 *st
 // (port/xbox/render/xr_game.h's, which this unit has no include path to: they must match field for field)
 #define XR_GAME_PARTICLE_SAMPLES 9
 #define XR_GAME_PARTICLE_FRAMES 16
+#define XR_GAME_PARTICLE_FRAME_ONE 16384.0f
 struct xr_game_particle_look
 {
     const void *texture_header;
@@ -1753,7 +1754,7 @@ struct xr_game_particle_look
     long blend_mode;
     long billboard;
     float sprite[4];
-    float frames[XR_GAME_PARTICLE_FRAMES][4];
+    short frames[XR_GAME_PARTICLE_FRAMES][4];
     long frame_count;
     float gravity, drag, spin_drag;
     float scale[XR_GAME_PARTICLE_SAMPLES];
@@ -1764,14 +1765,11 @@ struct xr_game_particle_look
     // (mpvis: h3_particle_alpha.py, the struct's copy)
     const void *base_header;
     const void *alpha_header;
-    long alpha_product;
     long alpha_billboard;
-    // (build 98, the struct's copy)
     const void *palette_header;
-    int linear_base, linear_palette;
-    float palette_row[XR_GAME_PARTICLE_SAMPLES];
-    float black_point[XR_GAME_PARTICLE_SAMPLES];
-    long soft, fogged, distortion;
+    float palette[XR_GAME_PARTICLE_SAMPLES];
+    long bitmap_vertical;
+    float axes[2][3];
 };
 struct xr_game_particle
 {
@@ -1781,14 +1779,13 @@ struct xr_game_particle
     float rotation, spin;
     float size;
     float frame;
+    float frame_rate;
+    long flips;
     float color[4];
     long transient;
 };
 extern "C" long xr_game_particle_limit(void);
 extern "C" int xr_game_particle_in_view(const float *position, float size);
-extern "C" int xr_game_particle_seen(const float *position, float size);
-extern "C" float xr_game_cut_smoke(void);
-extern "C" int xr_game_particle_seen(const float *position, float size);
 extern "C" int xr_game_particle_from_camera(float *position, float *velocity);
 extern "C" int xr_game_particle_wants_look(unsigned long key);
 extern "C" void xr_game_particle_spawn(const struct xr_game_particle *particle, const struct xr_game_particle_look *look);
@@ -1815,8 +1812,7 @@ enum
     k_port_xbox_particle_size = 3,
     k_port_xbox_particle_scale = 4,
     k_port_xbox_particle_tint = 5,
-    k_port_xbox_particle_alpha = 6,
-    k_port_xbox_particle_black_point = 7
+    k_port_xbox_particle_alpha = 6
 };
 
 static const c_function_definition *port_xbox_particle_function(const c_editable_property_base *property)
@@ -1835,22 +1831,10 @@ static long port_xbox_particle_parameter_count(const c_particle_controller *cont
     return ((const s_tag_block *)((const char *)controller + 4))->count;
 }
 
-// (build 105) The Xbox 360's shader multiplied the sprite's picture by these colours in linear light; here they multiply
-// it as it is shown, so they are taken to the display's terms, as the level's and the objects' are (render_mesh.cpp).
-// Without it the smoke of a rocket in the shade, 0.45 grey times 0.31 light, was a black ball. A colour brighter than
-// white keeps its strength (xr_particles.c gives it back as opacity); only its hue is taken over.
-static void port_xbox_particle_display(float *color)
+// a tag's colour is linear light; the renderer works in the display's terms (render_mesh.cpp does the same to a level's)
+static float port_xbox_particle_display(float light)
 {
-    float most = 1.0f;
-    for (long channel = 0; channel < 3; channel++)
-        if (color[channel] > most)
-            most = color[channel];
-    for (long channel = 0; channel < 3; channel++)
-    {
-        const float share = color[channel] / most;
-        if (share < 1.0f)
-            color[channel] = share > 0.0f ? most * (float)pow((double)share, 1.0 / 2.2) : 0.0f;
-    }
+    return light > 0.0f && light != 1.0f ? powf(light, 1.0f / 2.2f) : light;
 }
 
 static void port_xbox_particle_color(const c_editable_property_base *property, const c_particle_state_list *states, float *color)
@@ -1892,7 +1876,6 @@ static void port_xbox_particle_look(xr_game_particle_look *look, const c_particl
     look->particle_tag = definition_index;
     look->bitmap_tag = NONE;
     look->blend_mode = 3;   // (alpha blended, until the material says)
-    bool black_point = false;
     // the material: its first texture (a particle's base map), with the bitmap of its group the material names
     const s_render_method_postprocess_definition *postprocess = definition->m_render_method_postprocess.count > 0 ?
         (const s_render_method_postprocess_definition *)definition->m_render_method_postprocess.address : 0;
@@ -1903,7 +1886,6 @@ static void port_xbox_particle_look(xr_game_particle_look *look, const c_particl
         // default 1x1 bitmap (color_white) takes its shape from a later one, its alpha map, and drawing the white
         // one gave see-through squares; the first texture only when there is no other
         int chosen_tiny = 1;
-        long chosen_curve = 0;
         if (postprocess->textures.count > 0)
             look->bitmap_tag = ((const s_render_method_texture *)postprocess->textures.address)->bitmap.index;
         for (long texture_number = 0; texture_number < postprocess->textures.count; texture_number++)
@@ -1928,7 +1910,6 @@ static void port_xbox_particle_look(xr_game_particle_look *look, const c_particl
                 look->texture_header = texture_ref.get_d3d_texture();
                 look->bitmap_tag = texture->bitmap.index;
                 chosen_tiny = tiny;
-                chosen_curve = entry ? entry->curve : 0;
             }
             if (!chosen_tiny)
                 break;
@@ -1936,54 +1917,23 @@ static void port_xbox_particle_look(xr_game_particle_look *look, const c_particl
         // (mpvis: h3_particle_alpha.py) an albedo with an alpha map of its own (the template's first option: 1
         // diffuse plus billboard alpha, 3 palettized plus billboard alpha, 4 diffuse plus sprite alpha, 5 palettized
         // plus sprite alpha; their textures base map, (palette,) alpha map): the colour from the base map, the shape
-        // from the alpha map, which the renderer draws together (the base map alone was a square)
+        // from the alpha map, which the renderer draws together (the base map alone was a square). 2 is palettized
+        // alone: colour and shape both the palette's
         const short albedo = definition->m_render_method_options.count > 0 ?
             ((const short *)definition->m_render_method_options.address)[0] : (short)0;
         const long alpha_number = albedo == 1 || albedo == 4 ? 1 : albedo == 3 || albedo == 5 ? 2 : -1;
-        if (alpha_number > 0)
+        if (albedo == 2 || albedo == 3 || albedo == 5)
+            look->palette_header = port_xbox_particle_entry_header(postprocess, 1);
+        if (alpha_number > 0 || look->palette_header)
         {
             look->base_header = port_xbox_particle_entry_header(postprocess, 0);
             look->alpha_header = look->base_header ? port_xbox_particle_entry_header(postprocess, alpha_number) : 0;
-            if (!look->alpha_header)
+            if (alpha_number > 0 && !look->alpha_header)
                 look->base_header = 0;
-            look->alpha_product = albedo == 3 || albedo == 5;
             look->alpha_billboard = albedo == 1 || albedo == 3;
         }
-        // (build 98) a palettized albedo's palette, its second texture (xr_particles.c looks the sheet's numbers up in
-        // it); and the material's options in the template's order: albedo, blend, specialized rendering (1 and 2 bend
-        // the frame behind), lighting, render targets, depth fade, black point, fog
-        if (albedo == 2 || albedo == 3 || albedo == 5)
-            look->palette_header = port_xbox_particle_entry_header(postprocess, 1);
-        // (build 105) colours stored for linear light (the bitmap's curve 3), of a sprite that covers what is behind it (3 by
-        // its alpha, 5 its colour times its alpha first): shown through a ramp to the display's terms (xr_particles.c). What
-        // only adds its light stays as it is.
-        if (look->blend_mode == 3 || look->blend_mode == 5)
-        {
-            for (long number = 0; number < 2 && number < postprocess->textures.count; number++)
-            {
-                const s_render_method_texture *texture = (const s_render_method_texture *)postprocess->textures.address + number;
-                if (texture->bitmap.index == NONE || (number == 1 && !look->palette_header))
-                    continue;
-                const bitmap_group *group = (const bitmap_group *)tag_get('bitm', texture->bitmap.index);
-                long bitmap_index = texture->index;
-                if (bitmap_index > group->bitmaps.count - 1)
-                    bitmap_index = group->bitmaps.count - 1;
-                if (bitmap_index < 0)
-                    continue;
-                const long curve = ((const bitmap_data *)group->bitmaps.address)[bitmap_index].curve;
-                if (number == 1)
-                    look->linear_palette = curve == 3;
-                else
-                    look->linear_base = (look->base_header ? curve : chosen_curve) == 3;
-            }
-        }
-        const short *options = (const short *)definition->m_render_method_options.address;
-        const long option_count = definition->m_render_method_options.count;
-        look->distortion = option_count > 2 && options[2] != 0;
-        look->soft = option_count > 5 && options[5] != 0;
-        look->fogged = option_count > 7 && options[7] != 0;
-        black_point = option_count > 6 && options[6] != 0;
     }
+    look->bitmap_vertical = (definition->flags2 & 0x20) != 0;
     look->billboard = definition->count;
     // the sprite's rectangle in units of the particle's size (a corner and the size: the tag's run-time table), and
     // its frames in the texture (the first entry of their table is their count)
@@ -1999,7 +1949,13 @@ static void port_xbox_particle_look(xr_game_particle_look *look, const c_particl
             count = XR_GAME_PARTICLE_FRAMES;
         if (frames[0] >= 1.0f && frames[0] < (float)count)
             count = (long)frames[0];
-        memcpy(look->frames, frames + 4, count * 4 * sizeof(float));
+        for (long value = 0; value < count * 4; value++)
+        {
+            // (a corner is anywhere on a texture that repeats, up to seven times over: its place in the first is the same)
+            const float given = frames[4 + value], part = (value & 2 ? given : given - floorf(given)) * XR_GAME_PARTICLE_FRAME_ONE;
+            look->frames[value / 4][value % 4] = (short)(part >= 32767.0f ? 32767.0f : part <= -32767.0f ? -32767.0f :
+                floorf(part + 0.5f));
+        }
         look->frame_count = count;
     }
 
@@ -2027,18 +1983,16 @@ static void port_xbox_particle_look(xr_game_particle_look *look, const c_particl
         port_xbox_particle_color(&definition->m_color, &states, color);
         float intensity = port_xbox_particle_value(&definition->m_intensity, &states);
         for (long channel = 0; channel < 3; channel++)
-            tint[channel] *= color[channel] * intensity;
-        port_xbox_particle_display(tint);
-        for (long channel = 0; channel < 3; channel++)
-            look->color[channel][sample] = tint[channel];
+            look->color[channel][sample] = port_xbox_particle_display(tint[channel] * color[channel] * intensity);
         look->scale[sample] = port_xbox_particle_value(port_xbox_particle_property(emitter_definition, k_port_xbox_particle_scale), &states);
-        look->alpha[sample] = port_xbox_particle_value(port_xbox_particle_property(emitter_definition, k_port_xbox_particle_alpha), &states) *
+        // (the Xbox 360 keeps the alpha as a byte between its two shaders: one at most, and the intensity after that)
+        const float alpha = port_xbox_particle_value(port_xbox_particle_property(emitter_definition, k_port_xbox_particle_alpha), &states) *
             port_xbox_particle_value(&definition->m_alpha, &states);
+        look->alpha[sample] = (alpha > 1.0f ? 1.0f : alpha) * (definition->flags2 & 0x40 ? intensity : 1.0f);
+        if (look->palette_header)
+            look->palette[sample] = port_xbox_particle_value(&definition->m_palette_animation, &states);
         look->frame[sample] = port_xbox_particle_value(&definition->m_frame_index, &states);
         look->aspect[sample] = port_xbox_particle_value(&definition->m_aspect_ratio, &states);
-        look->palette_row[sample] = look->palette_header ? port_xbox_particle_value(&definition->m_palette_animation, &states) : 0.0f;
-        look->black_point[sample] = black_point ?
-            port_xbox_particle_value(port_xbox_particle_property(emitter_definition, k_port_xbox_particle_black_point), &states) : 0.0f;
     }
 }
 
@@ -2082,13 +2036,12 @@ static void port_xbox_particle_queue(const s_particle_emitter_gpu_block *referen
     }
     // (nothing more is worked out for a particle no view could see, whatever its size turns out to be: three world
     // units is more than any sprite's)
-    // (build 110) but for what is very far away, of which the size is asked below
-    const int seen = xr_game_particle_seen(spawn.position, 3.0f);
-    if (!seen)
+    if (!xr_game_particle_in_view(spawn.position, 3.0f))
         return;
     const c_particle_definition *definition = TAG_GET('prt3', c_particle_definition, definition_index);
-    // (particle models, the 3D debris, are not sprites)
-    if (!definition || definition->get_particle_is_particle_model())
+    // (particle models, the 3D debris, are not sprites; and a distortion's picture is a normal map that bends what is
+    // behind it, no colour: nothing is drawn of it)
+    if (!definition || definition->get_particle_is_particle_model() || (definition->flags2 & 0x2000))
         return;
     const c_particle_emitter_definition *emitter_definition = system_definition->get_emitter(reference->unit_index);
     // (an emitter's particles share a look: the emitter's block, its definition and its particle's tag name it)
@@ -2098,31 +2051,18 @@ static void port_xbox_particle_queue(const s_particle_emitter_gpu_block *referen
     spawn.inverse_lifespan = particle->m_inverse_lifespan;
     // (the tags turn in revolutions: the renderer in radians)
     spawn.spin = particle->m_rotational_velocity * 6.2831853f;
-    spawn.color[0] = particle->m_color.rgb.red;
-    spawn.color[1] = particle->m_color.rgb.green;
-    spawn.color[2] = particle->m_color.rgb.blue;
     // (the particle's own alpha is no opacity: c_particle_definition::initialize_particle starts it at nothing and adds
-    // the lightmap tint's alpha to it, for the Xbox 360's shader; the opacity is all in the tags' alpha functions)
-    // (build 110) but for a fire thousands of units away, which the Xbox 360 drew many times over white, with a glow round it
-    spawn.color[3] = seen < 0 ? 3.0f : 1.0f;
+    // the lightmap tint's alpha to it, the power of two its colour is to be multiplied by; the opacity is all in the
+    // tags' alpha functions)
+    const float brighter = particle->m_color.alpha > 0.0f ? powf(2.0f, particle->m_color.alpha) : 1.0f;
+    spawn.color[0] = port_xbox_particle_display(particle->m_color.rgb.red * brighter);
+    spawn.color[1] = port_xbox_particle_display(particle->m_color.rgb.green * brighter);
+    spawn.color[2] = port_xbox_particle_display(particle->m_color.rgb.blue * brighter);
+    spawn.color[3] = 1.0f;
     // (a tint from the lightmap where the game has no light probe to give, as on this console so far, is black: the
     // particle is drawn untinted instead)
-    if (spawn.color[0] + spawn.color[1] + spawn.color[2] < 0.01f)
-        spawn.color[0] = spawn.color[1] = spawn.color[2] = seen < 0 ? 1.0f : xr_game_cut_smoke();
-    else if (spawn.color[0] == 1.0f && spawn.color[1] == 1.0f && spawn.color[2] == 1.0f)
-        spawn.color[0] = spawn.color[1] = spawn.color[2] = seen < 0 ? 1.0f : xr_game_cut_smoke();
-    else
-    {
-        // (build 105) the light where it was born: the game keeps what is over white as a power of two in the alpha
-        const float power = particle->m_color.alpha;
-        if (power > 0.0f && power <= 4.0f)
-            for (long channel = 0; channel < 3; channel++)
-                spawn.color[channel] *= (float)pow(2.0, (double)power);
-        for (long channel = 0; channel < 3; channel++)
-            if (spawn.color[channel] > 1.0f)
-                spawn.color[channel] = 1.0f;
-        port_xbox_particle_display(spawn.color);
-    }
+    if (particle->m_color.rgb.red + particle->m_color.rgb.green + particle->m_color.rgb.blue < 0.01f)
+        spawn.color[0] = spawn.color[1] = spawn.color[2] = 1.0f;
     spawn.transient = temporary;
     // its own size and starting turn, and its own frame where the tags give each particle one for good (a random
     // piece of a smoke plate): evaluated for this particle
@@ -2131,17 +2071,37 @@ static void port_xbox_particle_queue(const s_particle_emitter_gpu_block *referen
     states.set_particle_location(location);
     states.set_particle(particle);
     spawn.size = port_xbox_particle_value(port_xbox_particle_property(emitter_definition, k_port_xbox_particle_size), &states);
-    spawn.rotation = port_xbox_particle_value(port_xbox_particle_property(emitter_definition, k_port_xbox_particle_rotation), &states) * 6.2831853f;
+    // (m_random_offset: the turn a particle is born with where its definition asks for one at random, and what the game
+    // turns the ones it moves itself by)
+    spawn.rotation = (port_xbox_particle_value(port_xbox_particle_property(emitter_definition, k_port_xbox_particle_rotation), &states) +
+        particle->m_random_offset) * 6.2831853f;
+    spawn.frame_rate = particle->m_property_values.m_animation_rate;
+    // (the bits the Xbox 360's shader takes: the ninth of the first two of the particle's random numbers)
+    spawn.flips = definition->flags2 & ((particle->m_random_seed[0] >> 8 & 1) | (particle->m_random_seed[1] >> 7 & 2));
     spawn.frame = definition->m_frame_index.is_constant_over_time() ? port_xbox_particle_value(&definition->m_frame_index, &states) : -1.0f;
-    if (!(spawn.size > 0.0f) || !(spawn.inverse_lifespan > 0.0f) ||
-        (seen < 0 && !xr_game_particle_in_view(spawn.position, 2.0f * spawn.size)))
+    if (!(spawn.size > 0.0f) || !(spawn.inverse_lifespan > 0.0f))
         return;
-    if (seen < 0)
-        spawn.size *= 1.7f;
     if (xr_game_particle_wants_look(spawn.key))
     {
         static xr_game_particle_look look;   // (large, and this runs on one thread: the emitters' update)
         port_xbox_particle_look(&look, definition, definition_index, emitter_definition, system, location, particle);
+        // the way the styles that face no camera lie: 4 and 6 upwards, 5, 7 and 8 flat, by the world (4, 5, 8) or by the
+        // emitter (6, 7: a spray stands on what was hit, wall or floor)
+        const bool upwards = look.billboard == 4 || look.billboard == 6;
+        look.axes[0][upwards ? 2 : 0] = look.axes[1][1] = 1.0f;
+        if ((look.billboard == 6 || look.billboard == 7) && system_definition->get_coordinate_system() != 0)
+        {
+            const real_vector3d *axes[2] = { upwards ? &emitter->m_matrix.up : &emitter->m_matrix.forward, &emitter->m_matrix.left };
+            for (long axis = 0; axis < 2; axis++)
+            {
+                float origin[3] = { 0.0f, 0.0f, 0.0f };
+                look.axes[axis][0] = axes[axis]->i;
+                look.axes[axis][1] = axes[axis]->j;
+                look.axes[axis][2] = axes[axis]->k;
+                if (location->state & 1)
+                    xr_game_particle_from_camera(origin, look.axes[axis]);
+            }
+        }
         xr_game_particle_spawn(&spawn, &look);
     }
     else

@@ -27,9 +27,9 @@ port_config_init loads through setenv.
 
 /* ---------- settings */
 
-#define SETTING_COUNT 96
+#define SETTING_COUNT 112
 #define SETTING_NAME 48
-#define SETTING_VALUE 208
+#define SETTING_VALUE 240
 
 static struct
 {
@@ -50,14 +50,12 @@ that server (live.c over nx_live.c): off unless a disc or halo3.ini sets it */
 static const char *const console_defaults[][2] =
 {
 	/* sound (xbox_sound.c): HALO3_XBOX_AUDIO 1 plays the map's sound bank (maps\<map>.h3s), 0 none (the game then
-	makes no voices at all); HALO3_XBOX_VOLUME 0 to 100; HALO3_XBOX_SOUND_SET auto (the full set with 128 MB, the
-	small one with 64), full or small; HALO3_XBOX_AUDIO_PATH auto (the emulator: the audio processor's voice, a
-	console: AC97), apu or ac97 */
+	makes no voices at all); HALO3_XBOX_VOLUME 0 to 200; HALO3_XBOX_SOUND_SET auto (every sound), full or small (a
+	few, held in memory) */
 	{ "HALO3_NO_AUDIO", "0" },
 	{ "HALO3_XBOX_AUDIO", "1" },
 	{ "HALO3_XBOX_VOLUME", "100" },
 	{ "HALO3_XBOX_SOUND_SET", "auto" },
-	{ "HALO3_XBOX_AUDIO_PATH", "auto" },
 	{ "HALO3_LAN", "1" },
 	/* XBOX LIVE, THE SWITCH. Upstream's client (port/sdk/online/live.c over nx_live.c and nx_tls.c) is on when this
 	names a server and off when it is empty: then nothing of it runs and nothing leaves the console.
@@ -74,9 +72,9 @@ static const char *const console_defaults[][2] =
 	takes, every 60 s) */
 	{ "HALO3_XBOX_LIVE_WAIT", "0" },
 	/* 1: Live's economies for one 733 MHz processor: a kept connection is used again for 18 s (the heartbeat every
-	15 s then rides one connection instead of a TLS handshake each time), TLS sessions are resumed, Live's threads
-	run level with the render thread (below the main thread), and the invites poll every 5 s is not made (the
-	console has no Guide to show an invite). 0: upstream's way in all four */
+	15 s and the invites' poll every 5 s then ride one connection instead of a TLS handshake each time), TLS sessions
+	are resumed, and Live's threads run level with the render thread (below the main thread). 0: upstream's way in all
+	three */
 	{ "HALO3_XBOX_LIVE_LEAN", "1" },
 	/* the stall watch (nx_stall.c): a pass of the main loop longer than this many milliseconds is a stall: logged
 	with every thread's place, counted for the memory report (BACK and both sticks); 0 off.
@@ -85,18 +83,41 @@ static const char *const console_defaults[][2] =
 	{ "HALO3_XBOX_STALL_PHYSICS", "0" },
 	{ "HALO3_FPS", "30" },
 	{ "HALO3_INTERPOLATE", "0" },
-	/* the start-up's tests (nx_gpu_test.c): the colour bars are off now that
-	the renderer's own test screen covers the same ground; that one runs
-	three seconds at every start until the game's own picture is trusted */
+	/* the start-up's tests (nx_gpu_test.c): off by default so boots go straight
+	to the game without exercising untested GPU/SEH/file paths. Enable via
+	halo3-xbox.txt or halo3.ini when diagnosing a console. */
 	{ "HALO3_XBOX_GPU_TEST", "0" },
-	{ "HALO3_XBOX_RENDER_TEST", "1" },
+	{ "HALO3_XBOX_RENDER_TEST", "0" },
+	{ "HALO3_XBOX_FILE_SELFTEST", "0" },
+	{ "HALO3_XBOX_SSE_SELFTEST", "0" },
+	{ "HALO3_XBOX_POOL_PAUSE", "0" },
+	{ "HALO3_XBOX_MEM_PROBE", "1" },
+	{ "HALO3_XBOX_NETWORK", "1" },
+	{ "HALO3_XBOX_REMOTE", "1" },
+	/* what the main menu's QUIT TO XBOX DASHBOARD and the network's EXIT start (nx_exit_to_launcher): an XBE on C:, E:, F: or G:;
+	empty, or not there: the dashboard */
+	{ "HALO3_XBOX_LAUNCHER", "E:\\DEVKIT\\0_NXLauncher\\default.xbe" },
+	/* 1: the front side bus (and with it the processor and the memory) at the clock port/xbox/tools/ramtest found good
+	on this console and left in T:\clock.txt; without that file nothing changes. 0: the console's own clock */
+	{ "HALO3_XBOX_OVERCLOCK", "0" },
+	{ "HALO3_XBOX_FLOAT_Z", "1" },
+	{ "HALO3_XBOX_LOW_GPU_POOL", "0" },
+	{ "HALO3_XBOX_WC_CACHE", "1" },
+	{ "HALO3_XBOX_SHADOWS", "0" },
+	/* the games Theater records until somebody chooses in the menu (Settings > THEATER): "multiplayer", "all" or "none" */
+	{ "HALO3_XBOX_THEATER", "multiplayer" },
+	/* persistent HDD log file ("auto": T:\halo3.log with Z:\halo3.log fallback,
+	rotated to *.prev.log; "0": disabled) and optional UDP log target override */
+	{ "HALO3_XBOX_LOG_FILE", "auto" },
+	{ "HALO3_XBOX_LOG_HOST", "" },
+	{ "HALO3_XBOX_LOG_PORT", "9999" },
+	/* 1: force a full cache write-back (wbinvd) at the start of every frame;
+	0: write back only after CPU writes to GPU-visible memory (default) */
+	{ "HALO3_XBOX_FRAME_WBINVD", "0" },
 	/* the game's picture: "auto" is the dashboard's (xbox_game_resolution): 640x480, or 854x480 (16:9, which the
 	renderer squeezes into the same 640x480 frame buffer) when its video settings say widescreen; not the Xbox 360's
 	1152x640. A WxH here is taken as it is. */
 	{ "HALO3_RESOLUTION", "auto" },
-	/* 720p (nx_video.c nx_video_upgrade_hd): 1 = 1280x720 progressive, on a console with 128 MB, the component cable and
-	720p on in the dashboard's video settings; three times the pixels of 480, so the frame rate is lower. 0 = 480 lines */
-	{ "HALO3_XBOX_720P", "0" },
 	/* saves, profiles and the console's identity file go to the title's
 	folder on the hard disk; beside the executable is the disc */
 	/* (the folder chooser of xbox_storage.c is not wired in yet: without this the settings code takes the
@@ -108,9 +129,6 @@ static const char *const console_defaults[][2] =
 	{ "HALO3_UTILITY", "auto" },
 	/* the sampling profiler (nx_profile.c): seconds a report; 0 is off */
 	{ "HALO3_XBOX_PROFILE", "0" },
-	/* the largest side of a texture drawn on a 3D surface (the renderer
-	makes its own reduced copy: xr_bitmap.c); menu and HUD art keeps 256 */
-	{ "HALO3_XBOX_TEXTURE_SIDE", "64" },
 	/* the game state's copy for the render thread: 1 = only the pages that changed (nx_kernel.c's
 	xbox_mirror_copy), 0 = the whole region every time, as the game did. By pages a copy moves about a tenth of
 	what a whole one does, in the menu and in a game; whole copies were a fifth to a third of the main thread's
@@ -165,9 +183,6 @@ static const char *const console_defaults[][2] =
 	working them all out again and setting its feet on the ground every tick; they are set with its next pose. 0: as
 	build 101 */
 	{ "HALO3_XBOX_POSE_CARRY", "1" },
-	/* (build 102) the second time the game submits an opaque surface (for the lighting this renderer has no pass for)
-	it is left out before its matrices and state are set, not after; the picture is the same. 0: as build 101 */
-	{ "HALO3_XBOX_EARLY_PASS", "1" },
 	/* (build 102) how many lens flares a frame have the line to them tested against the level; only those in the picture
 	are. 12: as build 101, those behind the camera too */
 	{ "HALO3_XBOX_FLARE_TESTS", "4" },
@@ -229,7 +244,7 @@ static const char *const console_defaults[][2] =
 	{ "HALO3_XBOX_PACE_LOG", "10" },
 	{ "HALO3_XBOX_PACE_SHOW", "0" },
 	{ "HALO3_XBOX_PACE_AB", "0" },
-	/* (h3_fpscounter.py) the frame counter in the top left (nx_pace.c): 0 hidden until D-pad down and Y are pressed
+	/* (h3_fpscounter.py) the frame counter in the top left (nx_pace.c): 0 hidden until D-pad up and Y are pressed
 	together, which show and hide it; 1 shown from the start */
 	{ "HALO3_XBOX_FPS_COUNTER", "0" },
 	/* the level's baked lightmap as a second texture over its surfaces (a converted map's): 0 off */
@@ -242,9 +257,9 @@ static const char *const console_defaults[][2] =
 	/* whose detail settings the game draws with: a split screen's of this many players (1 the full detail, 4 the
 	least: tu/blamlibxbox/main_render.cpp's override) */
 	{ "HALO3_XBOX_DETAIL_PLAYERS", "4" },
-	/* (build 86) the level's decorators (ferns, vines, grass: render_structure.cpp, xr_game.c) at the distance of the
-	players playing, whatever the detail above: 0 none */
-	{ "HALO3_XBOX_DECORATORS", "1" },
+	/* (build 86) the level's decorators (ferns, vines, grass: render_structure.cpp, xr_game.c) at the distance the game
+	gives them on a split screen of this many players, whatever the detail above (1 the full distance, 4 none): 0 none */
+	{ "HALO3_XBOX_DECORATORS", "3" },
 	/* how bright a level under its lightmap is drawn (port/xbox/render/xr_game.c light_gain) */
 	{ "HALO3_XBOX_LIGHT_GAIN", "1.8" },
 	/* 1: the renderer logs each skinned vertex buffer once (xr_game.c skinned_debug) */
@@ -442,8 +457,12 @@ void port_exit(int code)
 
 	snprintf(text, sizeof(text), "halo3-xbox: exit %d\n", code);
 	nx_print(text);
+	nx_log_flush();
 	for (port = 0; port < NX_INPUT_PORTS; port++)
 		nx_input_rumble(port, 0, 0);
+	/* the player left; anything else is a failure, whose notice exit shows (nx_kernel.c exit_notice) */
+	if (code == 0)
+		nx_exit_to_launcher();
 	exit(code);
 }
 
@@ -662,7 +681,7 @@ static void input_start(void)
 /* Scripted controllers, for the test rig: HALO3_XBOX_INPUT_SCRIPT="<seconds>:<button>[@<controller>][:<hold ms>],..."
 (the test disc's halo3-xbox.txt). The seconds count from the first frame the game showed (nx_gpu_show_frames: the
 logos start there), so a script reaches the same menu whatever the load took. Buttons: up down left right (the
-D-pad), a b x y, start back, lb rb, lt rt, and the sticks pushed all the way: lsup lsdown lsleft lsright rsup
+D-pad), a b x y, start back guide, lb rb, lt rt, and the sticks pushed all the way: lsup lsdown lsleft lsright rsup
 rsdown rsleft rsright; "none" presses nothing (an entry that only names a controller). A press is held 300 ms unless
 it says otherwise. The controller is the game's number for it, 0 to 3, as upstream's HALO3_INPUT_SCRIPT numbers them
 ("a@1" is the second controller's A); an entry without one is the first controller's. The presses are added to what
@@ -739,6 +758,7 @@ static void script_parse(void)
 		else if (!strcmp(name, "right")) script[script_count].buttons = 0x0008;
 		else if (!strcmp(name, "start")) script[script_count].buttons = 0x0010;
 		else if (!strcmp(name, "back")) script[script_count].buttons = 0x0020;
+		else if (!strcmp(name, "guide")) script[script_count].buttons = PORT_XINPUT_GUIDE;
 		else if (!strcmp(name, "lb")) script[script_count].buttons = PORT_XINPUT_LEFT_SHOULDER;
 		else if (!strcmp(name, "rb")) script[script_count].buttons = PORT_XINPUT_RIGHT_SHOULDER;
 		else if (!strcmp(name, "a")) script[script_count].buttons = PORT_XINPUT_A;
@@ -840,6 +860,25 @@ static void memory_log_tick(void)
 	last = now;
 }
 
+/* D-pad up and Y together: the frame counter (nx_pace.c) shown or hidden, once a press; the game sees neither. (The
+call was in nx_input.c, which RXDK's rx_input.cpp replaced; here the rig's script can press them too.) */
+static void counter_buttons(unsigned long user, port_input_gamepad *out)
+{
+	static unsigned char down[NX_INPUT_PORTS];
+	const unsigned short both = 0x8001;
+	const int pressed = (out->buttons & both) == both;
+
+	if (user >= NX_INPUT_PORTS)
+		return;
+	if (pressed)
+	{
+		out->buttons &= (unsigned short)~both;
+		if (!down[user])
+			xbox_pace_toggle_fps_counter();
+	}
+	down[user] = (unsigned char)pressed;
+}
+
 int port_input_hardware_state(unsigned long user, port_input_gamepad *out, int poll)
 {
 	struct nx_gamepad_state state;
@@ -859,7 +898,10 @@ int port_input_hardware_state(unsigned long user, port_input_gamepad *out, int p
 	if (user >= NX_INPUT_PORTS || !nx_input_gamepad(user, &state, &packet))
 	{
 		/* (no controller there: the rig's script is one, if it names this controller) */
-		return script_apply(user, out);
+		const int scripted = script_apply(user, out);
+
+		counter_buttons(user, out);
+		return scripted;
 	}
 	/* d-pad, start, back and the stick clicks are the same bits */
 	buttons = state.buttons & 0x00ff;
@@ -888,6 +930,7 @@ int port_input_hardware_state(unsigned long user, port_input_gamepad *out, int p
 	out->thumb_rx = state.thumb_right_x;
 	out->thumb_ry = state.thumb_right_y;
 	script_apply(user, out);
+	counter_buttons(user, out);
 	return 1;
 }
 

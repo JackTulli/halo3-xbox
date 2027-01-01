@@ -11,6 +11,7 @@ helpers over the console layer (nx.h), and the core's state setters
 
 #include "nx.h"
 #include "xr.h"
+#include "xr_glow.h"
 
 /* (h3_opt3.py) The console layer is built freestanding (-ffreestanding), which keeps the compiler from making its
 own copies and fills: every memcpy and memset here was a library call, the 16-byte constants and the meshes'
@@ -125,6 +126,7 @@ are those the Halo CE console device sent, port/xbox/src/d3d8_nv2a.c) */
 #define NV097_SET_TEXTURE_CONTROL1 0x1B10
 #define NV097_SET_TEXTURE_FILTER 0x1B14
 #define NV097_SET_TEXTURE_IMAGE_RECT 0x1B1C
+#define NV097_SET_TEXTURE_PALETTE 0x1B20
 #define NV097_SET_TEXTURE_BORDER_COLOR 0x1B24
 #define NV097_SET_SEMAPHORE_OFFSET 0x1D6C
 #define NV097_BACK_END_WRITE_SEMAPHORE_RELEASE 0x1D70
@@ -193,6 +195,15 @@ static inline void xr_push_end(unsigned long *end)
 	nx_gpu_end(end);
 }
 
+/* Before a primitive's begin: room for all of it. A chunk of the push buffer that ends within it ends with D3D8's fence,
+whose padding (0x1D90) the GPU refuses between a begin and its end: an "invalid operation" interrupt, some 50 a frame on
+Snowbound. (A draw past a quarter of the small console's push buffer keeps to the old way.) */
+static inline void xr_push_primitive_room(unsigned long dwords)
+{
+	if (dwords <= 16384)
+		(void)xr_push_begin(dwords);
+}
+
 static inline unsigned long *xr_push1(unsigned long *p, unsigned long method, unsigned long value)
 {
 	p[0] = XR_METHOD(1, method);
@@ -242,8 +253,9 @@ void xr_log(const char *format, ...);
 /* the vertex programs, loaded once into the NV2A's program memory */
 enum xr_program
 {
-	XR_PROGRAM_2D,
 	XR_PROGRAM_MESH,           /* world and rigid meshes: with or without a lightmap, a colour a vertex; with the fog */
+	/* (after the mesh program: the largest effect's, 91 instructions at the end, reaches into this one and not that) */
+	XR_PROGRAM_2D,
 	XR_PROGRAM_MESH_SKINNED,
 	XR_PROGRAM_MESH_TERRAIN,   /* (h3_terrain.py) a terrain's second pass: four textures at the vertex's own coordinate */
 	XR_PROGRAM_COUNT
@@ -257,7 +269,9 @@ enum
 	XR_2D_CONSTANT_TINT,
 	XR_2D_CONSTANT_TEXCOORD0_SCALE,
 	XR_2D_CONSTANT_TEXCOORD1_SCALE,
-	XR_2D_CONSTANT_COUNT
+	XR_2D_CONSTANT_COUNT,
+	XR_2D_CONSTANT_TAPS = XR_2D_CONSTANT_COUNT,                /* four: programs/xr_2d_taps.vp */
+	XR_2D_CONSTANT_TAPS_COUNT = XR_2D_CONSTANT_TAPS + 4
 };
 
 /* The mesh programs' constants (programs/xr_mesh.vp, xr_mesh_skinned.vp), at
@@ -276,7 +290,9 @@ enum
 	XR_MESH_CONSTANT_TEXCOORD_SCALE,
 	XR_MESH_CONSTANT_TEXCOORD_OFFSET,
 	XR_MESH_CONSTANT_COLOR,
-	XR_MESH_CONSTANT_NODE,                                     /* three rows: 89 to 91 */
+	XR_MESH_CONSTANT_NODE,                                     /* three rows: 89 to 91 (the shaded program) */
+	XR_MESH_CONSTANT_SUN = XR_MESH_CONSTANT_NODE,              /* xr_mesh.vp's: the fog's */
+	XR_MESH_CONSTANT_COLOR_HALF = 90,                          /* xr_mesh.vp's: two, and its c[92] */
 	XR_MESH_CONSTANT_SKINNING = 92,
 	XR_MESH_CONSTANT_LIGHT = 93,                               /* xr_mesh.vp's lightmap coordinates */
 	/* xr_mesh.vp's and xr_mesh_skinned.vp's second texture: its coordinates' scale and offset */
@@ -306,6 +322,9 @@ mesh program does not read otherwise: each draw sends what it needs (xr_state_co
 coordinate as it is (a terrain's layer weights) */
 #define XR_MESH_CONSTANT_DETAIL2_SCALE 67
 #define XR_MESH_CONSTANT_DETAIL2_OFFSET 68
+/* (xr_mesh_glow.vp) 2, -1, 1 and the smallest cosine; the glow's colours; three textures' scales and offsets; the eye */
+#define XR_MESH_CONSTANT_GLOW 66
+#define XR_MESH_GLOW_CONSTANTS 10
 
 /* (build 84) how the final combiner ends a draw: as it is, or faded by the fog (its alpha the transmittance) toward
 the fog's colour, or toward what leaves the frame as it was for the draw's blend: black for the blends that add, white
@@ -349,16 +368,38 @@ struct xr_viewport
 	float min_depth, max_depth;
 };
 const struct xr_viewport *xr_viewport(void);
-/* the depth buffer's largest value, as a float (24 bits) */
+/* the depth buffer's largest value, as a float */
 float xr_depth_scale(void);
+/* the depth buffer holds its largest value at the near plane and 0 at the far one */
+int xr_depth_reversed(void);
 /* the scissor has nothing inside: draws are skipped */
 int xr_scissor_empty(void);
+/* another linear 32-bit texture, or the frame as drawn so far (from: NULL), part[] of it (left, top, right, bottom, in pixels),
+into the whole of a linear 32-bit texture of the cache */
+void xr_copy_picture(struct xr_texture *to, const struct xr_texture *from, const long part[4]);
+/* the whole of from over the whole of to, with the state's blend, stages and taps, times color; from NULL: the back buffer, of
+which only the part (left, top, right, bottom), at its place, and black round it */
+void xr_picture_pass(struct xr_texture *to, const struct xr_texture *from, const long part[4], const struct xr_2d_state *with,
+	unsigned long color);
+/* the evictable pictures of a pass that wants them all, made where they are not there; 0: no room */
+int xr_pictures_ready(struct xr_texture **pictures, const unsigned short (*sizes)[2], int count);
+/* or by hand: the 2D draws between the two go to the picture, in its own pixels */
+void xr_picture_begin(const struct xr_texture *to);
+void xr_picture_end(struct xr_texture *to);
+/* the depth buffer as a texture, its word's bytes from the top as alpha, red, green, blue (order 0) or red, green, blue, alpha (1) */
+const struct xr_texture *xr_depth_buffer_texture(int order);
+/* the back buffer as a texture, while nothing of it is drawn and read at once but the same pixel */
+const struct xr_texture *xr_back_buffer_texture(void);
+/* the part made greyer where it is (saturation 1 as it is, 0 grey), and its luminance to the power contrast */
+void xr_grade_picture(const long part[4], float saturation, float contrast);
 
 /* The physical address of [memory, memory + bytes) when it is one run of
 physical memory the GPU can read (below the 64 MB the retail kernel gives
 it), else 0: the game's pool is such a run by construction; anything else is
 checked page by page. */
 unsigned long xr_physical_run(const void *memory, unsigned long bytes);
+void xr_write_back_caches(void);
+unsigned long xr_copies_physical(const void *memory, unsigned long bytes);   /* xr_copies.c */
 
 void xr_state_program(int program);
 /* count four-float constants from the program's c[first] */
@@ -372,56 +413,10 @@ into the nodes' entries: a unit that keeps nodes there sends them again when
 this has moved */
 unsigned long xr_state_node_table_writes(void);
 void xr_state_blend(int blend);
-/* (the realtime light, xr_sun.h) the level's light worked out as it is drawn: on while the map has a file for it */
-struct xr_sun
-{
-	int on;
-	float direction[3], sky[3], ground[3], color[3];
-	struct xr_texture *white;
-};
-extern struct xr_sun xr_sun;
-int xr_sun_wanted(void);
-void xr_sun_set_map(const char *name);
-void xr_sun_frame(void);
-float xr_sun_at(const float *place);
-/* its programs in the program memory in place of the baked light's, or those again */
-void xr_state_sun_programs(int on);
-/* the plain skinned program, which then has no place of its own there */
-void xr_state_skinned_overlay(void);
-/* (after build 108) while on, only the frame's alpha is written (xr_shadows.h: how much of the light is left) */
-void xr_state_alpha_only(int on);
-/* the opaque draws' alpha is the vertex colour's: what a shadow leaves of the pixel */
-void xr_state_shadow_alpha(int on);
-/* (xr_state_combiners: with the count) a stage that chooses goes by R0's alpha from a half up */
-#define XR_COMBINERS_MUX_HIGH 0x100UL
-/* a whole file into memory of its own (xr_free_file); NULL: none, or no room */
-unsigned char *xr_load_file(const char *path, unsigned long most, unsigned long *bytes);
-unsigned long xr_milliseconds(void);
-/* the view's dynamic lights with their shadows, once the others are done (xr_lamps.h). xr_lamp_shadows: the view has any;
-ready: it can have them; takes: an object takes them so (its lamps: 2) */
-struct xr_mesh;
-extern int xr_lamp_shadows;
-int xr_lamp_shadows_ready(void);
-int xr_lamp_takes(const struct xr_mesh *mesh);
-void xr_sun_lamps(void);
-/* ambient occlusion from the depth buffer (xr_ao.h): a view of a level begins; over its opaque picture */
-void xr_ao_view(int on);
-void xr_ao_draw(void);
-void xr_bloom_draw(unsigned long level, unsigned long strength);
-/* the draws go to a picture of 32 bits a pixel in memory, without depth; physical 0: to the frame again */
-/* (build 110) *texture as a 32-bit linear one over that physical memory */
-void xr_texture_over(struct xr_texture *texture, unsigned long physical, unsigned long width, unsigned long height,
-	unsigned long pitch);
-void xr_state_render_target(unsigned long physical, unsigned long width, unsigned long height, unsigned long pitch);
-void xr_state_clear_target(void);
-void xr_screen_size(unsigned long *width, unsigned long *height, unsigned long *pitch);
-unsigned long xr_depth_buffer(void);
 void xr_state_depth(int mode);
-/* (build 98) the stencil, for the optional shadows (xr_shadows.h): the opaque draws' marks, 0x80 a pixel of the
-player's own weapon and arms (first person: they have a projection of their own) and 0 every other; a volume's far
-sides counted up and near sides down in the low seven bits where they lie behind a pixel (no colour written), the
-world's volumes on the world's pixels and the first-person ones (_OWN) on theirs; and drawing only where the count is
-not nothing */
+/* the stencil, for the optional shadows (xr_shadows.h): the opaque draws' marks, 0x80 a pixel of the first person's own parts and 0
+one of the world; a volume's far sides counted up and near sides down in the low seven bits where they lie behind a pixel of the
+world (no colour written); and drawing only where the count is not nothing, or that and the count is nothing then */
 enum xr_stencil
 {
 	XR_STENCIL_OFF,
@@ -429,14 +424,11 @@ enum xr_stencil
 	XR_STENCIL_MARK_OWN,
 	XR_STENCIL_COUNT_UP,
 	XR_STENCIL_COUNT_DOWN,
-	XR_STENCIL_COUNT_UP_OWN,
-	XR_STENCIL_COUNT_DOWN_OWN,
 	XR_STENCIL_WHERE_COUNTED,
-	XR_STENCIL_WHERE_COUNTED_ONCE,       /* (build 99) and the pixel's count is nothing afterwards */
-	XR_STENCIL_COUNT_UP_ALL,             /* (the realtime light) on the first-person parts too */
-	XR_STENCIL_COUNT_DOWN_ALL,
-	XR_STENCIL_CLEAR_COUNT,
-	XR_STENCIL_WHERE_NOT_COUNTED
+	XR_STENCIL_WHERE_COUNTED_ONCE,
+	XR_STENCIL_WHERE_NOT_COUNTED,
+	XR_STENCIL_WHERE_COUNTED_ONCE_ALPHA,   /* (these two write the frame's alpha alone; the last one everywhere) */
+	XR_STENCIL_ALPHA
 };
 void xr_state_stencil(int mode);
 void xr_state_cull(int cull);
@@ -445,12 +437,21 @@ void xr_state_alpha_test(long reference);
 void xr_state_combine(int combine, int textured);
 /* the stage constants XR_COMBINE_CHANGE_COLOR_2 and _4 multiply by: two or four colours */
 void xr_state_combine_change_colors(int count, const float colors[4][3]);
-/* (build 102) XR_COMBINE_THREE_CHANNEL's colours: the red's, the green's and the blue's (0 to 1; the sum is doubled) */
-void xr_state_combine_channels(const float colors[3][3]);
-/* (build 93) XR_COMBINE_CHUD_SIMPLE's colours: primary, secondary, highlight (red, green, blue, 0 to 1) */
-void xr_state_combine_chud_colors(const float colors[3][3]);
+/* combine (XR_COMBINE_MODULATE_2X, or a change colours' with its colours) with a shaded object's specular: the cube map
+in the fourth stage times reflection (0xAARRGGBB: face on, along the surface, one for both) and the vertices' second colour, both doubled (masked: times the
+first texture's alpha); detail: the second stage's texture multiplies the first twice over (not with change colours) */
+void xr_state_combine_specular(int combine, int detail, int masked, const unsigned long reflection[3], int count,
+	const float colors[4][3]);
+/* (build 93) XR_COMBINE_CHUD_SIMPLE's colours: primary, secondary, highlight (red, green, blue, 0 to 1), and its fade */
+void xr_state_combine_chud_colors(const float colors[3][3], float fade);
+/* XR_COMBINE_CHUD_METER's level (0 to 255), and its two colours: red, green, blue, alpha, 0 to 1 */
+void xr_state_combine_chud_meter(long level, const float filled[4], const float empty[4]);
 /* binds the texture to the stage (NULL: none) with its filter and addressing */
 void xr_state_texture(unsigned long stage, const struct xr_texture *texture, int filter, int address_u, int address_v);
+/* binds a 256-entry (entries_256!=0) or 128/64/32-entry palette for XR_FORMAT_P8 textures */
+void xr_state_texture_palette(unsigned long stage, unsigned long physical);
+/* returns nonzero if the texture/staging cache uses write-combined memory */
+int xr_texture_cache_is_wc(void);
 /* the vertex attribute arrays off, for vertices sent in the push buffer */
 void xr_state_immediate_vertices(void);
 /* The vertex attribute arrays a mesh draw reads: each slot's format
@@ -498,6 +499,14 @@ int xr_texture_cache_start(unsigned long bytes);
 /* a draw is about to read the texture: its use counts for this frame, and
 its memory stays until the fence after the draw */
 void xr_texture_touch(struct xr_texture *texture);
+/* the room for a level's cube maps (xr_cubes.c), and the format word of one of them: DXT1, its faces of `levels` levels
+each one after another */
+int xr_texture_cache_cube_space(unsigned char **memory, unsigned long *physical, unsigned long *bytes);
+unsigned long xr_texture_cube_word(unsigned long side, unsigned long levels);
+unsigned long xr_texture_linear_word(int format);
+/* the level's cube map of a cluster (structure_bsp_tag.h, cubemap_bitmap_index) of a BSP; NULL: none (xr_cubes.c). The
+same texture each time, at another address: bind it before asking for another */
+const struct xr_texture *xr_cube_find(long bsp, long index);
 /* A texture the cache may evict when it needs the room and no frame in
 flight uses it: *owner (the caller's own pointer to it) is cleared then, and
 the caller makes it again at its next use. xr_texture_create's textures are
@@ -527,18 +536,12 @@ void xr_texture_write_row(struct xr_texture *texture, unsigned long level, unsig
 /* ---------- the game's bitmaps (xr_bitmap.c) */
 
 /* The NV2A texture for one of the game's texture headers (an Xbox 360
-D3DBaseTexture, as the game's texture references point at), converted at
-its first use and kept in the texture cache; NULL when it has no data yet,
-is of a kind the renderer does not draw, or the cache has no room. */
+D3DBaseTexture, as the game's texture references point at), read where it
+lies; NULL when it has no data yet or is of a kind the renderer does not
+draw (a map's texture the converter missed: an error in the log). */
 struct xr_texture *xr_bitmap_texture(const void *header);
-struct xr_texture *xr_bitmap_texture_capped(const void *header, unsigned long side);
-/* (build 98) a texel of a converted map's texture as a shader reads it, and that texture's sides (0: not such a texture) */
-int xr_bitmap_console_texel(const void *header, float u, float v, unsigned long level, int clamp, float rgba[4]);
-/* (build 108) 256-colour palettes kept in the particles' memory (xr_particles.c), under an odd key and a check: the
-physical address, or 0 */
-unsigned long xr_palette_find(unsigned long key, long check);
-unsigned long xr_palette_keep(unsigned long key, long check, const unsigned long words[256]);
-int xr_bitmap_console_size(const void *header, unsigned long *width, unsigned long *height);
+/* the words the converter put behind a one-level DXT5 picture (a byte a texel), or NULL */
+const unsigned long *xr_bitmap_after(const void *header);
 /* why a header has no texture: 0 it has one, 1 the header describes none, 2 its data is not in memory, 3 a format or
 kind this renderer does not read, 4 anything else (the cache without room); *format is its Xbox 360 format */
 int xr_bitmap_texture_missing(const void *header, unsigned long *format);
@@ -557,6 +560,10 @@ int xr_texture_mean_color(const struct xr_texture *texture, float mean[3]);
 void xr_bitmap_frame_begin(void);
 void xr_texture_cache_usage(unsigned long *bytes, unsigned long *count, unsigned long *evictions);
 unsigned long xr_texture_cache_bytes(void);
+/* how much of it holds textures that stay for good or were drawn with in this frame or the last */
+unsigned long xr_texture_cache_busy(void);
+/* xr_game.c: the second camera's picture, if this is the game's texture of it; else NULL */
+struct xr_texture *xr_game_camera_picture(const void *texture_header);
 
 /* ---------- meshes (xr_mesh.c) */
 
@@ -568,8 +575,8 @@ enum xr_mesh_kind
 	XR_MESH_KIND_COUNT
 };
 
-/* (build 111) active camouflage: a copy of the picture (its left top corner on the screen, and its texels a pixel, across
-and down), and how far the camouflage is in, 0 to 1 */
+/* active camouflage: a copy of the picture (its left top corner on the screen, and its texels a pixel, across and down),
+and how far the camouflage is in, 0 to 1 */
 struct xr_camo
 {
 	const struct xr_texture *picture;
@@ -596,7 +603,6 @@ struct xr_mesh
 	far one, or 1 to 0 when reversed_depth is set. */
 	const float *view_projection;
 	int reversed_depth;
-	int farthest;                       /* (build 110) at the far plane whatever its distance: what hangs on the sky */
 	/* a rigid or skinned vertex's numbers, as 0 to 1, to model space and to
 	texture coordinates: number * scale + offset (ignored for world meshes) */
 	float position_scale[3], position_shift[3];
@@ -608,8 +614,8 @@ struct xr_mesh
 	nodes_serial changes whenever the nodes' numbers may have. */
 	const float *nodes;
 	unsigned long node_count;
+	unsigned long node_first;           /* the vertices' number for the first of them */
 	unsigned long nodes_serial;
-	unsigned long node_first;           /* (build 105) the number of nodes' first one (xr_mesh.c, draw_many_nodes); else 0 */
 	const struct xr_texture *texture;   /* NULL: the colour alone */
 	int filter, address_u, address_v;
 	float color[4];                     /* red, green, blue, alpha: multiplies the texture */
@@ -628,6 +634,7 @@ struct xr_mesh
 	/* (mpvis: h3_tintgain.py) how many times brighter the converter stored that colour map (1, 2 or 4; 0 counts as
 	1): the first product is then 4 / that times T0 * T2 (xr_state_terrain_gain) */
 	int tint_gain;
+	int bright;                         /* the colour is half of what it says (xr_state_bright): a level's surface, lit past one */
 	/* (h3_terrain.py) with that colour map, the material's layers (xr_game.c, "a terrain's layers"). terrain_weights
 	(NULL: none, the one map of XR_COMBINE_TERRAIN): the renderer's texture of the blend map's weights
 	(xr_bitmap_terrain_weights), in the fourth stage at the vertex's own coordinate (terrain_weights_scale must be
@@ -648,32 +655,50 @@ struct xr_mesh
 	float terrain_layer_factor[3][3];
 	/* or a colour a vertex that multiplies the constant one (an instance's baked light): four bytes (blue, green,
 	red, alpha) at vertex_colors, every vertex_color_stride bytes, in another vertex buffer. NULL: none. Not with
-	a second texture, not for skinned meshes. */
+	a second texture, not for skinned meshes. vertex_color_half: 1 or 2, a colour of 16 bits in the upper or the lower
+	half of the four bytes (h3x_lightmap.py half_colour); 0 all four. */
 	const void *vertex_colors;
 	unsigned long vertex_color_stride;
+	int vertex_color_half;
 	/* or the material's change colours: their weights in a second texture (the change colour map) at the first
 	texture's coordinates, and the colours, red, green, blue, 0 to 1 (XR_COMBINE_CHANGE_COLOR_2 and _4). NULL:
 	none. Not with a lightmap or a colour a vertex. */
 	const struct xr_texture *change_texture;
 	int change_count;                   /* 2 or 4 */
 	float change_colors[4][3];
-	/* (build 102) XR_COMBINE_THREE_CHANNEL: what the first texture's red, green and blue each add, half of it */
-	float channel_colors[3][3];
 	float change_scale[2], change_shift[2];   /* its own transform of the texture coordinates */
 	/* (mpvis: h3_particle_alpha.py) or an alpha map at the first texture's coordinates (XR_COMBINE_ALPHA_MAP and
-	the like): only with a colour a vertex, no lightmap, and both textures addressed alike (else the first alone) */
+	_ADD): only with a colour a vertex, no lightmap, and both textures addressed alike (else the first alone) */
 	const struct xr_texture *alpha_texture;
-	/* (mpvis: h3_particle_frames.py) the alpha map's coordinates: the first texture's times this (0: as they are) */
-	float alpha_scale[2];
+	/* or at its own: two signed 16-bit numbers a vertex, whole textures (NULL: the first texture's) */
+	const short *alpha_coordinates;
+	/* the first texture is a P8 one: the physical address of its 256 colours */
+	unsigned long palette;
 	int blend;
 	long alpha_test;                    /* the reference, 0 to 255; -1 off */
 	int depth;                          /* xr_depth_mode */
 	int cull;                           /* xr_cull */
+	/* (xr_shadows.h) a first-person part; and one that throws a shadow, with the way to its light and that light's share */
+	int own, caster;
+	float caster_light[3], caster_share;
+	/* a part of the level: the view's dynamic lights are laid over it (xr_lights.h), its own colour times this; not with
+	light_takes 0 */
+	int light_takes;
+	float light_tint[3];
+	int lamp;                           /* not 0: drawn already; this light (from 1) over it alone (xr_shadows.h) */
 	/* (h3_fpshade) a rigid or skinned mesh shaded by the way its surfaces face (xr_game.c, "shading"): the shaded
-	programs' constants. The normals are the renderer's own, worked out from the mesh's triangles (the console's maps
-	carry none). Not with a lightmap or a colour a vertex; a draw that cannot have them is drawn unshaded. */
+	programs' constants. The normals are the vertices' own (tools/h3x_normals.py). Not with a lightmap or a colour a
+	vertex; a draw that cannot have them is drawn unshaded. */
 	int shade;
 	float shade_constants[XR_MESH_SHADE_CONSTANTS][4];
+	/* a shaded mesh's specular (xr_game.c, "the specular"), added to its surface at twice these: the level's cube map
+	where the surface mirrors it (NULL: none) times reflection (seen face on, along the surface, and one for both: the
+	second by one minus the cosine to the power slant), and the light from light_direction (a unit vector) at the
+	highlight's power times highlight; both times the texture's alpha with specular_mask */
+	int specular, specular_mask;
+	const struct xr_texture *cube;
+	float reflection[3][3], slant, highlight[3], highlight_power;
+	float light_direction[3];
 	/* (build 84) the view's atmosphere's fog over the draw (xr_fog.c): 0 none (a first-person mesh, the interface) */
 	int fog;
 	/* (build 85) a material's detail map: in the third stage at the vertex's own coordinate through its own
@@ -691,91 +716,39 @@ struct xr_mesh
 	const struct xr_texture *detail2_texture;
 	float detail2_scale[2], detail2_shift[2];
 	int detail2_address[2];
-	/* (build 98) the passes after the first one (xr_mesh_passes.h), for the level's own opaque parts. gloss_set: the
-	polish of its metal: the mirror's colour seen from straight ahead and along the surface, with the light's gain
-	halved, times the lightmap and (gloss_mask) the first texture's alpha. lamps: the game's dynamic lights add to it.
-	normal_level, normal_base: a part of a level's buffer, its normals worked out for the vertices from normal_base on
-	(set there, not by the caller) */
-	int gloss_set, gloss_mask, lamps, normal_level;
-	/* (build 110) in a cutscene: the lamps that shine all round with a radius (squared) under this are added over the part,
-	pixel by pixel (xr_lamps.h, lamp_close_passes); 0: none are */
-	float lamp_close;
-	/* (build 110) the shot's share of the light, for the lamps added to it; all 0: one */
-	float share[3];
-	/* (the optional shadows) caster: it casts one, away from caster_light (toward the light, one long). own: a
-	first-person part, whose shadows fall on the first-person parts alone */
-	int caster, own;
-	/* (the realtime light, xr_sun.h) lit by the sun and the sky: 0 not (a glow), 1 a part of the level (its normals the
-	file's), 2 an object (normals_for's), 3 as a surface that faces up; and how much of the sun reaches it, 0 to 1 */
-	int sunlit;
-	float sun_share;
-	float caster_light[3];
-	float caster_strength;        /* (build 99) how much of its light comes from there: above 0, to 1 */
-	float gloss[2][3];
-	unsigned long normal_base;
-	/* (after build 108) with shade: what a part that cannot be shaded after all is drawn at (0: as it is); with caster:
-	how much light comes from there, facing it, over all the rest; the whole part of which this is one window of its nodes
-	(draw_many_nodes: its normals); receive: not the part but a shadow on it (xr_shadows.h) */
-	float flat_share, caster_ratio;
-	const struct xr_mesh *whole;
-	int receive;
-	/* a person's or a thing's polish, drawn over its shading (xr_mesh_passes.h, object_gloss_pass): what it mirrors, seen
-	from straight ahead and along it, and the highlight of the light from shine_way (one long), its colour and the
-	surface's roughness; shine_mask: times the first texture's alpha */
-	int shine_set, shine_mask, shine_visor;
-	int skin;
-	float shine_mirror[2][3], shine_light[3], shine_way[3], shine_rough;
-	int lamp;                     /* (xr_lamps.h) not the part but a dynamic light over it: its number, from 1 */
-	/* (build 111; rigid and skinned) nothing but the picture behind it, shifted by the way its surface faces
-	(xr_camo.h); no texture, light or colour of the above. NULL: not one */
+	/* nothing but a glow (xr_glow.h, xr_glow.c): its maps' textures, all there, each at the vertex's own coordinate through
+	its own transform, times glow_scale; no other texture, light or colour of the above. NULL: not one */
+	const struct xr_glow *glow;
+	const struct xr_texture *glow_maps[XR_GLOW_MAPS];
+	int glow_address[XR_GLOW_MAPS][2], glow_filter[XR_GLOW_MAPS];
+	float glow_scale;
+	/* (rigid and skinned) nothing but the picture behind it, shifted by the way its surface faces; no texture, light or
+	colour of the above. NULL: not one */
 	const struct xr_camo *camo;
 };
 
-/* (build 98) the view's dynamic lights, the strongest first (xr_game_lights): where, the colour in the display's terms
-(half of what a surface at the light takes), and the distance at which exp(-1) of it is left */
-#define XR_LAMP_MAXIMUM 8
-/* (after build 108) what visors and armour mirror (xr_mesh_passes.h, surroundings_fill): a level's, by xr_game_set_map */
-/* kind (build 110): 0 a wood (cover) or a bare sky and ground, 1 a room (zenith: its lamps, horizon: its walls, ground: its
-floor), 2 open land under clouds with what stands along the horizon (cover: how high it stands, 0 to 1) */
-struct xr_surroundings { int serial, kind; float cover, zenith[3], horizon[3], ground[3]; };
-extern struct xr_surroundings xr_surroundings;
-#define XR_LAMP_LEVEL_MAXIMUM 4        /* of those that light the level: a pass each */
-struct xr_lamp
+/* (xr_glow.c) a glow's pixel stages, as xr_state_combiners has them, and each one's two constant colours; and what the
+vertex's colour is made of: the glow at the surface's edge, what it gains where the surface faces the eye (times the
+cosine, at least least, to the power). faces: the vertices have normals */
+struct xr_glow_setup
 {
-	float position[3], color[3], reach;
-	/* (build 110) the game's record of it (its simple_light: twenty floats) and its colour in linear light, under the exposure */
-	float record[20], linear[3];
+	unsigned long count, stages[8][4], factors[2][8], final0, final1;
+	float edge[3], difference[3], power, least;
 };
-/* (build 110) a rigid part's ball in the world; 0: not known */
-int xr_mesh_part_ball(const struct xr_mesh *mesh, float centre[3], float *radius);
-extern struct xr_lamp xr_lamps[XR_LAMP_MAXIMUM];
-extern int xr_lamp_count, xr_lamp_level_count;
-/* since the last call: the polish's draws, those without normals, the lights' draws and their indices */
-void xr_mesh_pass_statistics(unsigned long *gloss, unsigned long *gloss_refused, unsigned long *lamp, unsigned long *lamp_indices);
-/* (xr_shadows.h) HALO3_XBOX_SHADOWS=stencil; a view begins (on: with shadows, if the setting is); its shadows, after its
-opaque meshes; whether its meshes are marking the stencil now; and since the last call: the parts drawn, their
-triangles, tables made, parts left out */
-int xr_shadows_on(void);
-void xr_shadows_view(int on);
-void xr_shadows_note(const struct xr_mesh *mesh);
-void xr_shadows_draw(void);
-extern int xr_shadow_marking;
-void xr_shadow_statistics(unsigned long *drawn, unsigned long *triangles, unsigned long *builds, unsigned long *dropped,
-	unsigned long *received);
-/* the view's eye (xr_fog.c: xr_game_atmosphere's, with fog or without) */
-const float *xr_view_eye(void);
+void xr_glow_setup(const struct xr_glow *glow, float scale, int faces, struct xr_glow_setup *setup);
+#define XR_GLOW_COMBINERS 0x6100UL
+void xr_state_combiners_glow(struct xr_glow_setup *setup);
+void xr_emblem_setup(const float colors[3][3], long flags, struct xr_glow_setup *setup);
 
 /* (build 84) the view's atmosphere (xr_fog.c): whether the view has fog; the programs' constants (XR_MESH_FOG_CONSTANTS
 of four floats, at c[XR_MESH_CONSTANT_FOG]); the fog at a point of the world as 0xAARRGGBB (alpha the transmittance,
 the colour the fog's, for the display); a sky direction's colour behind the air (background 0xAARRGGBB) as it shows
 through the whole thickness of it */
 int xr_fog_active(void);
-const float *xr_fog_constants(void);
+const float *xr_fog_constants(const float *view_projection, const float *screen_scale);
 unsigned long xr_fog_at(const float *point);
 unsigned long xr_fog_sky(const float *direction, unsigned long background);
-/* (build 102) how much of the sky the whole air lets through in a direction (unit), 0 to 1 (1 without fog) */
-float xr_fog_sky_through(const float *direction);
-void xr_fog_sun_direction(float direction[3]);   /* (build 108) */
+unsigned long xr_fog_sky_surface(const float *direction, const float *light);
 /* the views the atmosphere was given so far (a new view: a new number) */
 unsigned long xr_fog_view(void);
 
@@ -791,9 +764,36 @@ void xr_mesh_statistics(unsigned long *draws, unsigned long *indices, unsigned l
 /* (h3_terrain.py) the terrain parts drawn with their layers' weights, the second passes over them and their indices,
 since this was last called */
 void xr_mesh_terrain_statistics(unsigned long *draws, unsigned long *passes, unsigned long *indices);
-/* (h3_fpshade) the draws made shaded, the normals worked out (meshes, and their vertices) and the shaded draws made
-unshaded instead, since this was last called */
-void xr_mesh_shade_statistics(unsigned long *draws, unsigned long *builds, unsigned long *vertices, unsigned long *refused);
+/* a view's dynamic lights (xr_game.h, xr_game_light) */
+#define XR_LIGHTS 4
+struct xr_light
+{
+	float position[3], reach;           /* the display shows 1 / e of it at the reach, nothing at twice that */
+	float color[3];                     /* twice this is what the display shows of it on white */
+	int cone;                           /* else it shines all round */
+	float ahead[3], side[2][3], narrow; /* the cone's axis, two across it, and 1 / (4 times the reach's slope across it) */
+	int casts;                          /* the engine draws it with a shadow (xr_shadows.h) */
+};
+extern struct xr_light xr_lights[XR_LIGHTS];
+extern int xr_light_count;
+/* (xr_shadows.h) whether the view's opaque meshes mark the stencil now; a part that throws a shadow; whether shadows are wanted;
+a map was loaded; and since the last call: the parts drawn, their triangles, the tables made, the parts left out */
+extern int xr_shadow_marking;
+void xr_shadows_note(const struct xr_mesh *mesh, int seen);
+int xr_shadow_lamps(void);
+/* (xr_ao.h) the shadows' edges softened: whether there is room for it; and what the frame's alpha leaves of the light, smoothed,
+over the view */
+int xr_soft_ready(void);
+void xr_soft_draw(void);
+int xr_shadows_on(void);
+void xr_shadows_chosen(void);
+void xr_shadow_statistics(unsigned long *drawn, unsigned long *triangles, unsigned long *builds, unsigned long *dropped);
+/* the parts a light was laid over, the triangles, and those that faced away, since this was last called */
+void xr_mesh_light_statistics(unsigned long *parts, unsigned long *triangles, unsigned long *away);
+/* the eye of a view and projection; 0: it has none (then eye is 0, 0, 0) */
+int xr_view_eye(const float *view_projection, float eye[3]);
+/* (h3_fpshade) the draws made shaded and the shaded draws made unshaded instead, since this was last called */
+void xr_mesh_shade_statistics(unsigned long *draws, unsigned long *refused);
 
 /* ---------- the test screen's part of each unit */
 
@@ -823,15 +823,9 @@ void xr_state_stage_modes_release(void);
 outputs, alpha outputs: xr_core.c has how they are made), then the final combiner's two words. id names the set-up,
 so that it is sent only when another was in force; the two constant colours (0xAARRGGBB, sources 1 and 2, the same in
 every stage) are sent every time. */
+void xr_state_bright(int bright);
 void xr_state_combiners(unsigned long id, unsigned long count, const unsigned long (*stages)[4], unsigned long final0,
 	unsigned long final1);
-/* (build 111) pixel stages, as xr_state_combiners has them, and each one's two constant colours */
-struct xr_stage_setup
-{
-	unsigned long count, stages[8][4], factors[2][8], final0, final1;
-};
-#define XR_OWN_COMBINERS 0x6100UL
-void xr_state_combiners_own(const struct xr_stage_setup *setup);
 void xr_state_combiner_factors(unsigned long factor0, unsigned long factor1);
 /* (h3_terrain.py) a terrain's combiners (xr_core.c has what they do): pass 0 the first pass with the weights, 1 the
 second; factors: each of the eight stages' two constant colours (0xAARRGGBB), sent when they changed */
@@ -850,6 +844,5 @@ it is drawing when that is a layer of the sky (negative: it is not) */
 int xr_game_sky_layers(void);
 void xr_game_mesh_sky_layer(float opacity);
 float xr_game_sky_layer_now(void);
-float xr_game_volume_share(unsigned long tag);          /* (build 110: xr_grade.h) */
 
 #endif

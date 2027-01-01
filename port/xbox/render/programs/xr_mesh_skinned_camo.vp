@@ -1,28 +1,24 @@
 !!VP1.1
 # XR_MESH_SKINNED_CAMO.VP
 #
-# (build 111; from JeBobs' pull request 2) Active camouflage (the Xbox 360's active_camo pass): a mesh that shows a copy of
-# the picture behind it, shifted by the way its surface faces. Up to the normal it is xr_mesh_skinned_shaded.vp, instruction for
-# instruction, so that it lies on the body drawn under it while the camouflage fades.
-#
-# c[66]            2, -1, 1 (the normal's bytes as 0 to 1 to -1 to 1; a one)
-# c[67], c[68]     the camera's left and up, each times the copy's texels a unit of normal shifts at a distance of 1;
-#                  w: from the screen to the copy, the offset in texels
-# c[69]            xy: texels of the copy a pixel of the screen; w: 1 over the nearest distance heeded
-# c[70]            the colour: white, and how far the camouflage is in
-# c[71]            the eye in the world
+# xr_mesh_camo.vp for a mesh of many nodes: the position and the normal are xr_mesh_skinned_glow.vp's.
 SLT R1, v[OPOS], c[80].w;
 MAD R0, R1, c[82], v[OPOS];
 MUL R0, R0, c[83];
 ADD R0, R0, c[84];
 MAD R4, v[NRML], c[92].x, c[92].y;
-# (build 110) a second window's nodes begin at node_first: a corner's unused slots name node 0, below the table
-MAX R4, R4, c[92].w;
 MOV R5, v[WGHT];
 DP4 R7.x, R5, c[92].z;
 RCP R7.x, R7.x;
 MUL R5, R5, R7.x;
-MAD R10, v[TEX2], c[66].x, c[66].y;
+MAD R10.xy, v[TEX2].zwww, c[66].x, c[66].y;
+MAX R6.xy, R10, -R10;
+ADD R10.z, c[66].z, -R6.x;
+ADD R10.z, R10.z, -R6.y;
+MIN R6.z, R10.z, c[80].w;
+SGE R6.xy, R10, c[80].w;
+MAD R6.xy, R6, c[66].x, c[66].y;
+MAD R10.xy, R6, R6.z, R10;
 ARL A0.x, R4.x;
 DP4 R6.x, R0, c[A0.x - 64];
 DP4 R6.y, R0, c[A0.x - 63];
@@ -60,6 +56,7 @@ DP3 R6.y, R10, c[A0.x - 63];
 DP3 R6.z, R10, c[A0.x - 62];
 MAD R11.xyz, R6, R5.w, R11;
 MOV R2.w, R0.w;
+ADD R10.xyz, c[75], -R2;
 DP4 R3.x, R2, c[76];
 DP4 R3.y, R2, c[77];
 DP4 R3.z, R2, c[78];
@@ -68,11 +65,12 @@ MUL R3.xyz, R3, c[80];
 RCC R1.x, R3.w;
 MAD o[HPOS].xyz, R3, R1.x, c[81];
 MOV o[HPOS].w, R3.w;
-DP3 R5.w, R11, R11;
+# the normal in the world
+MOV R5.xyz, R11;
+DP3 R5.w, R5, R5;
 RSQ R5.w, R5.w;
-MUL R5.xyz, R11, R5.w;
+MUL R5.xyz, R5, R5.w;
 # how far the picture shifts: the normal's share to the camera's left and up, over the distance (half a unit at least)
-ADD R10.xyz, c[71], -R2;
 DP3 R7.x, R5, c[67];
 DP3 R7.y, R5, c[68];
 DP3 R10.w, R10, R10;

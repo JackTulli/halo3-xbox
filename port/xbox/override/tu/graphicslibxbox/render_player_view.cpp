@@ -10,7 +10,6 @@
 // @flags /TP /O2 /Oc
 // @address 0x8c4694 g_rasterizer_device
 // @address 0x81dab8 g_rasterizer_alpha_blend_mode
-#include "game/game_tuning_types.h"
 #include "rasterizer/rasterizer_device_state.h"
 #include "game/player_control_globals.h"
 #include "rasterizer/rasterizer_surface_globals.h"
@@ -1603,22 +1602,18 @@ static __forceinline void render_player_view_set_texture_camera_rendered()
 
 
 
-extern "C" void xr_game_set_zone(long zone);
-extern long global_zone_set_index;
-extern "C" int xr_game_screen_begin(void);
-extern "C" void xr_game_screen_end(void);
-extern "C" void xr_game_atmosphere(const float *values, int valid, const float *eye, const float *forward, float exposure);
-extern "C" void xr_game_lights(const float *lights, long count, float exposure, long objects_only);
-extern "C" float xr_game_world_exposure(void);
+extern "C" int xr_game_camera_begin(const void *texture_header, long width, long height, long screen_width, long screen_height);
+extern "C" void xr_game_camera_end(void);
+extern "C" void xr_game_shot_exposure(float stops, const float view[2]);
 extern "C" float port_xbox_view_exposure(void);
-
-#include "cutscene/cinematic_new_globals_types.h"
-bool cinematic_in_progress();
-extern "C" void xr_game_set_shot(long scene, long shot);
+extern "C" float port_xbox_exposure_stops;
+extern "C" long port_xbox_light_count;
+extern "C" void xr_game_shadows_view(int on);
+extern "C" int xr_game_light(const float position[3], const float color[3], float half, const float ahead[3], float slope, int casts);
+extern "C" float g_texture_camera_exposure, g_texture_camera_exposure_multiplier;
 // @address 0x1528d0 ?create_frame_textures@c_player_view@@QAAXJ@Z
 void c_player_view::create_frame_textures(long view_index)
 {
-    xr_game_set_zone(global_zone_set_index);
     render_player_view_set_texture_camera_gprs_allocation();
     for (long target_type = _render_target_type_texture_camera; target_type <= _render_target_type_last_frame_texture; target_type++)
     {
@@ -1651,17 +1646,9 @@ void c_player_view::create_frame_textures(long view_index)
             s_render_texture_camera camera;
             if (!render_texture_camera_try_and_get(target_type, &camera, this) || render_player_view_texture_camera_rendered())
                 continue;
-            // (build 110) PORT: into the renderer's own picture (port/xbox/render/xr_screen.h); the reflection and the
-            // refraction (the other types) have none
-            if (target_type != _render_target_type_texture_camera || !xr_game_screen_begin())
+            long target_index = render_player_view_get_frame_texture_target(target_type, camera.width, camera.height, camera.name);
+            if (target_index == -1)
                 continue;
-            {
-                const float eye[3] = { camera.position.x, camera.position.y, camera.position.z };
-                const float forward[3] = { camera.forward.i, camera.forward.j, camera.forward.k };
-                const float values[24] = { 0.0f };
-                xr_game_atmosphere(values, 0, eye, forward, port_xbox_view_exposure());
-                xr_game_lights(0, 0, 1.0f, -1);
-            }
             s_observer_result observer;
             observer.position = camera.position;
             observer.forward = camera.forward;
@@ -1669,16 +1656,41 @@ void c_player_view::create_frame_textures(long view_index)
             observer.horizontal_field_of_view = camera.horizontal_field_of_view;
             observer.vertical_field_of_view = camera.vertical_field_of_view;
             observer.field_of_view_scale = 1.0f;
+            s_dynamic_render_target *target = render_player_view_get_dynamic_target(target_index);
             c_texture_camera_view texture_camera_view;
             texture_camera_view.set_render_flags((g_render_texture_camera_globals->render_lights ? 0x200 : 0) | 188);
+            texture_camera_view.set_render_target(target->accumulation_texture, target->albedo_texture, target->normal_texture, -1, (c_rasterizer::e_surface)3);
+            texture_camera_view.set_render_target(target->accumulation_surface, target->albedo_surface, target->normal_surface, -1, target->depth_surface);
             texture_camera_view.setup_camera(&observer, -1);
             c_player_view *previous_player_view = c_player_view::get_current();
             c_player_view::set_current(&texture_camera_view);
             c_view::begin(&texture_camera_view);
-            texture_camera_view.exposure = port_xbox_view_exposure() * xr_game_world_exposure();
+            // (PORT_XBOX_RENDER: the renderer's own picture of it, xr_game.h; the reflection and the refraction, the other
+            // types, are not drawn)
+            const bool drawn = target_type == _render_target_type_texture_camera &&
+                xr_game_camera_begin((const void *)target->accumulation_texture.get_d3d_texture(), camera.width, camera.height,
+                    c_rasterizer::render_globals.width, c_rasterizer::render_globals.height);
+            if (drawn)
+            {
+                port_xbox_light_count = 0;
+                xr_game_shadows_view(0);
+                xr_game_light(NULL, NULL, 0.0f, NULL, 0.0f, 0);
+                // (its exposure is the scripts' own, 1 unless one sets it, not the player's: c_texture_camera_view::render. In
+                // stops, as port_xbox_adapt_exposure counts them, and over the one its level's light was baked at. The
+                // 0.66943294 of the player's is one over the slope of the tone curve, which this picture does not go through)
+                port_xbox_exposure_stops = 0.0f;
+                const float two = 0.69314718056f, baked = port_xbox_view_exposure();
+                const float view[2] = { logf(g_texture_camera_exposure) / two, logf(g_texture_camera_exposure_multiplier) / two };
+                const float stops = view[0] - logf(baked > 0.0f ? baked : 1.0f) / two;
+                port_xbox_exposure_stops = stops < -6.0f ? -6.0f : stops < 2.5f ? stops : 2.5f;
+                xr_game_shot_exposure(port_xbox_exposure_stops, view);
+                // (what an object's least light goes by, render_object_compute_light_scale: this view's was never set)
+                texture_camera_view.exposure = g_texture_camera_exposure;
+            }
             texture_camera_view.render_texture_camera(view_index);
+            if (drawn)
+                xr_game_camera_end();
             c_view::end();
-            xr_game_screen_end();
             c_player_view::set_current(previous_player_view);
             render_player_view_set_texture_camera_rendered();
         }
@@ -1692,11 +1704,6 @@ extern "C" void player_view_render_frame(c_player_view *frame, long p1)
     c_player_view::set_current(frame);
     c_view::begin(view);
     g_occlusion_query_globals.active = 0;
-    // (build 110) the cutscene's shot, for its grade (port/xbox/render/xr_grade.h)
-    {
-        const bool playing = cinematic_in_progress() && cinematic_new_globals;
-        xr_game_set_shot(playing ? cinematic_new_globals->scene_tag_index : -1, playing ? cinematic_new_globals->current_shot : -1);
-    }
     frame->create_frame_textures(p1);
     player_view_setup_lighting(p1, frame->view_index);
     view->compute_visibility();
@@ -1764,7 +1771,7 @@ extern "C" int xr_game_shadow_only(int on);   // port/xbox/render/xr_game.h
 long render_visibility_add_object_to_items(long object_index, long view_index, bool lit, bool shadow);
 extern s_player_tuning g_player_render_tuning;                // visibility_render_objects.cpp: the detail's distances
 
-// (build 98) the optional stencil shadows (HALO3_XBOX_SHADOWS=stencil): the player's own body, which first person does
+// the optional stencil shadows: the player's own body, which first person does
 // not draw, casts one too. Submitted as the original's lightmap shadows did it (player_view_render_lightmap_shadows),
 // the renderer only writes its meshes down.
 static void port_xbox_own_body_shadow(c_player_view *view)

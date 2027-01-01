@@ -92,6 +92,8 @@ TAG_MEMORY_END = 0xBFC00000   # g_cache_tag_memory_end (tu/blamlibxbox/cache_fil
 # retail header's digest (+0x330); the console sends these (port/xbox/override/tu/blamlibxbox/cache_files.cpp).
 RETAIL_DIGEST_AT = 0x2FBC
 RETAIL_DIGEST_MAGIC = b"H3XD"
+COPIES_AT = 0x2FB0             # tools64/h3x_resources.py --draw-from-copies: "H3XG", KB
+COPIES_MAGIC = b"H3XG"
 
 
 def retail_digest(header):
@@ -195,7 +197,7 @@ class Part:
 
 
 class NewPage:
-    __slots__ = ("key", "compressed", "limit", "placed", "size", "data", "raw", "hashes", "offset", "count")
+    __slots__ = ("key", "compressed", "limit", "placed", "size", "data", "raw", "hashes", "offset", "count", "marked")
 
     def __init__(self, key, compressed, limit):
         self.key, self.compressed, self.limit = key, compressed, limit
@@ -362,6 +364,7 @@ def keep_pages(m, parts, sources, log):
         page.hashes = h3x_hash.page_hashes(sources.salt, page.data)
         if record["flags"] & 1 and page.hashes != struct.pack(">I", record["checksum"]) + record["hashes"]:
             raise MapError(f"page {old} does not have the checksums its record states")
+        page.marked = record["flags"]
         total += page.size
         pages.append(page)
     for part in parts:
@@ -398,6 +401,7 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
     by_segment = {(part.segment, part.tier): part for part in parts}
     gone = set()
     displayed = []
+    options.host_lists = {}     # a bake's host resource -> the zone manifests that are to load it
     composites, tag_patches = h3x_terrain.make(m, textures, parts, retail, [c for c in cuts if c.resource not in dropped],
                                                options, log)
     # (mpvis: h3_albedo.py) the common shaders' baked albedos, in the hosts the terrain left
@@ -405,6 +409,8 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
                                               options, log, taken=set(composites))
     composites.update(albedos)
     tag_patches += albedo_patches
+    tag_patches += h3x_albedo.water_colours(m, textures, parts, retail, log)
+    shine = h3x_albedo.shine(m, textures, parts, retail, options, log)
     # (build 102, h3x_sky.py) the skies' pictures, in the hosts those two left
     panoramas, sky_patches = h3x_sky.make(m, textures, parts, retail, [c for c in cuts if c.resource not in dropped],
                                           options, log, taken=set(composites))
@@ -450,6 +456,9 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
             cut.authored = cut.uncounted = {cut.texture.data_at}    # the host's bitmap_data stays as it is
             primary = by_segment[(cut.texture.record["segment"], 0)]
             primary.data, primary.length = data, len(data)
+            lists = options.host_lists[cut.resource]
+            m.require(cut.resource, lists)
+            primary.key = (0, "required", primary.type, lists)
             secondary = by_segment.get((cut.texture.record["segment"], 1))
             if secondary is not None:
                 gone.add(id(secondary))
@@ -475,10 +484,10 @@ def cut_textures(m, parts, retail, options, log, dropped=()):
             gone.add(id(secondary))
         tag_patches += h3x_cut.patches(m, cut, fixups)
         # (h3x_display.py) its colours are the display's now: marked xRGB, as the renderer reads it
-        if cut.method == "native" and getattr(cut.texture, "to_display", False) and \
-                not getattr(cut.texture, "display_shared", False):
+        if cut.method == "native" and getattr(cut.texture, "to_display", False):
             tag_patches.append((cut.texture.data_at + 0x15, b"\x01"))
             displayed.append(cut.texture.tag_name.split(chr(92))[-1])
+    tag_patches += shine(cuts)
     if getattr(options, "first_person_models", None):
         lines = options.first_person_models
         log(f"first-person colour maps at {options.fp_side} a side (--fp-side, --fp-budget {options.fp_budget:g} MB), textures and "
@@ -786,7 +795,6 @@ def write_map(m, parts, pages, options, log, tag_patches=()):
     tags = bytearray(m.tags)
     for offset, data in tag_patches:
         tags[offset:offset + len(data)] = data
-    header = bytearray(m.header)
     if len(pages) > m.pages.count:
         raise MapError(f"the new layout has {len(pages)} pages and the map's page table has room for {m.pages.count} "
                        "(it is rewritten where it lies: the tags do not move); use larger pages")
@@ -806,6 +814,8 @@ def write_map(m, parts, pages, options, log, tag_patches=()):
 
     # the page table, where the old one lies (each page's flags: its hashes, and whether only the processor reads it)
     flags = page_flags(m, parts, len(pages), log)
+    # (a map whose pages are kept, for its animations' packing: what tools64/h3x_resources.py --draw-from-copies marked)
+    flags = [flag | (getattr(page, "marked", 0) & PROCESSOR_PAGE) for flag, page in zip(flags, pages)]
     at = m.pages.at
     tags[at:at + m.pages.count * PAGE] = bytes(m.pages.count * PAGE)
     codecs = [bytes(m.tags[m.codecs.offset(i): m.codecs.offset(i) + 16]) for i in range(m.codecs.count)]
@@ -828,7 +838,13 @@ def write_map(m, parts, pages, options, log, tag_patches=()):
         tags[m.shared.at:m.shared.at + m.shared.count * m.shared.size] = bytes(m.shared.count * m.shared.size)
     struct.pack_into(">iI", tags, m.shared.field, 0, 0)
 
-    # the file: the input's sections in their order, the resource section replaced
+    return write_file(m, {0: m.read_section(0), 1: bytes(section), 2: bytes(tags), 3: m.read_section(3)}, options.output)
+
+
+def write_file(m, contents, output, finish=None):
+    """The file: the input's header and its sections in their order, with these contents (finish: the last change to the
+    header, h3x_order.py's). Returns the file's size and the resource section's."""
+    header = bytearray(m.header)
     order = sorted(range(4), key=lambda i: m.section_range(i)[0])
     position = HEADER_SIZE
     for i in order:
@@ -838,7 +854,6 @@ def write_map(m, parts, pages, options, log, tag_patches=()):
         position += size
     if position != m.size:
         raise MapError(f"the input's sections end at {position:#x}, the file at {m.size:#x}")
-    contents = {0: m.read_section(0), 1: bytes(section), 2: bytes(tags), 3: m.read_section(3)}
     position = HEADER_SIZE
     deltas = list(m.deltas)
     for i in order:
@@ -853,10 +868,12 @@ def write_map(m, parts, pages, options, log, tag_patches=()):
     header[0x168] = 0                                   # level_mask: streams from no other map
     header[0x174:0x18C] = bytes(24)                     # level_timestamps
     struct.pack_into(">4i", header, 0x46C, *deltas)
-    struct.pack_into(">II", header, 0x47C + 8, m.sections[1][0], len(section))
+    struct.pack_into(">II", header, 0x47C + 8, m.sections[1][0], len(contents[1]))
     kept_digest = retail_digest(m.header)
     header[0x49C:0x2FFC] = bytes(0x2FFC - 0x49C)        # trailing_fields and the tag resource file header
     header[RETAIL_DIGEST_AT:RETAIL_DIGEST_AT + 64] = RETAIL_DIGEST_MAGIC + kept_digest
+    if m.header[COPIES_AT:COPIES_AT + 4] == COPIES_MAGIC:
+        header[COPIES_AT:COPIES_AT + 8] = m.header[COPIES_AT:COPIES_AT + 8]
     # a new identity: the hard disk's cached copy of the retail map must not pass for this file
     resource_hash = hashlib.sha1(contents[1]).digest()
     tags_hash = hashlib.sha1(contents[2]).digest()
@@ -871,7 +888,9 @@ def write_map(m, parts, pages, options, log, tag_patches=()):
             checksum = h3x_hash.xor_words(contents[i], checksum)
     struct.pack_into(">I", header, 0x2C4, checksum)
 
-    temporary = options.output + ".part"
+    if finish:
+        header = finish(header)
+    temporary = output + ".part"
     with open(temporary, "wb") as out:
         out.write(header)
         for i in order:
@@ -879,8 +898,8 @@ def write_map(m, parts, pages, options, log, tag_patches=()):
                 out.write(contents[i])
         if out.tell() != file_size:
             raise MapError("the output's size does not add up")
-    os.replace(temporary, options.output)
-    return file_size, len(section)
+    os.replace(temporary, output)
+    return file_size, len(contents[1])
 
 
 def necessary_bytes(m, primary_pages, page_sizes):
@@ -998,9 +1017,6 @@ def main():
                              ". With --layout xbox360 the classes count only when this option is given")
     h3x_geometry.add_arguments(parser)
     h3x_lightmap.add_arguments(parser)
-    parser.add_argument("--display-also", action="append", default=[], metavar="GLOB",
-                        help="with --linear-colours display: a linear colour texture to take there though its bitmap_data "
-                             "is shared with one that stays linear (its curve is then left; repeatable)")
     parser.add_argument("--fade-mips", action="append", default=[], metavar="GLOB",
                         help="a texture whose smaller levels are made from its largest, not Bungie's (a noise as strong in "
                              "every level shows its tiling as a grid; repeatable)")

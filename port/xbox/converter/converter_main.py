@@ -5,8 +5,7 @@
     converter_main.py --cli SOURCE [--console 128|64] [--cpu 733|933|1100|1400] [--iso OUT.iso]
                       [--folder OUT_DIR] [--work DIR] [--no-campaign] [--no-multiplayer] [--at-once N] [--jobs N]
                       [--maps a,b]
-    converter_main.py --worker h3x_resources|h3x_resources64|h3x_animpack|h3x_plants|h3x_paint|h3x_meters|h3x_masks|h3x_far|h3x_sound|
-                      h3x_skybake ARGS... (its own processes)
+    converter_main.py --worker h3x_resources|h3x_resources64|h3x_animpack|h3x_order|h3x_sound|h3x_cubes|h3x_skybake ARGS...   (its own processes)
 """
 
 import multiprocessing
@@ -68,9 +67,7 @@ def worker(tool, args):
         if hasattr(os, "nice"):     # (Windows: engine.WORKER_PRIORITY)
             os.nice(5)
         import engine
-        if tool not in ("h3x_resources", "h3x_resources64", "h3x_animpack", "h3x_plants", "h3x_paint", "h3x_meters", "h3x_masks", "h3x_far",
-                        "h3x_sound",
-                        "h3x_skybake"):
+        if tool not in ("h3x_resources", "h3x_resources64", "h3x_animpack", "h3x_order", "h3x_sound", "h3x_cubes", "h3x_skybake"):
             raise SystemExit(f"no such tool: {tool}")
         # (h3x_resources64: tools64's h3x_resources.py and its modules, found first; the working folder stays
         # tools/, where the recipes' option files are; the pool's processes take this sys.path with them)
@@ -117,8 +114,6 @@ def cli(argv):
     parser.add_argument("source", help="Halo 3 for Xbox 360: a disc image or a folder of its files")
     parser.add_argument("--console", type=int, choices=(128, 64), default=128)
     parser.add_argument("--cpu", type=int, choices=(733, 933, 1100, 1400), default=733)
-    parser.add_argument("--720p", dest="hd", action="store_true",
-                        help="a 720p picture (128 MB consoles with the component cable; more in README.md)")
     parser.add_argument("--iso")
     parser.add_argument("--folder")
     parser.add_argument("--work")
@@ -139,7 +134,7 @@ def cli(argv):
         sys.stdout = open(os.devnull, "w")
     job = engine.Job(options.source, console=options.console, cpu=options.cpu, campaign=not options.no_campaign,
                      multiplayer=not options.no_multiplayer, iso=options.iso, folder=options.folder, work=options.work,
-                     keep_work=not options.discard_work, jobs=options.jobs, hd=options.hd, at_once=options.at_once)
+                     keep_work=not options.discard_work, jobs=options.jobs, at_once=options.at_once)
     if options.maps:
         chosen = [m.strip() for m in options.maps.split(",") if m.strip()]
         unknown = [m for m in chosen if m not in recipes.NAMES]

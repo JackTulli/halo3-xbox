@@ -27,6 +27,7 @@ console has that much to give until the game's own memory is cut down.
 #include <string.h>
 
 #include "xr_internal.h"
+#include "../rxdk/rx_gpu.h"
 
 /* (a converted map's textures are wrapped where they lie, a slot each: a level has well over a thousand) */
 #define TEXTURE_MAXIMUM 2048
@@ -62,6 +63,7 @@ static const struct
 	{ 0x0C, 0x00, 8, 1 },  /* DXT1 */
 	{ 0x0E, 0x00, 16, 1 }, /* DXT3 */
 	{ 0x0F, 0x00, 16, 1 }, /* DXT5 */
+	{ 0x0B, 0x00, 1, 0 },  /* P8 (swizzled 8-bit palettized) */
 };
 
 static struct
@@ -71,7 +73,13 @@ static struct
 	struct xr_texture *lowest;      /* the textures in address order */
 	struct xr_texture pool[TEXTURE_MAXIMUM];
 	unsigned long used, count, evictions;
+	int write_combined;
 } cache;
+
+int xr_texture_cache_is_wc(void)
+{
+	return cache.write_combined;
+}
 
 /* set when the processor may have written texels into the cache: the next bind writes its caches back first
 (xr_core.c xr_state_texture) */
@@ -123,7 +131,8 @@ static unsigned long level_bytes(const struct xr_texture *texture, unsigned long
 
 unsigned char *xr_texture_level(const struct xr_texture *texture, unsigned long level, unsigned long *bytes)
 {
-	xr_texture_cache_written = 1;
+	if (!cache.write_combined)
+		xr_texture_cache_written = 1;
 	unsigned char *address = texture->memory;
 	unsigned long index;
 
@@ -185,36 +194,37 @@ int xr_texture_cache_vertex_space(unsigned char **memory, unsigned long *physica
 	return vertex_space.bytes != 0;
 }
 
-/* (main session, 2026-12-03) on a console whose title has 128 MB, 512 KB more after the cache for xr_mesh.c's
-normals pool, taken with the cache at the renderer's start. The pool was asked of the kernel at the first shaded draw
-(256 KB on disc 66, 512 KB since every object is shaded), and a kernel with little left by then is how disc 60's vertex
-copies stopped the main menu's map from opening. */
-/* (build 81) 1 MB: The Covenant's scenes need more than 512 KB of normals (xr_mesh.c). And the test of a 128 MB
-title is also the pool's: since the pool moved into memory the kernel does not manage, nx_physical_top says 64 MB on
-those consoles and they had none of this space (the normals were the kernel's 256 KB, asked at the first shaded draw). */
-#define NORMAL_SPACE_BYTES (1024UL * 1024UL)
-unsigned long nx_physical_top(void);
-static int large_memory_title(void)
-{
-	return nx_physical_top() > 0x4000000UL || xbox_pool_leaves_low_memory();
-}
+/* Every level's reflections (xr_cubes.c; tools/h3x_cubes.py keeps a level's within this), taken with the cache at
+the renderer's start: 384 KB of the 1.5 MB a 64 MB console's kernel has left in a level. */
+#define CUBE_SPACE_BYTES (384UL * 1024UL)
 static struct
 {
 	unsigned char *memory;
 	unsigned long physical, bytes;
-} normal_space;
+} cube_space;
 
-int xr_texture_cache_normal_space(unsigned char **memory, unsigned long *physical, unsigned long *bytes)
+int xr_texture_cache_cube_space(unsigned char **memory, unsigned long *physical, unsigned long *bytes)
 {
-	*memory = normal_space.memory;
-	*physical = normal_space.physical;
-	*bytes = normal_space.bytes;
-	return normal_space.bytes != 0;
+	*memory = cube_space.memory;
+	*physical = cube_space.physical;
+	*bytes = cube_space.bytes;
+	return cube_space.bytes != 0;
+}
+
+unsigned long xr_texture_linear_word(int format)
+{
+	return FORMAT_WORD_BASE | ((unsigned long)formats[format].linear << 8) | (1UL << 16);
+}
+
+unsigned long xr_texture_cube_word(unsigned long side, unsigned long levels)
+{
+	return FORMAT_WORD_BASE | 4UL | ((unsigned long)formats[XR_FORMAT_DXT1].swizzled << 8) | (levels << 16) |
+		(log2_of(side) << 20) | (log2_of(side) << 24);
 }
 
 int xr_texture_cache_start(unsigned long bytes)
 {
-	unsigned long extra;
+	unsigned long extra = CUBE_SPACE_BYTES;
 
 	if (cache.base)
 		return 1;
@@ -224,24 +234,36 @@ int xr_texture_cache_start(unsigned long bytes)
 	this bus a device's reads see what the processor's cache still holds
 	(the same holds for the game's own memory under xr_texture_wrap). If a
 	console ever shows stale texels, this flag is the first thing to try. */
-	extra = large_memory_title() ? NORMAL_SPACE_BYTES : 0;
-	cache.base = nx_physical_alloc(bytes + extra, 0xffffffffUL, 4096, PAGE_READWRITE);
-	if (!cache.base && extra)
 	{
-		extra = 0;
-		cache.base = nx_physical_alloc(bytes, 0xffffffffUL, 4096, PAGE_READWRITE);
+		const char *wc_setting = port_xbox_getenv("HALO3_XBOX_WC_CACHE");
+		int want_wc = !wc_setting || wc_setting[0] != '0';
+		unsigned long protect = want_wc ? (PAGE_READWRITE | PAGE_WRITECOMBINE) : PAGE_READWRITE;
+
+		cache.base = nx_physical_alloc(bytes + extra, 0xffffffffUL, 4096, protect);
+		if (!cache.base && extra)
+		{
+			extra = 0;
+			cache.base = nx_physical_alloc(bytes, 0xffffffffUL, 4096, protect);
+		}
+		if (!cache.base && want_wc)
+		{
+			want_wc = 0;
+			cache.base = nx_physical_alloc(bytes, 0xffffffffUL, 4096, PAGE_READWRITE);
+		}
+		cache.write_combined = cache.base ? want_wc : 0;
 	}
 	if (!cache.base)
 		return 0;
 	cache.physical = nx_physical_address(cache.base);
 	cache.bytes = bytes;
-	xr_log("texture cache: %lu KB at physical %08lx", bytes / 1024, cache.physical);
+	xr_log("texture cache: %lu KB at physical %08lx (%s)", bytes / 1024, cache.physical,
+		cache.write_combined ? "write-combined" : "cached");
 	if (extra)
 	{
-		normal_space.memory = cache.base + bytes;
-		normal_space.physical = cache.physical + bytes;
-		normal_space.bytes = extra;
-		xr_log("texture cache: %lu KB more after it for the objects' normals (xr_mesh.c)", extra / 1024);
+		cube_space.memory = cache.base + bytes;
+		cube_space.physical = cache.physical + bytes;
+		cube_space.bytes = CUBE_SPACE_BYTES;
+		xr_log("texture cache: %lu KB more after it for the level's cube maps (xr_cubes.c)", CUBE_SPACE_BYTES / 1024);
 	}
 	/* (h3_vbcopy.py) its last 512 KB for the vertex copies */
 	if (bytes >= 1536UL * 1024UL)
@@ -286,22 +308,29 @@ static struct xr_texture *free_slot(void)
 	return NULL;
 }
 
-/* the first gap of this many bytes, and the texture below it (NULL: none) */
+/* a gap of this many bytes, and the texture below it (NULL: none): the first, and for the screen's copies, which stay for long, the
+last one's upper end: put among the small ones, one of them left no room for the next */
+#define TEXTURE_LARGE (256UL * 1024UL)
 static unsigned char *find_room(unsigned long bytes, struct xr_texture **below)
 {
-	unsigned char *cursor = cache.base;
+	unsigned char *cursor = cache.base, *room = NULL;
 	struct xr_texture *previous = NULL, *texture;
 
-	for (texture = cache.lowest; texture; previous = texture, texture = texture->higher)
+	for (texture = cache.lowest;; previous = texture, texture = texture->higher)
 	{
-		if ((unsigned long)(texture->memory - cursor) >= bytes)
-			break;
+		unsigned char *const end = texture ? texture->memory : cache.base + cache.bytes;
+
+		if ((unsigned long)(end - cursor) >= bytes)
+		{
+			*below = previous;
+			if (bytes < TEXTURE_LARGE)
+				return cursor;
+			room = end - bytes;
+		}
+		if (!texture)
+			return room;
 		cursor = texture->memory + texture->bytes;
 	}
-	if (!texture && (unsigned long)(cache.base + cache.bytes - cursor) < bytes)
-		return NULL;
-	*below = previous;
-	return cursor;
 }
 
 static void unlink_texture(struct xr_texture *texture)
@@ -326,6 +355,27 @@ static unsigned long frame_now(void)
 	return xr_frame_count() + 1;
 }
 
+unsigned long xr_texture_cache_busy(void)
+{
+	const struct xr_texture *texture;
+	unsigned long bytes = 0;
+
+	for (texture = cache.lowest; texture; texture = texture->higher)
+		if (!texture->owner || texture->used_frame + 1 >= frame_now())
+			bytes += texture->bytes;
+	return bytes;
+}
+
+static void evict(struct xr_texture *texture)
+{
+	/* the GPU may still be drawing with it */
+	xr_fence_wait(texture->fence);
+	*texture->owner = NULL;
+	unlink_texture(texture);
+	texture->in_use = 0;
+	cache.evictions++;
+}
+
 /* the least recently drawn texture that may go; 0 when none may */
 static int evict_one(void)
 {
@@ -342,12 +392,7 @@ static int evict_one(void)
 	}
 	if (!oldest)
 		return 0;
-	/* the GPU may still be drawing with it */
-	xr_fence_wait(oldest->fence);
-	*oldest->owner = NULL;
-	unlink_texture(oldest);
-	oldest->in_use = 0;
-	cache.evictions++;
+	evict(oldest);
 	return 1;
 }
 
@@ -400,6 +445,24 @@ static struct xr_texture *create(unsigned long width, unsigned long height, unsi
 			return NULL;
 		}
 	}
+	/* a small one that stays for good lies as low as it can, whatever has to go for it: in the middle it would part the room of
+	the screen's copies */
+	if (!owner && bytes < TEXTURE_LARGE)
+	{
+		struct xr_texture *low = cache.lowest;
+
+		while (low && low->memory < memory)
+		{
+			if (!low->owner || low->used_frame == frame_now())
+			{
+				low = low->higher;
+				continue;
+			}
+			evict(low);
+			memory = find_room(bytes, &below);
+			low = cache.lowest;
+		}
+	}
 	texture->memory = memory;
 	texture->bytes = bytes;
 	texture->physical = cache.physical + (unsigned long)(memory - cache.base);
@@ -434,6 +497,26 @@ struct xr_texture *xr_texture_create_evictable(unsigned long width, unsigned lon
 	int format, struct xr_texture **owner)
 {
 	return create(width, height, levels, format, owner);
+}
+
+int xr_pictures_ready(struct xr_texture **pictures, const unsigned short (*sizes)[2], int count)
+{
+	int i;
+
+	/* (drawn with this frame, all of them, before one is made: making it may put out any other) */
+	for (i = 0; i < count; i++)
+	{
+		if (pictures[i])
+			xr_texture_touch(pictures[i]);
+	}
+	for (i = 0; i < count; i++)
+	{
+		if (!pictures[i])
+			pictures[i] = create(sizes[i][0], sizes[i][1], 1, XR_FORMAT_A8R8G8B8, &pictures[i]);
+		if (!pictures[i])
+			return 0;
+	}
+	return 1;
 }
 
 struct xr_texture *xr_texture_wrap(const void *texels, unsigned long width, unsigned long height, unsigned long pitch,
@@ -665,7 +748,8 @@ void xr_texture_write_row(struct xr_texture *texture, unsigned long level, unsig
 
 void xr_texture_write(struct xr_texture *texture, unsigned long level, const void *texels, unsigned long pitch)
 {
-	xr_texture_cache_written = 1;
+	if (!cache.write_combined)
+		xr_texture_cache_written = 1;
 	const unsigned char *source = texels;
 	unsigned long width, height, bytes, row, mask_x, mask_y, offset_x, offset_y, x;
 	unsigned char *destination;
@@ -683,6 +767,8 @@ void xr_texture_write(struct xr_texture *texture, unsigned long level, const voi
 	{
 		for (row = 0; row < height; row++)
 			memcpy(destination + row * texture->pitch, source + row * pitch, width * bytes);
+		if (cache.write_combined)
+			__asm__ __volatile__("sfence" ::: "memory");
 		return;
 	}
 	if (formats[texture->format].blocks)
@@ -691,8 +777,14 @@ void xr_texture_write(struct xr_texture *texture, unsigned long level, const voi
 
 		for (row = 0; row < (height + 3) / 4; row++)
 			memcpy(destination + row * row_bytes, source + row * pitch, row_bytes);
+		if (cache.write_combined)
+			__asm__ __volatile__("sfence" ::: "memory");
 		return;
 	}
+	rx_gpu_swizzle_rect(source, pitch, destination, width, height, bytes);
+	if (cache.write_combined)
+		__asm__ __volatile__("sfence" ::: "memory");
+	return;
 	xr_swizzle_masks(width, height, &mask_x, &mask_y);
 	offset_y = 0;
 	for (row = 0; row < height; row++)
@@ -807,19 +899,3 @@ unsigned char *xr_texture_cube_level(const struct xr_texture *texture, unsigned 
 	return address;
 }
 /* h3_fx: end of cube maps */
-
-void xr_texture_over(struct xr_texture *texture, unsigned long physical, unsigned long width, unsigned long height,
-	unsigned long pitch)
-{
-	memset(texture, 0, sizeof(*texture));
-	texture->physical = physical;
-	texture->format_word = 0x29UL | 0x12UL << 8 | 1UL << 16;
-	texture->width = (unsigned short)width;
-	texture->height = (unsigned short)height;
-	texture->format = XR_FORMAT_A8R8G8B8;
-	texture->levels = 1;
-	texture->linear = 1;
-	texture->wrapped = 1;
-	texture->pitch = pitch;
-	texture->in_use = 1;
-}

@@ -99,9 +99,11 @@ enum
     // (build 110) Settings > Screen Settings > STENCIL SHADOWS
     _port_string_shadows_name = 0x00fe0050,
     _port_string_shadows_description,
-    _port_string_shadows_values,                    // the picker's datasource
     _port_string_shadows_off,
     _port_string_shadows_on,
+    // Settings > THEATER: what it records (start_menu_settings.cpp)
+    _port_string_theater_description = 0x00fe0060,
+    _port_string_theater,                           // plus the choice (port/xbox/src/xbox_theater.c)
     // the row's element handle in the pane's list (the map's elements are numbered from 0)
     k_port_fov_element = 0x00fe0001,
     k_port_shadows_element = 0x00fe0002,
@@ -125,23 +127,35 @@ extern "C" bool port_xbox_ui_string(long string_id, c_static_wchar_string<1024> 
         return false;
     switch (string_id)
     {
-    case _port_string_fov_name:
-        string->set(L"FIELD OF VIEW");
-        return true;
-    case _port_string_fov_description:
-        string->set(L"Select how wide your view is. A wider view shows more around you, but makes everything in it look smaller.");
-        return true;
     case _port_string_shadows_name:
         string->set(L"STENCIL SHADOWS");
         return true;
     case _port_string_shadows_description:
-        string->set(L"Select whether people, weapons and vehicles cast moving shadows on the ground, on each other and on themselves. They take some speed.");
+        string->set(L"Select whether people, weapons and vehicles cast moving shadows on the level. They take some speed.");
         return true;
     case _port_string_shadows_off:
         string->set(L"Off");
         return true;
     case _port_string_shadows_on:
         string->set(L"On");
+        return true;
+    case _port_string_theater_description:
+        string->set(L"Select which of your games Theater records: multiplayer only, all of them, or none. It counts from your next game on.");
+        return true;
+    case _port_string_theater:
+        string->set(L"THEATER: MULTIPLAYER ONLY");
+        return true;
+    case _port_string_theater + 1:
+        string->set(L"THEATER: ALL");
+        return true;
+    case _port_string_theater + 2:
+        string->set(L"THEATER: NONE");
+        return true;
+    case _port_string_fov_name:
+        string->set(L"FIELD OF VIEW");
+        return true;
+    case _port_string_fov_description:
+        string->set(L"Select how wide your view is. A wider view shows more around you, but makes everything in it look smaller.");
         return true;
     case _port_string_layouts:
         string->set(L"Halo 2");
@@ -199,7 +213,7 @@ extern "C" bool port_xbox_ui_string(long string_id, c_static_wchar_string<1024> 
 // neighbours uses, so the group is made afresh (with its animation) whenever FIELD OF VIEW gets the focus, and points
 // its text at the port's description. It is made here, just before the pane would, so that its first frame already
 // reads the port's text; the pane then finds it in place. A map without that group keeps the description it shows.
-static void port_fov_describe(c_gui_widget *widget)
+static void port_describe(c_gui_widget *widget, long description)
 {
     for (c_gui_widget *child = widget->get_children(); child; child = child->get_next())
     {
@@ -208,19 +222,18 @@ static void port_fov_describe(c_gui_widget *widget)
             // (only static text: a text widget reading a datasource has one of the flags 0x80 to 0x800)
             c_gui_text_widget *text = (c_gui_text_widget *)child;
             if ((text->definition.core.flags & 0xf80) == 0)
-                text->definition.string_list = _port_string_fov_description;
+                text->definition.string_list = description;
         }
-        port_fov_describe(child);
+        port_describe(child, description);
     }
 }
 
-static long port_fov_description_group(c_gui_screen_widget *screen)
+extern "C" long port_xbox_description_group(c_gui_screen_widget *screen, long group_name, long description)
 {
-    const long group_name = _string_id_look_sensitivity;
     gui_screen_widget_set_display_group(screen, 0, group_name);
     c_gui_widget *group = (c_gui_widget *)(void *)screen->m_current_display_group_widgets[0];
     if (group && group->get_name() == group_name)
-        port_fov_describe(group);
+        port_describe(group, description);
     return group_name;
 }
 
@@ -292,8 +305,8 @@ public:
             *value = port_fov_degrees_string(port_xbox_fov_degrees(screen->get_any_responding_controller()));
             return true;
         case 0x10012:
-            // the pane's display group: the description (port_fov_description_group)
-            *value = port_fov_description_group(screen);
+            // the pane's display group: the description (port_xbox_description_group)
+            *value = port_xbox_description_group(screen, _string_id_look_sensitivity, _port_string_fov_description);
             return true;
         }
         return false;
@@ -408,28 +421,20 @@ static bool port_fov_controller_input(c_gui_list_widget *list, c_gui_data *data,
 
 // ---- (build 110) the console port's STENCIL SHADOWS row (port/xbox/src/xbox_shadows.c)
 // Display lists the map's rows (SUBTITLES and BRIGHTNESS) and, after them, the port's STENCIL SHADOWS, made as FIELD OF
-// VIEW is: the port's strings in the map's own list item widgets, and A opens the SUBTITLES row's picker over OFF and ON.
-// The choice is the console's (a file beside the profiles) and counts from the next picture on.
+// VIEW is: the port's strings in the map's own list item widgets. A turns it on or off. The choice is the console's (a file
+// beside the profiles) and counts from the next picture on.
 extern "C" int xr_shadows_on(void);
 extern "C" void port_xbox_shadows_choose(int on);
 
-// (the rows and the picker's values: c_gui_screen_widget.cpp's override)
-static bool port_shadows_controller_input(c_gui_list_widget *list, c_gui_data *data, c_gui_widget *focused, long type, long button)
+// (the row itself: c_gui_screen_widget.cpp's override)
+static bool port_shadows_controller_input(c_gui_list_widget *list, c_gui_widget *focused, long type, long button)
 {
-    if (!list || !data || !focused || type != _event_type_button_press || button != 0)
+    if (!list || !focused || type != _event_type_button_press || button != 0 ||
+        focused->get_element_handle() != k_port_shadows_element ||
+        list->get_datasource_name() != _start_menu_string_start_menu_game_items)
         return false;
-    if (list->get_datasource_name() == _port_string_shadows_values)
-    {
-        long on = -1;
-        if (data->get_integer_value(list->get_focused_element_handle(), _string_id_value, &on) && on >= 0)
-            port_xbox_shadows_choose((int)on);
-        focused->handle_widget_back_out();
-        return true;
-    }
-    if (focused->get_element_handle() == k_port_shadows_element &&
-        list->get_datasource_name() == _start_menu_string_start_menu_game_items)
-        return list->invoke_submenu(_start_menu_string_display_subtitles, _port_string_shadows_values, true);
-    return false;
+    port_xbox_shadows_choose(!xr_shadows_on());
+    return true;
 }
 
 typedef bool (*t_magic_string_callback)(void *context, wchar_t *output, long capacity);
@@ -1099,12 +1104,6 @@ void c_start_menu_settings_display::submenu_invoked(c_gui_list_widget *list_widg
     {
         return;
     }
-    if (list_widget->get_datasource_name() == _port_string_shadows_values)
-    {
-        // the port's STENCIL SHADOWS picker (the SUBTITLES row's list widget over OFF and ON)
-        list_widget->set_focused_datasource_element_from_value(_string_id_value, xr_shadows_on() ? 1 : 0, false);
-        return;
-    }
     c_player_profile_interface *profile = controller_get(controller)->get_player_profile_interface();
     long value;
     switch (list_widget->m_name)
@@ -1571,7 +1570,7 @@ bool c_start_menu_settings_display::handle_controller_input_message(const c_cont
     long button = message->get_component();
     if ((unsigned long)controller <= 3 && controller_get(controller)->in_use())
     {
-        if (port_shadows_controller_input(list, data, focused, type, button))
+        if (port_shadows_controller_input(list, focused, type, button))
             handled = true;
         else if (list && data && type == _event_type_button_press && button == 0)
         {

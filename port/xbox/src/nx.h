@@ -10,6 +10,10 @@ nxdk's headers.
 #ifndef __HALO_XBOX_NX_H
 #define __HALO_XBOX_NX_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* the video mode, the pool, the drives (U:, T:, Z:), the log and the
 settings; once. nx_startup_screen is its first part alone (the video mode,
 the screen console and the log's ring) */
@@ -46,8 +50,12 @@ void nx_mark_fault(int slot, const unsigned long *values, int count);
 
 /* text to the kernel's debug output and the screen console */
 void nx_print(const char *text);
-/* text to the log alone (the ring and the network) */
+/* what every busy wait does between two looks: a millisecond's sleep (nx_kernel.c) */
+void nx_spin_wait(void);
+/* text to the log alone (the ring, the file log and the network) */
 void nx_log_quiet(const char *text);
+/* backend-neutral diagnostics contract (port/xbox/include/xbox_diag.h) */
+#include "xbox_diag.h"
 /* the name of the last Win32 call the platform layer traced (xbox_win32.c) */
 const char *platform_last_call(void);
 /* the last file the game could not open for writing, with its error ("" for none): xbox_win32.c */
@@ -73,14 +81,6 @@ void xbox_mirror_note_read(const void *buffer, unsigned long bytes, int pending)
 /* IO GUARD (nx_pager.c): around a file transfer whose bytes may be the pager's: begin (nonzero: pages kept),
 the wait for an overlapped one's status, end (only after a nonzero begin) */
 int xbox_pager_io_begin(const void *buffer, unsigned long bytes, int read);
-/* memory on demand (nx_demand.c, build 98): the game's zeroed data given back at start-up, each page committed again at
-its first touch; absent: such a page now, which a look at it would commit */
-unsigned long xbox_demand_give_back(void);
-unsigned long xbox_demand_pool_growth(void); /* nx_kernel.c: how much larger the pool is for it */
-int xbox_demand_absent(unsigned long address);
-void xbox_demand_touch(const void *buffer, unsigned long bytes);
-void xbox_demand_report(void);
-void xbox_cold_start(void); /* (build 100) the cold data to the hard disk: from the main loop */
 void xbox_pager_io_wait(volatile long *status);
 void xbox_pager_io_end(const void *buffer, unsigned long bytes, int read);
 /* the copies' statistics line since the last (the profiler calls it at each report) */
@@ -143,6 +143,8 @@ void xbox_census_cache(const void *begin, unsigned long size);
 /* the pager on a console of 64 MB (nx_pager.c): the addresses reserve_pool adds above the pool's memory and below
 its window, and the pool it made */
 unsigned long xbox_pager_extra(void);
+void xbox_pager_check(const char *when); /* the pager's books and pages against the swap file: a line */
+unsigned long xbox_map_memory_kb(const char *list, const char *path); /* "map=KB map=KB ...": the map's, or 0 */
 unsigned long xbox_pager_blocks(void);
 unsigned long xbox_pager_blocks_large(void);
 void xbox_pager_pool(unsigned long window, unsigned long physical, unsigned long bytes, unsigned long extra,
@@ -150,7 +152,9 @@ void xbox_pager_pool(unsigned long window, unsigned long physical, unsigned long
 /* the page cache split (nx_pager.c): nonzero for an address of the cache's processor part, which the GPU is never
 given (a line for the first few); the line about the pages for the GPU that did not fit, "" when none */
 int xbox_pager_gpu_refused(unsigned long address);
-unsigned long xbox_pager_lent_physical(unsigned long address);
+/* the pager's faults since the start and the microseconds they took, on every thread (both wrap: take differences) */
+void xbox_pager_totals(unsigned long *faults, unsigned long *microseconds);
+void xbox_pager_frame(void);
 void xbox_pager_split_report(char *text, unsigned long size);
 /* the large paging on a console of 128 MB (nx_pager.c, HALO3_XBOX_LARGE_PAGING=1): the addresses reserve_pool adds
 above the pool's memory (0: none), and the page of addresses with a page table of ours the pager reaches frames by */
@@ -262,6 +266,14 @@ semaphore context (a protection error on NV097_SET_CONTEXT_DMA_SEMAPHORE
 with 16 KB; the emulator does not check) */
 #define NX_GPU_REPORT_BYTES 4096
 void *nx_gpu_reports(void);
+/* the pixels drawn between the two that passed the depth test, counted into a slot (0 to 63) by the GPU; a later frame asks
+for them: 0 while they are not there */
+void nx_gpu_count_begin(void);
+void nx_gpu_count_end(unsigned long slot);
+int nx_gpu_count(unsigned long slot, unsigned long *pixels);
+/* the GPU's clock when it has done everything pushed so far, into a slot (64 to 127; not between the two above) */
+void nx_gpu_stamp(unsigned long slot);
+int nx_gpu_stamped(unsigned long slot, unsigned long long *nanoseconds);
 /* the text console back on the display, for a report after a failure */
 void nx_gpu_show_console(void);
 /* when the display first showed the game's frames (nx_microseconds's clock); 0 before that */
@@ -278,10 +290,6 @@ unsigned long nx_gpu_back_buffer_height(void);
 /* a depth buffer of this many bytes in contiguous memory, allocated once;
 its physical address, or 0 if there is no memory for it */
 unsigned long nx_gpu_depth_buffer(unsigned long bytes);
-/* (build 100) whether HALO3_XBOX_DEPTH_TILE made the depth buffer a compressed tile, and whether HALO3_XBOX_DEPTH_CULL
-asks for the GPU's early rejection of what is hidden: both off unless the settings ask */
-int nx_gpu_depth_tiled(void);
-int nx_gpu_depth_cull(void);
 
 /* the GPU's start-up test (nx_gpu_test.c): starts the GPU, draws five
 seconds of colour bars with a moving block, and shows the text console
@@ -290,6 +298,9 @@ void nx_gpu_selftest(void);
 /* ten seconds of the renderer's own test screen (port/xbox/render), on the
 same thread; HALO3_XBOX_RENDER_TEST=0 turns it off */
 void nx_renderer_selftest(void);
+/* size the renderer's texture cache for this console (must run even when
+HALO3_XBOX_RENDER_TEST=0 so 64 MB consoles keep their 512 KB cap) */
+void nx_renderer_configure(void);
 /* how many Win32 calls the platform layer traced (xbox_win32.c) */
 unsigned long platform_call_count(void);
 /* the first `count` addresses of the executable's code on the calling
@@ -304,23 +315,9 @@ lines are not drawn on it; shown again for a crash report, with the last
 lines replayed */
 void nx_print_screen_hidden(void);
 void nx_print_screen_shown(void);
-
-/* ---------- sound output (nx_audio.c, nx_apu.c; the sound itself: xbox_sound.c)
-
-fill is called from a thread of its own for the next frames of 48 kHz
-16-bit stereo PCM (multiples of 256); path is HALO3_XBOX_AUDIO_PATH
-("auto", "ac97" or "apu"); small: the smaller buffers of a console of 64 MB;
-returns 0 if the output could not start */
-int nx_audio_start(void (*fill)(short *samples, unsigned long frames), const char *path, int small);
-/* frames the hardware played, how often the fill was late for it, the fill's
-processor cycles so far, the output's memory */
-void nx_audio_statistics(unsigned long *consumed_count, unsigned long *underrun_count, unsigned long long *cycles,
-	unsigned long *bytes);
-/* the audio processor's path (nx_apu.c): one looping voice of the voice
-processor, which the emulator plays; returns 0 if it could not start */
-int nx_apu_start(void (*fill)(short *samples, unsigned long frames), int small);
-void nx_apu_statistics(unsigned long *consumed_count, unsigned long *underrun_count, unsigned long long *cycles,
-	unsigned long *bytes);
+/* the text in the game's own font from here (hal/debug.h's glyphs; shell_xenon.cpp), over the whole screen: the
+start-up's squares are done */
+void nx_print_screen_font(const unsigned char (*glyphs)[16]);
 
 /* ---------- the display mode from the dashboard's settings (nx_video.c) */
 
@@ -334,11 +331,14 @@ the GPU starts (and logs the mode) */
 void nx_video_apply_widescreen(void);
 /* whether the display is widescreen */
 int nx_video_widescreen(void);
-/* switches to 720p if wanted (display.hd_720p) and the console can (the
+/* switches to 720p if wanted (HALO3_XBOX_720P=1) and the console can (the
 HDTV pack with 720p on in the dashboard, NTSC, 128 MB); once, before the
-GPU starts. Returns whether the mode is 720p */
+game's pool is laid out. Returns whether the mode is 720p */
 int nx_video_upgrade_hd(int wanted);
-/* "720p", or why not, when display.hd_720p asked for it; empty otherwise */
+/* the runs of memory held for 720p given back, each right before it is asked for: 0 the pictures', for Direct3D; 1 the texture
+cache's */
+void xbox_hd_run_release(int which);
+/* "720p", or why not, when it was asked for; empty otherwise */
 const char *nx_video_notice(void);
 /* the buffer's columns (640; 1280 at 720p) and the columns the game draws
 (640, or 854 on a widescreen display, scaled into the buffer); the
@@ -346,16 +346,6 @@ buffer's lines (480, or 720) for the game's 480 */
 unsigned long nx_video_physical_width(void);
 unsigned long nx_video_logical_width(void);
 unsigned long nx_video_physical_height(void);
-/* 720p in the low 64 MB (the kernel gives no contiguous memory above):
-double buffered, without pbkit's depth buffer, a 10 MB texture cache and
-the sound cache in ordinary memory */
-int nx_video_low_memory_hd(void);
-/* the texture cache at 720p in the low 64 MB */
-/* 720p's side of the memory (nx_kernel.c): whether this console and this program have the room; its two frame buffers set
-aside before the pool, and given back right before pbkit asks for them */
-int nx_hd_room(void);
-int nx_hd_frames_reserve(void);
-void nx_hd_frames_release(void);
 /* more for the screen's line under the frame rate */
 void nx_video_append_notice(const char *text);
 /* the GPU (nx_gpu.c): a finished frame still waits for the vertical blank */
@@ -408,6 +398,14 @@ void nx_gpu_reset(void);
 /* queues the flip to the frame just drawn at the next vertical blank and
 moves on to the next buffer; nonzero when the queue is full (try again) */
 int nx_gpu_finish(void);
+/* the video output's table, from the next frame on: a pixel's value (0 to 1) to this power; 1: as it is. The frame buffer, and
+so a picture taken of it (SHOT), is not changed */
+void nx_gpu_gamma(float exponent);
+/* the oldest finished frame (two or three back) at places spread evenly over it, a row after the other, 0x00RRGGBB; half of the
+rows are new each frame. NULL before the first */
+#define NX_PICTURE_COLUMNS 36
+#define NX_PICTURE_ROWS 20
+const unsigned long *nx_gpu_picture(void);
 void nx_gpu_wait_for_vblank(void);
 /* the same wait without the flush, for a thread other than the renderer */
 void nx_gpu_wait_for_vblank_only(void);
@@ -445,13 +443,25 @@ unsigned long nx_language(void);
 /* the launch data page: returns nonzero when there is one, with its type
 and 3072 bytes of data */
 int nx_launch_info(unsigned long *type, void *data);
+/* the next restart is no crash: no report on the screen (nx_crash.c) */
+void nx_shutdown_expected(void);
+void nx_restarting(void);
 /* reboots to the dashboard; never returns */
 void nx_launch_dashboard(void);
+/* HALO3_XBOX_OVERCLOCK=1: the clock the memory test found for this console; and, once the game plays, its mark removed */
+void nx_clock_start(void);
+void nx_clock_played(void);
+/* starts the launcher HALO3_XBOX_LAUNCHER names, or reboots to the dashboard without one; never returns */
+void nx_exit_to_launcher(void);
 /* the display's buffer (640x480, A8R8G8B8), or NULL */
 void *nx_framebuffer(void);
 /* the display's vertical blank */
 void nx_wait_for_vblank(void);
 /* a pseudo-random word, seeded from the clock */
 unsigned long nx_random(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

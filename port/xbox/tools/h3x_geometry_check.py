@@ -47,6 +47,7 @@ from collections import Counter, defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import h3x_geometry  # noqa: E402
+import h3x_normals  # noqa: E402
 from h3x_map import HEADER_SIZE, MapFile  # noqa: E402
 
 GEOMETRY_TYPE = bytes.fromhex("8aeb8021f60a4164970c709123365545")
@@ -57,8 +58,8 @@ NAMES = {1: "world", 2: "rigid", 3: "skinned", 4: "lightmap coordinates", 6: "pe
 # as (name, offset in the retail vertex, offset in the stripped vertex, bytes, bytes of a unit the console swaps)
 FIELDS = {
     (1, 32, 20): [("position", 0, 0, 12, 4), ("texture coordinates", 12, 12, 8, 4)],
-    (2, 24, 12): [("position", 0, 0, 8, 2), ("texture coordinates", 8, 8, 4, 2)],
-    (3, 32, 20): [("position", 0, 0, 8, 2), ("texture coordinates", 8, 8, 4, 2), ("node numbers", 24, 12, 4, 4),
+    (2, 24, 12): [("position", 0, 0, 6, 2), ("normal", 6, 6, 2, 2), ("texture coordinates", 8, 8, 4, 2)],
+    (3, 32, 20): [("position", 0, 0, 6, 2), ("normal", 6, 6, 2, 2), ("texture coordinates", 8, 8, 4, 2), ("node numbers", 24, 12, 4, 4),
                   ("weights", 28, 16, 4, 4)],
 }
 EMPTIED = {9: 4, 10: 4, 11: 12}
@@ -225,7 +226,7 @@ class Checks:
 def run(m, pages, options, lib, checks):
     check = checks.check
     classes, light_words = h3x_geometry.settings(options)
-    label = ",".join(sorted(classes)) or "none"
+    label = (",".join(sorted(classes)) or "none")
     print(f"\n== {os.path.basename(m.path)}, --geometry-strip {label}"
           + (f" --geometry-light-words {','.join(map(str, light_words))}" if "light" in classes else ""), flush=True)
     started = time.time()
@@ -315,6 +316,9 @@ def run(m, pages, options, lib, checks):
                 host[(index, number)] = swap_units(after, 2)
             else:
                 d = a["declaration"]
+                if strip.method == "strip" and strip.geometry.group not in h3x_geometry.LEVEL_GROUPS and \
+                        h3x_normals.VERTEX_BYTES.get(d) == a["stride"]:
+                    before = h3x_normals.into_positions(before, a["stride"])
                 shape = (d, a["stride"], b["stride"])
                 key = (f"{d:2d} {NAMES.get(d, '?')}", a["stride"], "" if (a["stride"], a["size"]) == (b["stride"], b["size"]) else
                        b["stride"] if b["size"] else 0)
@@ -345,10 +349,11 @@ def run(m, pages, options, lib, checks):
                         counts["vertices compared"] += a["count"]
                         if d == 3:      # the weights of a skinned vertex add up to 255, or to 256 where they were rounded
                             # (a check of which bytes were kept: the four node numbers before them do not)
-                            total = bytes(after[16::20]), bytes(after[17::20]), bytes(after[18::20]), bytes(after[19::20])
+                            step = b["stride"]
+                            total = [bytes(after[k::step]) for k in range(step - 4, step)]
                             sane["skinned vertices"] += a["count"]
                             sane["whose four weights add up to 255"] += sum(1 for w in zip(*total) if sum(w) in (255, 256))
-                            nodes = bytes(after[12::20]), bytes(after[13::20]), bytes(after[14::20]), bytes(after[15::20])
+                            nodes = [bytes(after[k::step]) for k in range(step - 8, step - 4)]
                             sane["whose node numbers would pass for weights"] += sum(1 for w in zip(*nodes) if sum(w) in (255, 256))
                         if lib is not None:
                             result_new, host_new = port_swap_vertices(lib, d, b["stride"], b["count"], after)
@@ -394,8 +399,8 @@ def run(m, pages, options, lib, checks):
         print(f"        declaration {d} {name}: {count} bytes the same")
     if sane["skinned vertices"]:
         share = sane["whose four weights add up to 255"] / sane["skinned vertices"]
-        check(share > 0.99, f"the four bytes kept at +16 of a skinned vertex are its weights: they add up to 255 or 256 in "
-              f"{share * 100:.2f}% of {sane['skinned vertices']} vertices (the four at +12, the node numbers, in "
+        check(share > 0.99, f"the last four bytes kept of a skinned vertex are its weights: they add up to 255 or 256 in "
+              f"{share * 100:.2f}% of {sane['skinned vertices']} vertices (the four before them, the node numbers, in "
               f"{sane['whose node numbers would pass for weights'] * 100 / sane['skinned vertices']:.2f}%)")
     # resources that share a fix-up list
     shared = defaultdict(list)

@@ -12,15 +12,16 @@
 #define PORT_SYSV_ABI
 #endif
 
-// (build 102) The console has one processor. A busy wait of a thread above the lock holder's priority keeps the holder
-// from ever running again: the game stopped for good in The Covenant (xex_crypt.c). So these waits sleep (nx_kernel.c).
+// The original Xbox has one processor, and its kernel always runs the ready thread of the highest priority: while a thread
+// looks at a lock again and again, a holder of a lower priority never runs, and the wait never ends. Every busy wait of
+// the port's own locks sleeps there (port/xbox/src/nx_kernel.c).
 #ifdef PORT_XBOX
 #ifdef __cplusplus
-extern "C" void nx_spin_wait(unsigned long every);
+extern "C" void nx_spin_wait(void);
 #else
-extern void nx_spin_wait(unsigned long every);
+extern void nx_spin_wait(void);
 #endif
-#define __builtin_ia32_pause() nx_spin_wait(8)
+#define __builtin_ia32_pause() nx_spin_wait()
 #endif
 
 #endif

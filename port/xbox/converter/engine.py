@@ -12,6 +12,7 @@ original Xbox.
 """
 
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -41,6 +42,7 @@ sys.path.insert(0, TOOLS)
 sys.path.insert(0, HERE)
 
 import disc_source  # noqa: E402
+import h3x_cc       # noqa: E402
 import lanes        # noqa: E402
 import recipes      # noqa: E402
 import xex_salt     # noqa: E402
@@ -66,7 +68,6 @@ REFERENCE_SECONDS = {
 BANK_SECONDS_PER_RETAIL_MB = 0.35
 PACK_SECONDS = {"lossy": 50, "lossless": 10}    # h3x_animpack.py after each map (codec 10 / codec 9)
 CAMPAIGN_PACK_SECONDS = 130                     # ... after a 64 MB console's campaign level (codec 10, long cutscenes)
-PLANT_SECONDS = 10                              # h3x_plants.py after that
 # the most memory (MB) that making a map takes with its sound bank beside it, and what each process of its pools adds:
 # measured with two processes, multiplayer maps took up to 1490 and campaign levels up to 2150; a level's skies take 640 each
 MAP_MEMORY_MB = {"multiplayer": (1000, 250), "campaign": (1400, 650)}
@@ -85,10 +86,9 @@ class Job:
     """What to make."""
 
     def __init__(self, source, console=128, cpu=733, campaign=True, multiplayer=True, iso=None, folder=None,
-                 work=None, keep_work=True, jobs=None, hd=False, at_once=None):
+                 work=None, keep_work=True, jobs=None, at_once=None):
         self.source = source
         self.console = console
-        self.hd = hd and console == 128     # 720p: HALO3_XBOX_720P=1 in halo3-xbox.txt
         self.cpu = cpu if console == 128 else 733
         self.campaign = campaign
         self.multiplayer = multiplayer
@@ -184,12 +184,6 @@ def worker_command(tool, args):
     return [sys.executable, os.path.join(HERE, "converter_main.py"), "--worker", tool] + list(args)
 
 
-def painter_ready():
-    """Whether numpy and Pillow are there, which paint the campaign's skies (tools/h3x_skybake.py)."""
-    import importlib.util
-    return all(importlib.util.find_spec(name) is not None for name in ("numpy", "PIL"))
-
-
 LIBRARY_SUFFIX = {"win32": ".dll", "darwin": ".dylib"}.get(sys.platform, ".so")
 
 
@@ -206,40 +200,55 @@ def prebuilt_library(name):
         return None
 
 
+def console_program(job):
+    """default.xbe for the job's console: the package's, else the one built from these sources (README.md, "Building"; one
+    program serves both consoles)."""
+    path = os.path.join(ROOT, *recipes.PROGRAMS[(job.console, job.cpu)].split("/"))
+    built = os.path.normpath(os.path.join(ROOT, "..", "..", "build-xbox-rxdk", "xbe", "default.xbe"))
+    if os.path.exists(path):
+        return path
+    if job.cpu == 733 and os.path.exists(built):
+        return built
+    raise ConvertError("The console program (default.xbe) is missing. It is not in the source code: build it first (README.md, "
+                       f"\"Building\", makes {built}), or copy one that was built from this version of the source to {path}")
+
+
 def sound_library(folder):
     """The sound decoder library: the package's, else built into folder with the C compiler (as h3x_sound.py does, but
-    once, before several maps want it at the same time). None if neither (h3x_sound.py then says why)."""
-    path = prebuilt_library("h3x_sound_dsp")
+    once, before several maps want it at the same time)."""
+    audio = os.path.join(ROOT, "..", "sdk", "audio")
+    return built_library(folder, "h3x_sound_dsp", [os.path.join(audio, "xma_decoder.c")], ["-DPORT_MS_ABI=", "-I", audio])
+
+
+def built_library(folder, name, more=(), options=()):
+    """A library of the converter's (tools/<name>.c with the sources `more`): the package's, else built into folder with
+    the C compiler (h3x_cc.py). None if neither."""
+    path = prebuilt_library(name)
     if path:
         return path
-    audio = os.path.join(ROOT, "..", "sdk", "audio")
-    sources = [os.path.join(TOOLS, "h3x_sound_dsp.c"), os.path.join(audio, "xma_decoder.c")]
-    out = os.path.join(folder, "h3x_sound_dsp" + LIBRARY_SUFFIX)
     try:
-        if not os.path.exists(out) or any(os.path.getmtime(s) > os.path.getmtime(out) for s in sources):
-            subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-DPORT_MS_ABI=", "-I", audio, "-o", out] + sources + ["-lm"],
-                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return out
+        return h3x_cc.build(os.path.join(folder, name + LIBRARY_SUFFIX), [os.path.join(TOOLS, name + ".c"), *more], options)
     except (OSError, subprocess.CalledProcessError):
         return None
 
 
 def deflate_library(folder):
-    """The page compressor (h3x_deflate.c with zlib 1.3, so that every computer writes the same bytes): the
-    package's, else built into folder with the C compiler (cc). None if neither (then Python's own zlib)."""
-    path = prebuilt_library("h3x_deflate")
+    """The page compressor (h3x_deflate.c with zlib 1.3, so that every computer writes the same bytes), or None (then
+    Python's own zlib)."""
+    zlib = os.path.join(TOOLS, "zlib")
+    return built_library(folder, "h3x_deflate", [os.path.join(zlib, f + ".c") for f in ("adler32", "crc32", "deflate", "trees", "zutil")],
+                         ["-I", zlib])
+
+
+def order_library(folder):
+    """The console's byte-order code (h3x_order.cpp with port/data): the package's, else built into folder with the C++
+    compiler. None if neither."""
+    path = prebuilt_library("h3x_order")
     if path:
         return path
-    zlib_dir = os.path.join(TOOLS, "zlib")
-    sources = [os.path.join(TOOLS, "h3x_deflate.c")] + \
-        [os.path.join(zlib_dir, f + ".c") for f in ("adler32", "crc32", "deflate", "trees", "zutil")]
-    out = os.path.join(folder, "h3x_deflate" + LIBRARY_SUFFIX)
+    import h3x_order
     try:
-        if not os.path.exists(out) or any(os.path.getmtime(s) > os.path.getmtime(out) for s in sources):
-            subprocess.run(["cc", "-O2", "-ffp-contract=off", "-shared", "-fPIC", "-I", zlib_dir, "-o", out] + sources
-                           + ["-lm"], check=True,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return out
+        return h3x_order.build_library(os.path.join(folder, "h3x_order" + LIBRARY_SUFFIX))
     except (OSError, subprocess.CalledProcessError):
         return None
 
@@ -280,7 +289,7 @@ class Converter:
         self.count = 1           # maps at once
         self.shown = 0.0         # the fraction shown last
         self.cores = lanes.processors()
-        self.deflate_lib = self.sound_lib = None
+        self.deflate_lib = self.sound_lib = self.texels_lib = self.lod_lib = self.order_lib = None
 
     # --- control ------------------------------------------------------------------------------------------
 
@@ -376,16 +385,15 @@ class Converter:
         job = self.job
         if not job.iso and not job.folder:
             raise ConvertError("Choose where the disc image or the hard-disk folder goes.")
-        program = os.path.join(ROOT, recipes.PROGRAMS[(job.console, job.cpu)])
-        if not os.path.exists(program):
-            raise ConvertError(f"The console program is missing from the converter's files: {program}")
-        if any(recipes.needs_painter(job.console, m) for m in job.maps()) and not painter_ready():
-            raise ConvertError("The campaign's skies and some maps' ground are painted with numpy and Pillow, which this Python does not have. "
-                               "Debian and Ubuntu: sudo apt install python3-numpy python3-pil. Elsewhere: "
-                               f"{os.path.basename(sys.executable)} -m pip install numpy pillow. Or leave those maps out.")
+        program = console_program(job)
         for folder in (self.retail_dir, self.maps_dir, self.banks_dir, self.logs_dir):
             os.makedirs(folder, exist_ok=True)
         self.prepare_libraries()
+
+        if any(m != "mainmenu" for m in job.maps()) and not all(importlib.util.find_spec(m) for m in ("numpy", "PIL")):
+            raise ConvertError("The levels' skies are painted with numpy and Pillow, which this Python does not have. "
+                               "Debian and Ubuntu: sudo apt install python3-numpy python3-pil. Elsewhere: "
+                               f"{os.path.basename(sys.executable)} -m pip install numpy pillow")
 
         self._step("Reading your Halo 3 disc")
         disc = disc_source.Disc(job.source)
@@ -411,7 +419,7 @@ class Converter:
         with open(salt_path, "wb") as f:
             f.write(salt)
         self.log(f"Halo 3 disc: {job.source} ({disc.kind}, {len(disc.index)} files)")
-        self.log(f"Console: {job.console} MB, program {recipes.PROGRAMS[(job.console, job.cpu)]}; "
+        self.log(f"Console: {job.console} MB, program {program}; "
                  f"{len(maps)} maps, up to {self.count} at once")
         found = lanes.memory()
         self.log(f"This computer: {self.cores} processors" +
@@ -479,7 +487,6 @@ class Converter:
         pack = PACK_SECONDS["lossy" if recipes.animation_options(self.job.console, name) else "lossless"]
         if self.job.console == 64 and name in dict(recipes.CAMPAIGN):
             pack = CAMPAIGN_PACK_SECONDS
-        pack += PLANT_SECONDS if recipes.plant_options(self.job.console, name) else 0
         return float(REFERENCE_SECONDS.get(name, 400)), float(pack)
 
     def _bank_seconds(self, disc, name):
@@ -542,7 +549,24 @@ class Converter:
 
     def prepare_libraries(self):
         self.sound_lib = sound_library(self.work)
+        if not self.sound_lib:
+            raise ConvertError("The sounds need a C compiler, and none worked here: cc, gcc or clang has to be on the PATH (Windows: "
+                               "https://releases.llvm.org has clang; macOS: xcode-select --install). The converter's release "
+                               "packages need none.")
         self.deflate_lib = deflate_library(self.work)
+        # (the filter that makes a 64 MB map's textures smaller, h3x_sharper.py)
+        self.texels_lib = built_library(self.work, "h3x_texels", options=["-I", os.path.join(TOOLS, "stb")])
+        if not self.texels_lib:
+            self.log("note: no C compiler for the texture filter: a 64 MB console's textures are the discs' own smaller "
+                     "levels (softer), and the menus show no map pictures")
+        self.lod_lib = built_library(self.work, "h3x_lod")
+        if not self.lod_lib:
+            self.log("note: no C compiler for the models' detail levels: the maps are as good, and slower to draw")
+        self.order_lib = order_library(self.work)
+        if not self.order_lib:
+            self.log("note: no C++ compiler for the byte-order step: the maps stay in the Xbox 360's byte order and the "
+                     "console turns them round while it loads them (the maps are as good; a campaign level takes some "
+                     "seconds longer)")
         if not self.deflate_lib:
             self.log("note: no C compiler for the page compressor: Python's own zlib compresses the pages (the maps "
                      "are as good, but their bytes may differ from other copies of the converter)")
@@ -558,21 +582,16 @@ class Converter:
     def _stamp(self, kind, name, options):
         stamp = {"kind": kind, "map": name, "console": self.job.console, "recipe": recipes.RECIPE_VERSION,
                  "options": options}
-        if kind == "map" and self.job.console == 64:
-            stamp["tool"] = recipes.map_tool(64, name)  # (1.0.0 made a 64 MB main menu with the wrong tools)
+        if kind == "bank":
+            stamp["sounds"] = 4     # (h3x_sound.py: the radio's lines as the radio leaves them; banks of before are made again)
+        if kind == "map" and recipes.map_tool(self.job.console, name) == "h3x_resources64":
+            stamp["tool"] = "h3x_resources64"       # (1.0.0 made a 64 MB main menu with the wrong tools)
+        if kind == "map" and self.job.console == 64 and name in dict(recipes.CAMPAIGN):
+            stamp["light"] = 2      # (campaign64.args: the light in pairs, no decorators; maps of before are made again)
         if kind == "map":
             stamp["environment"] = recipes.map_environment(self.job.console, name)
             stamp["animations"] = recipes.animation_options(self.job.console, name)
-            if recipes.plant_options(self.job.console, name):
-                stamp["plants"] = recipes.plant_options(self.job.console, name)
-            if recipes.paint_options(name):
-                stamp["paint"] = recipes.paint_options(name)
-            if recipes.has_meters(name):
-                stamp["meters"] = recipes.METERS_VERSION
-            if recipes.mask_options(self.job.console, name):
-                stamp["masks"] = recipes.mask_options(self.job.console, name)
-            if recipes.has_tiles(name):
-                stamp["far"] = recipes.FAR_VERSION
+            stamp["order"] = 2 if self.order_lib else 0     # (1: the header still in the Xbox 360's order)
         return stamp
 
     def _is_done(self, path, stamp):
@@ -604,24 +623,6 @@ class Converter:
         temp = self._temp(name)
         shutil.rmtree(temp, ignore_errors=True)
         os.makedirs(temp)
-        for missing in (("meters",), ("paint", "meters"), ("plants", "meters"), ("plants", "paint", "meters"),
-                        ("paint",), ("plants",), ("plants", "paint")):
-            # a map that 1.13.0 (no round counters), 1.11.0 (no paint) or 1.10.0 or earlier (its plants whole too) made,
-            # today's but for that: only that is done to it
-            if not all(k in stamp for k in missing) or not self._is_done(
-                    out, {k: v for k, v in stamp.items() if k not in missing}):
-                continue
-            changed = self._thin_plants(name, out, salt_path) if "plants" in missing else out
-            changed = self._paint(name, changed) if "paint" in missing else changed
-            changed = self._meters(disc, name, changed, salt_path) if "meters" in missing else changed
-            _remove(out + ".json")      # (stopped between these lines, the map is made again, not thinned out twice)
-            os.replace(changed, out)
-            shutil.rmtree(temp, ignore_errors=True)
-            self._mark_done(out, stamp)
-            self.log(f"{name}: kept from the last run, " + " and ".join(
-                {"plants": "its small plants thinned out", "paint": "its Wraiths painted",
-                 "meters": "its round counters put in"}[k] for k in missing))
-            return False
         begun = time.time()
         expected = self._seconds(name)
         retail = self._extract(disc, name)
@@ -646,21 +647,14 @@ class Converter:
         if not os.path.exists(packed):
             raise ConvertError(f"{recipes.NAMES.get(name, name)}: the animation packer made no map (see the log)")
         _remove(made)       # (each step's map goes when the next one has it: several maps in work take room)
-        # the small plants thinned out (build 103)
-        if recipes.plant_options(self.job.console, name):
-            packed = self._thin_plants(name, packed, salt_path)
-        # the Wraiths painted (build 104)
-        if recipes.paint_options(name):
-            packed = self._paint(name, packed)
-        # the HUD's round counters (build 108)
-        if recipes.has_meters(name):
-            packed = self._meters(disc, name, packed, salt_path)
-        # base textures without the alpha that only the sheen reads (build 108)
-        if recipes.mask_options(self.job.console, name):
-            packed = self._masks(name, packed, salt_path)
-        # the ground's repeating pictures calmer from afar (build 108)
-        if recipes.has_tiles(name):
-            packed = self._calm(name, packed, salt_path)
+        # the last step: the console's byte order, so that it converts nothing while it loads
+        if self.order_lib:
+            ordered = os.path.join(temp, f"{name}.ordered.map")
+            self._run_tool("h3x_order", [packed, ordered, "--jobs", str(self._processes_each(name)), "--salt-file", salt_path],
+                           os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.order.log"))
+            if not os.path.exists(ordered):
+                raise ConvertError(f"{recipes.NAMES.get(name, name)}: the byte-order step made no map (see the log)")
+            packed = ordered
         os.replace(packed, out)
         shutil.rmtree(temp, ignore_errors=True)
         self._mark_done(out, stamp)
@@ -668,70 +662,22 @@ class Converter:
         self.log(f"{name}: {os.path.getsize(out) / MB:.1f} MB, made in {format_seconds(time.time() - begun)}")
         return True
 
-    def _thin_plants(self, name, source, salt_path):
-        """The map with its small plants thinned out (recipes.plant_options), a new file in the work folder's tmp."""
-        thinned = os.path.join(self._temp(name), f"{name}.thinned.map")
-        _remove(thinned)
-        args = [source, thinned, "--salt-file", salt_path] + recipes.plant_options(self.job.console, name) + [
-            "--report", os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.plants.txt")]
-        self._run_tool("h3x_plants", args, os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.plants.log"))
-        if not os.path.exists(thinned):
-            raise ConvertError(f"{recipes.NAMES.get(name, name)}: thinning the plants made no map (see the log)")
-        return self._instead(thinned, source)
-
-    def _instead(self, new, source):
-        """new, with the map it was made from gone if that was a step's in tmp (never a finished map)."""
-        if os.path.dirname(os.path.abspath(source)) == os.path.dirname(os.path.abspath(new)):
-            _remove(source)
-        return new
-
-    def _paint(self, name, source):
-        """The map with a colour on the materials that are black but for reflections (recipes.paint_options), a new file
-        in the work folder's tmp."""
-        painted = os.path.join(self._temp(name), f"{name}.painted.map")
-        _remove(painted)
-        self._run_tool("h3x_paint", [source, painted] + recipes.paint_options(name),
-                       os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.paint.log"))
-        if not os.path.exists(painted):
-            raise ConvertError(f"{recipes.NAMES.get(name, name)}: painting the Wraiths made no map (see the log)")
-        return self._instead(painted, source)
-
-    def _masks(self, name, source, salt_path):
-        """The map with half as many bytes for the base textures whose alpha only the sheen reads (recipes.mask_options), a
-        new file in the work folder's tmp."""
-        halved = os.path.join(self._temp(name), f"{name}.halved.map")
-        _remove(halved)
-        self._run_tool("h3x_masks", [source, halved, "--salt-file", salt_path] +
-                       recipes.mask_options(self.job.console, name),
-                       os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.masks.log"))
-        if not os.path.exists(halved):
-            raise ConvertError(f"{recipes.NAMES.get(name, name)}: the textures' masks step made no map (see the log)")
-        return self._instead(halved, source)
-
-    def _calm(self, name, source, salt_path):
-        """The map with less contrast in the smaller levels of its ground's repeating pictures (h3x_far.py), a new file in
-        the work folder's tmp."""
-        calmed = os.path.join(self._temp(name), f"{name}.calmed.map")
-        _remove(calmed)
-        self._run_tool("h3x_far", [source, calmed, "--salt-file", salt_path],
-                       os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.far.log"))
-        if not os.path.exists(calmed):
-            raise ConvertError(f"{recipes.NAMES.get(name, name)}: calming the ground's pictures made no map (see the log)")
-        return self._instead(calmed, source)
-
-    def _meters(self, disc, name, source, salt_path):
-        """The map with the picture of the HUD's round counters as the program draws them (h3x_meters.py), a new file in
-        the work folder's tmp. The picture comes from the disc's own map."""
-        counted = os.path.join(self._temp(name), f"{name}.counted.map")
-        _remove(counted)
-        retail = self._extract(disc, name)
-        self._run_tool("h3x_meters", [source, retail, counted, "--maps-dir", self.retail_dir, "--salt-file", salt_path],
-                       os.path.join(self.logs_dir, f"{name}.{self.job.console}mb.meters.log"))
-        if not os.path.exists(counted):
-            raise ConvertError(f"{recipes.NAMES.get(name, name)}: the round counters' step made no map (see the log)")
-        return self._instead(counted, source)
+    def _make_cubes(self, disc, name):
+        """The level's cube maps (seconds of work: in the bank's step)."""
+        out = os.path.join(self.banks_dir, f"{name}.h3c")
+        stamp = self._stamp("cubes", name, [])
+        stamp.pop("console")
+        if self._is_done(out, stamp):
+            return
+        part = out + ".part"
+        _remove(part)
+        self._run_tool("h3x_cubes", [self._extract(disc, name), part, "--maps-dir", self.retail_dir],
+                       os.path.join(self.logs_dir, f"{name}.h3c.log"))
+        os.replace(part, out)
+        self._mark_done(out, stamp)
 
     def _make_bank(self, disc, name):
+        self._make_cubes(disc, name)
         options = recipes.sound_options(name)
         out, stamp = self._bank_stamp(name)
         if self._is_done(out, stamp):
@@ -754,14 +700,18 @@ class Converter:
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUNBUFFERED"] = "1"
         env.setdefault("OPENBLAS_NUM_THREADS", "1")     # (numpy's: the maps and their pools share the processors out)
-        # (h3x_people.py: painted pictures of the people, who stand in most levels of the campaign)
-        env.setdefault("H3X_PEOPLE_CACHE", os.path.join(self.work, "people"))
         if self.sound_lib:
             env["H3X_SOUND_LIB"] = self.sound_lib
         else:
             env.setdefault("H3X_SOUND_BUILD", self.work)
         if self.deflate_lib:
             env["H3X_DEFLATE_LIB"] = self.deflate_lib
+        if self.texels_lib:
+            env["H3X_TEXELS_LIB"] = self.texels_lib
+        if self.lod_lib:
+            env["H3X_LOD_LIB"] = self.lod_lib
+        if self.order_lib:
+            env["H3X_ORDER_LIB"] = self.order_lib
         command = worker_command(tool, args)
         kwargs = {}
         if sys.platform == "win32":
@@ -804,11 +754,19 @@ class Converter:
             o.seek(RETAIL_DIGEST_AT)
             o.write(RETAIL_DIGEST_MAGIC + retail[0x330:0x36C])
 
+    def _picture(self, blf):
+        """h3x_pictures.py's texture of a picture file, or None (no library: the menus show no pictures)."""
+        if not self.texels_lib:
+            return None
+        os.environ["H3X_TEXELS_LIB"] = self.texels_lib
+        import h3x_pictures
+        return h3x_pictures.convert(blf)
+
     def _disc_files(self, disc, program, maps):
         """(disc path, size, source) of everything on the disc."""
         xbe = program_with_title_id(program)
         files = [("default.xbe", len(xbe), lambda data=xbe: io.BytesIO(data))]
-        settings = ("\n".join(recipes.settings_for(self.job.console, self.job.hd)) + "\n").encode("utf-8")
+        settings = ("\n".join(recipes.SETTINGS[self.job.console]) + "\n").encode("utf-8")
         files.append(("halo3-xbox.txt", len(settings), lambda data=settings: io.BytesIO(data)))
         retail = []
         for pattern in recipes.RETAIL_FILES:
@@ -821,16 +779,25 @@ class Converter:
             if disc.has(info):
                 retail.append(disc.name(info))
         for path in sorted(set(retail), key=str.lower):
+            if path.lower().endswith(".blf"):
+                # a menu's map picture, as the console's own texture (the console decodes no JPEG or PNG)
+                with disc.open(path) as f:
+                    picture = self._picture(f.read())
+                if picture:
+                    files.append((path, len(picture), lambda data=picture: io.BytesIO(data)))
+                continue
+            if path.lower().endswith((".mapinfo", ".campaign")):
+                # the menus' map list, in the console's byte order
+                import h3x_mapinfo
+                with disc.open(path) as f:
+                    info = h3x_mapinfo.convert(f.read())
+                files.append((path, len(info), lambda data=info: io.BytesIO(data)))
+                continue
             files.append((path, disc.size(path), lambda p=path: disc.open(p)))
         for m in maps:
-            for path in (os.path.join(self.maps_dir, f"{m}.map"), os.path.join(self.banks_dir, f"{m}.h3s")):
+            for path in (os.path.join(self.maps_dir, f"{m}.map"), os.path.join(self.banks_dir, f"{m}.h3s"),
+                         os.path.join(self.banks_dir, f"{m}.h3c")):
                 files.append((f"maps/{os.path.basename(path)}", os.path.getsize(path), path))
-        # (build 105) the 64 MB program's lists of the pages each part of a campaign level uses first: it reads them in one pass
-        hot = os.path.join(os.path.dirname(program), "hot")
-        for name in sorted(os.listdir(hot)) if os.path.isdir(hot) else ():
-            if any(name.startswith(f"h{m[:12]}_") for m in maps):
-                path = os.path.join(hot, name)
-                files.append((f"hot/{name}", os.path.getsize(path), path))
         return files
 
     def _write_folder(self, files, folder):

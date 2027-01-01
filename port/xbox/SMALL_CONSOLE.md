@@ -1,9 +1,5 @@
 # A console of 64 MB
 
-**Since then:** the multiplayer maps fit (first in build 66), and all 11 campaign levels since build 105, which page their tags and
-resources from the hard disk ([notes/MEMORY_AND_SPEED.md](notes/MEMORY_AND_SPEED.md), "The campaign on 64 MB"). What follows
-is the work as it was done, in its order.
-
 What the main menu costs in memory, what was cut to make it load on a stock console, and how it was
 measured. All figures are from the hidden rig (xemu, BIOS Complex 4627, `RIG_MEM=64`), 2026-11-30.
 A level (Valhalla) does not fit yet; the last section says by how much.
@@ -111,8 +107,9 @@ The pool's fixed blocks, 39,552 -> 25,728 (KB saved):
   tries it on any console, `=0` keeps the render thread. 36.5 ms a frame at the menu on the rig
   on a quiet afternoon; against 128 MB under the same load, below ("The menu at 64 MB against
   128 MB").
-- **Interface pool: 3,072.** 1 MB instead of 4. It had held 51 KB at the menu and 661 KB in the
-  Custom Games lobby. The 10 MB the shell asks of it at every main-menu map
+- **Interface pool: 3,072 in a game, 1,536 at the menus.** 1 MB instead of 4 in a game, 2.5 at the menus since
+  2026-12-28 (the carnage report needs 1.5: "Glows, emblems and the game's keyboard"). It had held 51 KB at the menu
+  and 661 KB in the Custom Games lobby. The 10 MB the shell asks of it at every main-menu map
   (user_interface_initialize_for_new_map: `g_gui_custom_bitmap_storage_data.buffer`) is not asked
   for on such a console (override/tu/interfacelibxbox/user_interface_memory.cpp): it is the Xbox
   360 D3DX's scratch for decoding a picture file, lent to the shell allocator hook while
@@ -262,8 +259,7 @@ Epitaph loads and plays at 64 MB (the rig, 2026-11-30 and 2026-12-01: h3x-work/p
 - **the unused blocks cut on every console** (`xbox_memory_trimmed`, `HALO3_XBOX_TRIM_UNUSED=0` for 64 MB only as
   before): the Xbox 360's command-buffer cache with its part of the runtime state, and the shell's physical stage;
 - **the sound cache** at 64 KB instead of 1 MB on a console of 64 MB (xbox_sound_cache.cpp, `sound_cache_pages`): the
-  console has no sound output yet and the converted maps carry no sound data. When sound comes back, its pages come out
-  of the room Epitaph has to spare (below), 16 KB each.
+  sounds themselves are in the map's bank ("Sound", below).
 
 At 128 MB (the rig's layout: the emulator's upper memory), Valhalla in Forge with the scripted play, 2026-12-01
 (h3x-work/paging/v1.log, v0.log, v1.11.png):
@@ -366,8 +362,8 @@ could follow (below).
   shell's start; the kernel's put back by a shutdown notification). A fault from the block area to the window's end
   goes to the C side, which takes a page of the blocks or the tags on the faulting thread with interrupts on, as the NT
   kernel reads a page: up to `HALO3_XBOX_TAG_READ_KB` (32) of absent pages from the faulting one on in one read, each
-  into a frame, the faulting one's entry made, the instruction run again. A frame comes free, or from a clock over the
-  frames by their accessed bits; a page whose dirty bit is set is written back first. Every other fault goes to the
+  into a frame, the faulting one's entry made, the instruction run again. A frame comes free, or from the page
+  unused for the most frames of the game; a page whose dirty bit is set is written back first. Every other fault goes to the
   kernel unchanged, as does one where the thread cannot wait (interrupts off, an IRQL above APC level) and any touch of
   the hole (with a line saying so, then the crash report).
 - Why the IDT and not the exception handlers: an access violation goes down the thread's chain of handler frames
@@ -381,8 +377,10 @@ could follow (below).
   inside the pager's range is the kernel's, not the pager's (the gate passes on every fault whose page is present).
 - `xbox_pool_physical_address` answers 0 for a page that is not present, which the renderer refuses
   (xr_physical_run), instead of the GPU being given physical 0.
-- `HALO3_XBOX_TAG_PAGING`: "auto" (the default) pages every map's tags but the main menu's; "all" the main menu's
-  too; "0" none of this, with the pool exactly as before.
+- `HALO3_XBOX_TAG_PAGING`: "auto" (the default) pages every map's tags; "0" none of this, with the pool exactly as
+  before. (Until 2026-12-29 "auto" left the main menu's in memory. A console whose BIOS, kernel 1.0.8008.135, leaves the
+  game 1,256 KB less than ours then stopped at "THIS MAP DOES NOT FIT IN MEMORY YET" in the menu: 10,816 KB of the
+  11,264 it needs. Paged, the menu has about 6 MB to spare on the emulator, which has less still.)
 - A line every ten seconds with faults in them (from a thread of its own, never from a fault): "pager: N faults in
   the last T s, B of them blocks' (R ms reading, the longest L us; A pages more read ahead), W written back; ...".
 - cr0's write protection bit is set on the console's kernel (the gate's line prints cr0): a read-only page stops this
@@ -533,8 +531,7 @@ Epitaph loads and plays at 64 MB (the rig, 2026-11-30: h3x-work/paging/e4.7.png)
 - **the unused blocks cut on every console** (`xbox_memory_trimmed`, `HALO3_XBOX_TRIM_UNUSED=0` for 64 MB only as
   before): the Xbox 360's command-buffer cache with its part of the runtime state, and the shell's physical stage;
 - **the sound cache** at 64 KB instead of 1 MB on a console of 64 MB (xbox_sound_cache.cpp, `sound_cache_pages`): the
-  console has no sound output yet and the converted maps carry no sound data. When sound comes back, its pages come out
-  of the room Epitaph has to spare (below), 16 KB each.
+  sounds themselves are in the map's bank ("Sound", below).
 
 LARGE_CONSOLE
 
@@ -611,8 +608,8 @@ could follow (below).
   shell's start; the kernel's put back by a shutdown notification). A fault from the block area to the window's end
   goes to the C side, which takes a page of the blocks or the tags on the faulting thread with interrupts on, as the NT
   kernel reads a page: up to `HALO3_XBOX_TAG_READ_KB` (32) of absent pages from the faulting one on in one read, each
-  into a frame, the faulting one's entry made, the instruction run again. A frame comes free, or from a clock over the
-  frames by their accessed bits; a page whose dirty bit is set is written back first. Every other fault goes to the
+  into a frame, the faulting one's entry made, the instruction run again. A frame comes free, or from the page
+  unused for the most frames of the game; a page whose dirty bit is set is written back first. Every other fault goes to the
   kernel unchanged, as does one where the thread cannot wait (interrupts off, an IRQL above APC level) and any touch of
   the hole (with a line saying so, then the crash report).
 - Why the IDT and not the exception handlers: an access violation goes down the thread's chain of handler frames
@@ -620,8 +617,10 @@ could follow (below).
   layer's (nx_crash.c); the gate sees every fault first, in any code, and costs no dispatch.
 - `xbox_pool_physical_address` answers 0 for a page that is not present, which the renderer refuses
   (xr_physical_run), instead of the GPU being given physical 0.
-- `HALO3_XBOX_TAG_PAGING`: "auto" (the default) pages every map's tags but the main menu's; "all" the main menu's
-  too; "0" none of this, with the pool exactly as before.
+- `HALO3_XBOX_TAG_PAGING`: "auto" (the default) pages every map's tags; "0" none of this, with the pool exactly as
+  before. (Until 2026-12-29 "auto" left the main menu's in memory. A console whose BIOS, kernel 1.0.8008.135, leaves the
+  game 1,256 KB less than ours then stopped at "THIS MAP DOES NOT FIT IN MEMORY YET" in the menu: 10,816 KB of the
+  11,264 it needs. Paged, the menu has about 6 MB to spare on the emulator, which has less still.)
 - A line every ten seconds with faults in them (from a thread of its own, never from a fault): "pager: N faults in
   the last T s, B of them blocks' (R ms reading, the longest L us; A pages more read ahead), W written back; ...".
 - cr0's write protection bit is set on the console's kernel (the gate's line prints cr0): a read-only page stops this
@@ -744,8 +743,7 @@ Epitaph loads and plays at 64 MB (the rig, 2026-11-30 and 2026-12-01: h3x-work/p
 - **the unused blocks cut on every console** (`xbox_memory_trimmed`, `HALO3_XBOX_TRIM_UNUSED=0` for 64 MB only as
   before): the Xbox 360's command-buffer cache with its part of the runtime state, and the shell's physical stage;
 - **the sound cache** at 64 KB instead of 1 MB on a console of 64 MB (xbox_sound_cache.cpp, `sound_cache_pages`): the
-  console has no sound output yet and the converted maps carry no sound data. When sound comes back, its pages come out
-  of the room Epitaph has to spare (below), 16 KB each.
+  sounds themselves are in the map's bank ("Sound", below).
 
 At 128 MB (the rig's layout: the emulator's upper memory), Valhalla in Forge with the scripted play, 2026-12-01
 (h3x-work/paging/v1.log, v0.log, v1.11.png):
@@ -848,8 +846,8 @@ could follow (below).
   shell's start; the kernel's put back by a shutdown notification). A fault from the block area to the window's end
   goes to the C side, which takes a page of the blocks or the tags on the faulting thread with interrupts on, as the NT
   kernel reads a page: up to `HALO3_XBOX_TAG_READ_KB` (32) of absent pages from the faulting one on in one read, each
-  into a frame, the faulting one's entry made, the instruction run again. A frame comes free, or from a clock over the
-  frames by their accessed bits; a page whose dirty bit is set is written back first. Every other fault goes to the
+  into a frame, the faulting one's entry made, the instruction run again. A frame comes free, or from the page
+  unused for the most frames of the game; a page whose dirty bit is set is written back first. Every other fault goes to the
   kernel unchanged, as does one where the thread cannot wait (interrupts off, an IRQL above APC level) and any touch of
   the hole (with a line saying so, then the crash report).
 - Why the IDT and not the exception handlers: an access violation goes down the thread's chain of handler frames
@@ -863,8 +861,10 @@ could follow (below).
   inside the pager's range is the kernel's, not the pager's (the gate passes on every fault whose page is present).
 - `xbox_pool_physical_address` answers 0 for a page that is not present, which the renderer refuses
   (xr_physical_run), instead of the GPU being given physical 0.
-- `HALO3_XBOX_TAG_PAGING`: "auto" (the default) pages every map's tags but the main menu's; "all" the main menu's
-  too; "0" none of this, with the pool exactly as before.
+- `HALO3_XBOX_TAG_PAGING`: "auto" (the default) pages every map's tags; "0" none of this, with the pool exactly as
+  before. (Until 2026-12-29 "auto" left the main menu's in memory. A console whose BIOS, kernel 1.0.8008.135, leaves the
+  game 1,256 KB less than ours then stopped at "THIS MAP DOES NOT FIT IN MEMORY YET" in the menu: 10,816 KB of the
+  11,264 it needs. Paged, the menu has about 6 MB to spare on the emulator, which has less still.)
 - A line every ten seconds with faults in them (from a thread of its own, never from a fault): "pager: N faults in
   the last T s, B of them blocks' (R ms reading, the longest L us; A pages more read ahead), W written back; ...".
 - cr0's write protection bit is set on the console's kernel (the gate's line prints cr0): a read-only page stops this
@@ -1002,6 +1002,147 @@ sheets at half size (the UI agent's HUD work needs them).
 - The game state's first two regions (3.7 MB, about 350 KB of them touched a ten seconds) could be moved out too, but
   saved games are read into and written from them by the disk drivers, which do not take a page fault.
 
+## Campaign levels at 64 MB (2026-12-23)
+
+`converter/recipes.py` (a level alone: `verify_recipes.py ... --console 64 --maps <level>`), `tools/look/mb64/campaign64.args`. On the console Arrival holds 28 to 30 frames a second. Sierra 117 plays, at 25 to
+30 where its pages are in memory and 5 to 10 where they are read back from the drive.
+
+- **Tags larger than the memory** (Sierra 117: 39 MB) are paged from their first byte (`load_paged`, `nx_pager.c`) and
+  read a megabyte at a time.
+- **The program's own zeroed data** is lent to the pager as frames, 8 MB of it, and comes back a page at a time when it
+  is touched (`lend_zeroes`; `HALO3_XBOX_LEND=0`: none). Every three seconds what came back, is zeroes again and nobody
+  used since the last look is lent again (`lend_again`): before, a level only ever lost frames. What multiplayer does without and start-up gave back to the
+  kernel counts as lent too on a campaign level: more of Havok's runtime pool, and its overflow pool, which path finding
+  borrows.
+- **The graphics memory a zone set leaves free** (1.5 to 9 MB in Sierra 117; 0.8 to 4 MB in other maps) is borrowed by
+  the pager until the cache places a page there (`xbox_pager_borrow`; `HALO3_XBOX_BORROW=0`: none).
+- **Which page goes** (WHICH PAGE GOES, `nx_pager.c`): the one unused for the most frames of the game, not a clock's. A
+  page read ahead leaves early only if nothing ever used it.
+- **A fight, measured** (Sierra 117, zone set 6, 26 actors placed by a probe, on the console): 40% of real time and 5.7 to
+  6.7 frames a second before these three, 80 to 88% and 7.8 to 9.2 after; reading takes 1.7 of ten seconds, not 4.7. The
+  rest is the actors' thinking. In xemu, the same fight: 1,919 reads in ten seconds before, 571 after.
+  `HALO3_PROBE_MAP=010_jungle HALO3_PROBE_TOUR=20 HALO3_PROBE_TOUR_FIRST=6 HALO3_PROBE_SQUADS=26 HALO3_PROBE_FACE=2`, with
+  `HALO3_DATA=T:\h3xtest` so that its checkpoints do not take the place of the player's.
+- **The light a vertex** is its colour alone (`--geometry-light-words=1`), and in a campaign level 16 bits of it
+  (`--geometry-strip=...,light-pairs`, `h3x_geometry.py`): two instances share a buffer, each in its half of the four
+  bytes, because the NV2A takes no stride that is not a multiple of 4. The mesh program picks the half
+  (`programs/xr_mesh.vp`, c[90] and c[91]). At most 7 of 255 from the colour in 32 bits, 2 on average; 2 MB less in
+  zone set 9. (Until 2026-12-23 `render_mesh.cpp` refused a light of 4 bytes a vertex: on 64 MB every instance of every
+  map, its trees and rocks, was drawn without its baked light.)
+- **No decorators.** A console of 64 MB draws none, so a campaign level's map has no data for them (`decorators`, and
+  `--drop=levels\shared\decorators\*`): 1.2 MB less in zone set 11. `HALO3_XBOX_DECORATORS=1` draws none either then.
+- **What fits.** A zone set's graphics pages must be in memory together: 19.4 MB on the console, 18.6 MB in xemu, less
+  0.1 to 0.6 MB that objects still in use hold of the last one. Sierra 117's need 8.3 to 17.8 MB, and 19.0 in the
+  closing scene (zone set 11: 0.4 MB to spare on the console; it does not fit in xemu). A switch to one that does not fit
+  stops with "THIS MAP DOES NOT FIT", not at a null vertex buffer.
+- **The free memory is one run.** A page needs its memory in one piece (Sierra 117's largest: 3.1 MB), and what the last
+  zone set leaves is in many. Before a load the graphics pages that stay are moved together
+  (`xbox_page_cache_join`, `tag_resource_cache_paging.cpp`; once the GPU is idle): 3 to 370 ms, a line in the log.
+- **One campaign level is cached at a time** (`xbox_storage.c` cache_layout), so the loader's copy of Arrival ahead of
+  time waits while another level is loaded (`cache_files_windows_request_map_load`).
+
+## Equal blocks of two types (2026-12-24)
+
+Halo 3's cache builder stores equal blocks once, whatever their types. The load turns each block's bytes round once, as
+the type that reaches it first needs, so a pair of 16-bit numbers that shares its bytes with a 32-bit one came out
+swapped: 5 to 34 blocks of a few bytes in every map. Crow's Nest stopped at its second change of area (an object
+reference "biped 16" read as type 16) and The Storm at its third (a cluster's list of portals), on every console; the
+others are animation events, physics and sound clusters, wrong without a stop. A PC keeps the tags a second time and
+gives the second type a copy from there. Here the copy is made from the first type's bytes turned back
+(`privatize_shared_block`, `port/data/cache_swap.cpp`): 10 to 99 copies a map. `tests/byte_order.py <map>...` runs that
+code on this computer and compares every struct.
+
+## The same map twice in a row (2026-12-24)
+
+A page still in memory when its map is loaded again is turned back to the disc's order, then checked and converted like
+one just read. For the lossy animation codec (10) the way back read two offsets after turning them, found them out of
+range and stopped half way: 38 of Valhalla's 129 pages held broken animations after the second load, and the game
+stopped in `rotation_keys` (128 MB) at the first spawn. `resource_swap.cpp` reads them first now, and
+`tests/byte_order.py` turns every page of a map there and back.
+
+On 64 MB the processor's pages do not outlive a load: they read as zeroes, fail their hash and are read again. The step
+that turned such a page "back as it was" also recorded the zeroes as a converted page, so the *third* load took them as
+good and the game looped in an empty BSP (`bsp3d_test_point`). That step is gone, on the PC as well.
+
+To load maps one after another:
+`HALO3_PROBE_CYCLE="8 riverworld shrine"` with `HALO3_PROBE_MAP=riverworld` (eight seconds in each). With
+`HALO3_XBOX_PAGER_CHECK=4` the pager compares every page it holds with its books and the swap file every four seconds;
+the report of an exception has the same line.
+
+## A console of 128 MB reads the drive as little as it can (2026-12-24)
+
+Until now its maps spent the memory on larger textures, and in play the drive was read all the time: every sound from the
+disc, a campaign level's tags and geometry from the swap file. The memory now goes to those first.
+
+- **A map is read where it is** when the game was started from the hard disk (`xbox_maps_in_place`, `xbox_storage.c`;
+  `HALO3_XBOX_MAPS_IN_PLACE` 1 or 0 forces it). The copy to the cache partition is for a disc. It is the game's own mode
+  without a cache; what it lacked was the header's byte order (`game_state_read_from_file`). The same on 64 MB. Sierra
+  117's load and first 30 seconds: 71 MB read and 17 written, not 201 and 147; the load holds the game 2.9 s, not 10.9.
+- **The sound bank stays in memory** (`THE BANK KEPT IN MEMORY`, `xbox_sound.c`; `HALO3_XBOX_SOUND_MEMORY_MAPS`), as much
+  as the map leaves room for: all or most of it in eight of the eleven multiplayer maps and the main menu, 7 to 8 MB in
+  Snowbound, High Ground and Last Resort, 4 MB in a campaign level (7.4 in Arrival, 12.7 in the Epilogue). Blocks of
+  64 KB, the one not heard for the longest goes first. Sierra 117's tour: 64 reads for sounds, not 1,185.
+- **Each level's tag memory** is what its largest zone set leaves (`HALO3_XBOX_TAG_MEMORY_MAPS`), 16 to 37 MB instead of
+  20 for all; Arrival and the Epilogue keep all their tags and geometry in memory.
+- **The room** comes from the maps (`recipes.py`, `_LEAN128`, `tools/look/lean128.args`): DXT1 where nothing reads the
+  alpha, the levels' textures at 256 made by the sharper filter, the baked light in pairs at half the lightmap's side.
+  Narrows' resources: 37.1 MB before, 28.7 now.
+- `tools/h3x_memory128.py <maps> <banks>` works both lists out from the converted maps: the largest zone set **with every
+  cutscene's resources on top** (the Epilogue starts with three: 33.6 MB, not the 19.3 of its zone set). Run it when a
+  recipe changes a map's size.
+- A test run of a campaign level needs a controller in the emulator: without one the game is paused, and it looks as if
+  the level had loaded and the drive had nothing to do (`port1 = 'keyboard'` in xemu.toml).
+
+## What objects mirror (2026-12-23)
+
+Weapons, vehicles and characters are shaded on 64 MB too now (`HALO3_XBOX_OBJECT_SHADING=2`), and take from the Xbox
+360's shaders what gives metal its colour: the level's cube map in the reflected direction, tinted as the material says,
+and a highlight of the strongest light. The Banshee's and the Wraith's purple is nothing else: the Wraith's hull is
+black in its own albedo.
+
+- **The cube maps** are in a file beside the map, `maps/<map>.h3c` (`h3x_cubes.py`): 32 texels a side, two levels, DXT1,
+  26 to 361 KB a map. They stay in memory while the map is played, in 384 KB set aside at start. Without the file
+  objects have highlights only. A place without a cube of its own mirrors the engine's default one, as on the Xbox 360
+  (the rasterizer globals' default texture 2, the last of every file): the main menu has no other.
+- **The mirror's colour** goes from the material's normal_specular_tint, seen face on, to its glancing_specular_tint,
+  seen along the surface (two_lobe_phong). A material with four change colours leaves no combiner stage for that and has
+  one colour, as at a slant of 0.4.
+- **The masks** (the base maps' alpha) are kept in every multiplayer map and Arrival (`_MB64_MASKS` in
+  `converter/recipes.py`). What the console has not of a material's mask is in its colours as a mean: see "Masks and
+  waters" below.
+- `HALO3_XBOX_OBJECT_SPECULAR=N`: per cent of it, 100; 0 draws none.
+- Not done: bump maps, so a surface mirrors by its vertices' normals; the level's own surfaces mirror nothing.
+
+## Sound (2026-12-23)
+
+The sound chip (the MCPX) decodes, resamples, sets the volumes of and mixes every sound (`rxdk/rx_audio.cpp`); the
+processor only passes 36-byte ADPCM blocks along, up to 5% of it in a fight. Before, it decoded and mixed them all, and a
+console of 64 MB held 40 KB of sounds (footsteps, gunfire, the menu's clicks) and refused every other.
+
+- **The chip's voices**: 28 mono and 12 stereo that never stop, each going round a ring of 56 blocks written 45 ms ahead of
+  it (a voice stopped or started would click, and takes the chip milliseconds). A last silent voice is the engine's clock.
+- **Every sound from the drive**: a bank's tables (up to 235 KB) are in the pager's memory, and 26 rings of 16 KB each
+  hold a sound while it plays; one that fits its ring stays until another needs it, so gunfire is read once. A ring is
+  read on when 0.3 s of it is left: few, large reads, as the pager waits for the same drive.
+- **What the converter left out** for want of memory (the far gunfire, casings, debris and dropped weapons, vehicle
+  collisions: 284 of Sierra 117's sound tags) is in the banks, at the lowest priority. A sound of 0.15 s or more is a
+  whole number of blocks, so that a loop has no gap.
+- **Rates**: a streamed sound is at its kind's rate (22050 Hz for music, dialogue and ambience, 16000 for the rest) or, by
+  how much treble it has, at 16000 or 11025 (`STREAM_RATES`, `h3x_sound.py`): 1,000 of Sierra 117's 3,315. Ambience and
+  loops were three of four reads in a fight, and may lose more than the others. A quarter fewer reads there, 30% in
+  Valhalla.
+- **Memory**: 110 KB for the chip's rings, 416 KB for the drive's. 380 KB of the kernel's is left in Sierra 117.
+- **Measured** in the fight above, on the console: 33 voices at most, 787 sounds asked for in 90 seconds, none refused, none
+  ran dry. Reading them takes an eighth of the drive's time, and the fight gets to 72% of real time (8.5 frames a second);
+  62% and 7.6 with every sound at its kind's rate, 80 to 88% nearly silent. Valhalla: 30 frames a second, 9 voices, 3% of
+  the processor.
+- **A resource page's conversion** needed a bit for each byte of the page, 650 KB for Sierra 117's largest, and without
+  them left the page in the disc's byte order and said nothing: the game then went round in a collision tree for ever.
+  It keeps the offsets of the page's blocks instead (`s_claims`, `port/data/resource_swap.cpp`): 4 to 32 KB.
+- `HALO3_XBOX_VOLUME` (0 to 200, 100 as it is) is the loudness, `HALO3_XBOX_SOUND_AUDIT=1` names each sound played and refused.
+- **Not done**: reverb (the chip's effects processor), muffling behind walls, and the full length of the short sounds
+  (gunfire is cut to 0.6 s, a reload to 1.2, for the set a console of 128 MB holds in memory).
+
 ## Measuring
 
 - `HALO3_XBOX_MEMORY_REPORT=1`: with the watchdog's `memory now` lines (the first four, then every
@@ -1023,7 +1164,8 @@ sheets at half size (the UI agent's HUD work needs them).
   picture. e64.sh packs a disc whose only multiplayer map is salvation.next.map and starts Forge on
   it (the coordinator's input script). profile_share.py turns the sampling profiler's reports
   (`HALO3_XBOX_PROFILE=60`) into each thread's share of the processor.
-- `HALO3_XBOX_PAGE_CENSUS=1000`: the page census ("The hard disk as memory" above);
+- `HALO3_XBOX_PAGE_CENSUS=1000`: the page census ("The hard disk as memory" above; on a paged map the pager's own, a
+  sample a frame, a line every 300);
   h3x-work/paging/census_sum.py `<log> [--from s]` sums its lines. The paging's runs used
   h3x-work/paging/run.sh `<name> <MB> <valhalla|epitaph|menu> <seconds> [disc arguments]`, which runs
   xemu and a log receiver of its own in a network namespace of their own, on a display inside it (Xvfb :89): the
@@ -1039,3 +1181,512 @@ sheets at half size (the UI agent's HUD work needs them).
   every console; they are cut only where memory is short.
 - A third of the image is code (7.3 MB). The link keeps whole objects (no function sections).
 - The 4 KB a texture's part is rounded to costs the menu about 1.2 MB over its 619 textures.
+
+## All eleven levels at 64 MB (2026-12-24)
+
+A level is in the campaign's list when both its `.mapinfo` (`maps/info`) and its `.map` are there (`levels.cpp`). What the
+graphics of each level's areas (zone sets) need together, in KB; the console has about 19,900, less what objects still in
+use hold of the last area (100 to 600):
+
+| level | areas | the largest |
+|---|---|---|
+| Arrival | 1 | 12,096 |
+| Sierra 117 | 13 | 19,412 |
+| Crow's Nest | 12 | 23,508 (8 over 19,900) |
+| Tsavo Highway | 7 | 30,040 (6 over) |
+| The Storm | 18 | 24,236 (7 over) |
+| Floodgate | 9 | 22,548 (2 over) |
+| The Ark | 13 | 19,776; now 17,952 |
+| The Covenant | 19 | 20,960; now 19,104 |
+| Cortana | 7 | 17,204 |
+| Halo | 8 | 18,344; now 17,572 |
+| Epilogue | 4 | 7,064 |
+
+A cutscene's own graphics come on top of its area's: The Ark's most is 18,764 with them, The Covenant's 19,604, Halo's
+18,300. So seven levels are drawn in place: Arrival, Sierra 117, The Ark, The Covenant, Cortana, Halo and the Epilogue. The
+other four are drawn from copies ("Geometry drawn from copies", below).
+
+What made room for The Ark, The Covenant and Halo, all in the models (`tools64/h3x_geometry.py`; the level's own geometry
+has next to nothing to gain):
+
+- **`twins`**: the vertices the console cannot tell apart become one. Retail splits a vertex where its normal, tangent or
+  a dropped word differs, and most of those words are gone here. Two
+  are joined only where the retail normals are within 8 degrees. No triangle changes. 1.4 MB over The Ark, 1 MB over Halo.
+- **`--geometry-reduce=SHARE`** (`tools64/h3x_reduce.py`; The Ark 0.005, The Covenant 0.008, nothing else): fewer triangles.
+  An edge is taken out where the surface moves by less than that share of the model's diagonal, half of it on a character;
+  borders, seams and first-person models stay, and so do 60% of a mesh's triangles. 11% of The Covenant's model bytes. Seen
+  close, an arm or a neck is a little more angular.
+- **addresses**: the tags, the pages only the processor reads and 1 MB of tables share the addresses above the pool
+  (`PAGER_EXTRA_SPLIT`, `nx_pager.c`): 84 MB, where it was 64 (Halo needs 67.8, The Ark 75.8, The Covenant 82.5), and 96
+  since 2026-12-28. The swap file is about 104 MB with that (128 now), which `Z:` has no room for, since the game fills it with its map cache: it is on `T:` (the
+  title's folder on `E:`). The scratch window went below the pool's (`scratch_window_below`, `nx_kernel.c`): the pool's
+  window covers its old place.
+
+What the other four lack, at least: Crow's Nest 3.8 MB, Tsavo Highway 10, The Storm 4.5, Floodgate 2.8. Taking that out of
+triangles alone would show: their models are 8 to 10 MB, the level's geometry 5 to 13 and textures 5.
+
+**`node-runs`** (both consoles' campaign): a mesh with more bones than the vertex program's constants hold (53 with shading)
+was drawn without shading, or not at all past 57. Its bones are put in an order in which each part uses one run of them,
+and the renderer loads that run (`render_mesh.cpp`, `node_first`). That draws the officers' uniform of the Epilogue and shades
+marines, elites and the Arbiter. A map made so needs a program that knows it. Left: Truth's robe (68 bones in one part)
+and his hologram (70).
+
+The real console's graphics pages have 19,840 KB in these levels, xemu's 896 KB less: The Ark and The Covenant say "THIS MAP
+DOES NOT FIT" there, and fit on the console.
+
+## Colours and light, one rule for every level (2026-12-24)
+
+- **The fault**: a bitmap says whether its colours are gamma-encoded or linear. The renderer drew both alike, so the linear
+  ones, about half of a level's colour maps, came out far too dark: The Covenant's grass was black (19 of 255), The Ark's
+  cliffs (13 11 10). The light had been turned up for that, by level, and what was gamma-encoded was then too bright.
+- **The rule** (`_LIGHT`, `converter/recipes.py`): the converter writes linear colour and detail maps in the display's terms
+  (`tools/h3x_display.py`; also those whose record is shared with a blend map), and bakes the light at the exposure of the
+  Xbox 360's camera, one strength for all. It costs no memory and no frame time. The levels' own corrections (Guardian,
+  High Ground, Isolation, Sandtrap) are gone; Epitaph alone keeps its exposure.
+- **The view's exposure** (`port_xbox_view_exposure`) is the lightmap's strength times the light gain in linear light
+  (gain ^ 2.2). Without the gain the haze was too dark, and only High Ground's had been fitted by hand to hide it.
+- Measured on the console, the original's pictures in brackets: The Covenant's grass (84 86 63) (69-111 75-117 58-83);
+  Isolation's (88 93 68) (75-102 75-109 52-68); Sandtrap's sunlit sand (191 165 125) (185 165 125); High Ground's haze
+  (151 165 181) (155 168 184).
+- **Materials** (upstream's builds 96 and 97 had these for Sandtrap alone, the colours measured by hand):
+  - The *diffuse coefficient* of a lit material counts always (`render_mesh.cpp`). It was dropped where the template names no
+    colour: 4 to 30 materials a level (the Elephants, the Elites' armour, crates, Sentinels), 1.1 to 1.4 times too bright.
+  - The maps the console draws nothing of ("two detail overlay", "color mask") give the material *their mean colour*, where
+    the 128 MB maps cannot bake them and on 64 MB always (`--albedo-bake=mean`, `tools/h3x_albedo.py`, `mean_colours`): 56
+    materials of the 18 levels, by 0.45 to 1.39. It takes a constant that nothing else reads, so no memory. The Elephants
+    come out at (0.69 0.65 0.57); by hand they were (0.75 0.69 0.61). Where the base map is only a mask and the picture is
+    the overlay (Snowbound's purple plates, 4 materials in all) the 64 MB maps have the bake too, 128 a side.
+    `python tools/h3x_albedo_test.py` checks the sums.
+  - A terrain whose base map lies once over it takes its *grain* from its detail map (`--terrain-grain-detail=*`), if that
+    repeats 8 times or more: Sandtrap's dunes, the grounds of Last Resort, High Ground and The Storm, Sierra 117's crater.
+  - The *haze* is brightest toward the sun, as the original's (the cosine had the wrong sign since build 84). High Ground's
+    light, fitted to its pictures, went from (1.43 1.59 1.73) to (0.67 0.77 0.89), so near the formula's own 1.
+  - Left: other albedos' detail maps have a mean of 1.00 but for a few props (the shield generator 0.66, a flag 1.45); two
+    materials of Narrows have a mask the converter cannot read (`chill_centerblocker*`).
+  - Run on every level in the emulator, which draws no pictures. Looked at on the console (64 MB): Sandtrap, High Ground,
+    Valhalla, Snowbound, Epitaph, Construct, Narrows, Last Resort, Sierra 117, and The Ark indoors only.
+- `python h3x_animpack.py --jobs N` packs a map's animations on N processors (The Covenant: 95 s instead of 509).
+
+**The detail settings of split screen** (the `perf` tag, four profiles, for one to four players) are in use: the port always
+plays with the four-player profile, the strongest (`HALO3_XBOX_DETAIL_PLAYERS`, 1 to 4).
+
+**Detail levels** (2026-12-25; `--detail-levels`, `tools/h3x_lod.c` and `.py`; `port_xbox_choose_detail`, `render_mesh.cpp`).
+Halo's last run has a floor of some 900 plates, each an object of its own with 992 triangles and more, and the original
+has nothing shorter for them. The converter now leaves a shorter list of triangles behind a mesh's own:
+
+- **Its error is a bound**: no surface, border or seam lies further from the original's than 2.5% of half the model's
+  diagonal. The renderer takes the list where that is under 1.5 pixels (`HALO3_XBOX_MESH_DETAIL`; 0: never), a model about
+  120 pixels across or less. An average error (quadrics) looked fine in numbers and lost whole faces: judge it by pictures.
+- **A list that pays**: 500 triangles saved for each KB, times the objects the scenario places. By the share saved alone the
+  plates lost to characters. It takes 30 to 300 KB of a map's fullest area on 64 MB (Halo 284; two lists a mesh: 1,084).
+- **What a seam sweeps counts too** (`SWEEP`): an edge 60 pixels long that moves by 1.5 shows, a notch as deep does not.
+- Halo's heaviest stretch: 774,000 indices a frame, 627,000 with it (emulator; not timed on the console yet). Halo then has
+  820 KB of the console's graphics memory to spare, The Covenant 670; neither fits in xemu at 64 MB. Not for the level's own
+  pieces (their light is a stream of its own, so they can have no new vertices), the sky or what the player holds.
+
+**A rare freeze at the start** (about 1 start in 20; a guard is in, not proven): the console stopped inside
+`DirectSoundCreate` (`nx_sound_start`, `rxdk/rx_audio.cpp`), the network with it. That call lets the chip's front end run
+with its interrupt off and then waits without an end for room in the command queue (0xFE820010); a command the last title
+left there that traps would be answered by nobody. `chip_queue_empties` now runs the queue empty first, for 20 ms at the
+most, answers traps itself, and starts the game without sound if the chip does not answer. `halo3.log` says how the last
+title left the chip ("sound: the chip as the last title left it": free room, traps) and names the last step reached:
+"sound: the chip's queue", "starting the chip", "its voices", "the sound is up". No start with a trap or a full queue has
+been logged yet: until one is, the cause is a guess.
+
+## The network on the console (2026-12-24)
+
+What kept System Link and SlopBox Live from working, for whoever changes `rx_net.cpp` or `lan.c`:
+
+- **UDP 3074 is XNet's own.** The Xbox's network library takes what arrives there for its secured traffic, bypass flag or
+  not; a socket bound to it never receives. The console uses the next slot's port; everybody broadcasts to all of them.
+- **One thread in `select()` stops the others' `sendto()`** with WSAEINPROGRESS (10036). The System Link thread waits for
+  an overlapped receive's event instead. `WSARecvFrom` writes its byte count and flags always: neither may be NULL.
+- **A relayed frame may be a header alone** (connect, accept, disconnect).
+- Title broadcasts also go to the Live server's relay for every console (`relay_broadcast`), so Internet games are in
+  System Link's list. `port/server` has the server.
+- Two machines test it: `HALO3_PROBE_NET=host` and `=join` with the same `HALO3_LIVE_SERVER`.
+
+## 4:3 (2026-12-24)
+
+With widescreen off in the dashboard the game is told what it is: a 640x480 display that is neither wide nor high
+definition (`XGetVideoMode`, `port/sdk/xam/xconfig.c`). It then uses its own 4:3 menus, HUD, split screens and safe area; it
+had been told "wide" at every size, and drew the 16:9 layout in the middle of the picture.
+
+## The HUD's meters (2026-12-24)
+
+The shield bar, heat, battery, scores and ammunition follow the original's own pixel shaders, read from the retail maps'
+microcode (until now: a straight cut at a guess, the empty part at a guessed opacity).
+
+- Those that fill along their texture (`chud_meter_shield`, `_gradient`, `_single_color`) are cut into a few pieces on the
+  processor, each drawn with chud_simple's three colours (`render/xr_meter.c`; `render/check/run.sh` compares it with the
+  original's rules).
+- The ammunition (`chud_meter`) has each bullet's number, 1 to 60, in the blue of its picture; the combiners compare it with
+  the rounds left (`XR_COMBINE_CHUD_METER`). The converter had stored that picture as DXT5, whose blue goes in steps of 8, so
+  the wrong bullets lit: it is A8L8 now, the blue exact, one level (64 KB).
+- On 64 MB the HUD's meters and outlines (`ui\chud\*meter*`, `*border*`) are halved once, not twice: at a quarter the
+  ammunition had a texel a bullet and the shield bar no outline. About 0.1 MB a map.
+- Approximate: a ramp (the shield just lost) is three steps; the scores' colour is a straight line where the original bends.
+  Not done: the saved films' bar.
+- `xbox_remote.py <console> shot --full <file>` takes a picture at full size (in strips, so of a still view): the usual one is
+  half the size, too small for bullets under three pixels wide.
+
+## The menus' map pictures, and nothing converted while running (2026-12-24)
+
+After a game the menus showed no map pictures, and at times another map's from the start. They were the disc's files as they
+are: JPEG and PNG, decoded on the console into an Xbox 360 texture, which the renderer converted once more for the NV2A. Two
+faults lay there. The decoder never told the renderer that it had written a new picture where the last one was, so the old copy
+was drawn; and the renderer knew the console-order memory from the map's by one span that only ever grew, so after a game it
+took in the menu's own memory, and the pictures' bytes were swapped.
+
+- `tools/h3x_pictures.py` makes each `maps/images/*.blf` one DXT1 or DXT5 texture (`H3P1`, 8 or 16 KB, 256x128 for the usual
+  one), sized for what a menu shows of it at 640x480. 4.0 MB of files are 1.5 MB. **The program and the pictures go together**:
+  this program shows no picture of the old files (the log says which), an older one none of the new.
+- `override/tu/interfacelibxbox/gui_custom_bitmap_widget.cpp` reads one into its place, where the GPU draws it.
+- D3DX's JPEG and PNG coders are out of the program: 60 KB. What is lost with them: pictures of saved films and screenshots,
+  which the console never had (nothing draws into the surfaces they are taken from).
+- The span starts anew at each map (`xr_game_memory_streamed`).
+- **The renderer converts no texture any more**: the code for it (330 lines) and its 80 KB of buffers are gone. A map's
+  texture the converter missed is not drawn, and the log has `ERROR: bitmap ... is not drawn` with its format and size. In the
+  maps those had been the pairs, two small textures in one resource (the battle rifle's digits, its and the assault rifle's compass, some icons and decals):
+  `tools64/h3x_cut.py` `_native_pair` writes them in the console's layout too, in 8 KB instead of 16 KB a pair. Then a pair
+  with one texture left (the scorpion's icon: `_other_half`), and the covenant carbine's 16-bit one (5_6_5).
+- **Models' normals** are the original's own now, in every map: two bytes in the place of the position's fourth 16-bit number,
+  which is 0 in every rigid and skinned vertex of the retail maps (`tools/h3x_normals.py`: octahedral, at most 0.9 degrees
+  off; the shaded vertex programs unfold them in 7 more instructions). Before, they took 4 bytes a vertex in the 64 MB
+  multiplayer maps and Arrival, and everywhere else the console added them up from the triangles while playing, into a pool of
+  256 KB (1 MB of a 128 MB console) that The Ark and Sierra 117 overran. That code (600 lines) and its memory are gone.
+- **Marines, elites and the Arbiter** have 55 bones, two more than the shaded program holds, and were drawn unshaded even where
+  a mesh uses 42 of them. The converter now says in each mesh how many it uses (`_order_nodes`; the mesh's byte 0x31).
+- Program and maps go together here too: this program draws an older map's models unshaded.
+- **The byte order** is the console's in the files now: `tools/h3x_order.py`, the last step of a map's conversion (1 to 5 s),
+  turns the header, the tags, every page and the languages' string tables round with the console's own code (`port/data`, as
+  `h3x_order.cpp`'s library) and writes "H3XO" at 0x2fb8 of the header. The console converts nothing of such a map
+  (`port_cache_map_host_order`); one without the mark it still turns round itself. Over eight maps every page and every
+  tag word is what a 32-bit build of the console's code makes, but for the page table, the languages' digests and the
+  blocks that get a copy of their own (0.3 to 2.7 KB a map, now in zeros of the tag section instead of the heap).
+  In the emulator, Sierra 117 on 64 MB: 9.5 s for the tags and 2.3 s for the first 256 pages before, 0.1 s to list the
+  pages after; while the tags load 6,192 pages are written to the swap file instead of 11,080, and 31 read back instead of
+  646. `h3x_order.py ... --check` turns a made map's pages back and compares them. The other tools read maps from before
+  this step and say so. **A program from before it cannot read the maps made with it.**
+- The menus' map list too (`tools/h3x_mapinfo.py`: `maps/info/*.mapinfo`, `halo3.campaign`; the game reads either order by
+  the file's first chunk). The fonts are little-endian on the retail disc already.
+- Still worked out while running: a terrain's layer weights, on 128 MB alone (`render/xr_bitmap.c`: 2 to 21 KB, once a
+  terrain; which layers get one is the renderer's decision).
+
+## The grounds' colours on the campaign levels (2026-12-24)
+
+A ground's baked colour map lies in a bitmap tag the console has no use for (a bump map without data), and the game
+loads a texture only where the level's zone manifests require it. The converter took the next free tag and left its
+manifests alone, so on the campaign levels, which have many zone sets, 32 of 76 baked grounds of the 64 MB maps (48 of
+105 of the 128 MB ones) were drawn somewhere without their colours: in their grain alone, white or grey where that is
+a grey detail map (the crater Sierra 117 starts in). A multiplayer map has one zone set and never showed it. Now a
+bake is required exactly where the retail map requires every texture of its material (`h3x_terrain.lists_of`,
+`MapFile.require`), and no longer loaded where nothing draws it: of the 45 zone sets of Sierra 117, The Ark and The
+Covenant 36 need less memory (up to 400 KB) and four more (up to 132 KB).
+
+## Masks and waters (2026-12-25)
+
+- **Models that shone like mirrors** (the pale Arbiter of Sierra 117's opening). On the Xbox 360 a common shader's specular is
+  multiplied by a mask, mostly the albedo's alpha: the base map's times the detail maps'. The Arbiter's armour has 0.16 *
+  0.47: 7.5% of its specular shows. The console knew the base map's alpha alone, and the 64 MB campaign maps have dropped
+  most of those (`H3X_MASK_FLOOR=0`); for them the program took 0.35 of the specular instead, but only until it drew one
+  material whose base map had kept its alpha (32 of Sierra 117's: the pelican's inside), and from then on until the next map
+  all of it. Level surfaces always had all of it, and so had materials whose mask is a texture of its own (fences,
+  frigates, a brute's hair: 0.04).
+- Now the converter works out each material's mask (`tools/h3x_albedo.py`, `shine`, `mask_mean`) and writes what the console
+  has not of it as a mean, a byte in 32 unused bits of the material's postprocess block (+0x70); the renderer multiplies the
+  specular by it (`render_mesh.cpp`, `masked`). It costs no memory. Both consoles, every map: the median mask lets a
+  quarter through, and in three of five materials the detail maps' alpha had been missing.
+- A program from before it draws maps made with it as it drew them before; this program draws an older 64 MB campaign map
+  with all of its specular, so the two go together.
+- **Every level's water has its own numbers now**, not Valhalla's: `render/WATER.md`, "From the material".
+
+## The swap file's writes, grouped (2026-12-25)
+
+A page the clock took out went to the swap file by itself: 27,000 to 35,000 writes of 4 KB in a tour of Sierra 117 or The
+Ark. A disk's cost is the seek, and the game writes memory in runs (a resource unpacked into the page cache, a heap's blocks),
+so the written pages beside it now go in the same write, up to `HALO3_XBOX_TAG_WRITE_KB` (32; 4: as before), as NT writes
+its modified pages. They stay in their frames and are clean: the clock takes them later without a write. On the rig, whose
+disk is fast, for each page fault: Sierra 117 0.89 writes before and 0.19 after, 0.81 ms and 0.54; The Ark 0.78 and 0.18,
+0.78 ms and 0.50; Valhalla, Guardian and Heretic 0.40 and 0.09. Cost: a buffer of 32 KB.
+
+## The code that never runs, lent (2026-12-25)
+
+An Xbox title is in memory whole from its first instruction, and half of this one's 7 MB of code is the Xbox 360's services,
+tools and rare cases. On the 64 MB console the pager now treats it as a system with paging would (`src/nx_pager.c`, "THE
+PROGRAM'S OWN ZEROES, LENT"; `HALO3_XBOX_LEND_CODE=0` turns it off):
+
+- `build/function-order.txt` names the functions seen to run, and the link puts them first (since 2026-12-30 from the
+  compiler's profile: the next chapter).
+- `tools/lent_range.py` writes into the program which 4 KB pages hold only other functions, of the game's own units and
+  BearSSL's. Not the console layer's or a library's: those run in the disk's path and in interrupts, where a page cannot be read.
+- Those pages' accessed bits are cleared at the start. At a map's load the ones that still have not run go to the end of the
+  swap file, and their memory to the map's pages.
+- The first run of such a page reads it back (a disk read, some 10 ms on the console) and it stays. So a function missing
+  from the list costs one short wait in a session, never a crash. If it matters, trace that place and add it.
+
+In the emulator, two minutes of a level's tour at 64 MB, with and without: 1.8 MB more for the map's pages. Sierra 117:
+8,044 reads since the map against 14,425. The Covenant: 9,979 against 13,796. With the old list of 2,005 functions, 3 MB of
+code were lent and 348 pages of it came back in a tour of three multiplayer maps, the slowest in 8.5 ms.
+
+## The code laid out by a recording (2026-12-30)
+
+The processor's own counters on the 64 MB console (`HALO3_XBOX_COUNTERS=1`, `src/nx_profile.c`), in the heaviest place of
+Halo's last run: 42% of the time it waits for code to arrive, and finishes 0.3 instructions a clock. Its first cache holds
+16 KB of code, its second 128 KB of code and data, its table 32 code pages' addresses. 80% of the time went to code on 290
+pages, which would fit on 114. So, as Microsoft's own titles were laid out with BBT:
+
+- **A recording** (`build/halo3.profdata`): how often each way through the code ran, in 19 tours of levels, multiplayer maps
+  and the menu in the emulator. The compiler lays the usual way of a function in a line and moves the ways that never ran
+  into a function of their own (`name.cold.N`); everything is compiled for size (`build/xbox.cmake`, the last block).
+- **The order** (`build/function-order.txt`, `tools/function_order.py`, from the same recordings): the functions of 80% of
+  the counts, then up to 97%, up to 99.95%, the rest that ran; the campaign's own; multiplayer's and the menu's own.
+- **The link** sorts by section names (`tools/order_sections.py`). Its `/order` places only functions other files can call:
+  the static ones, 14% of the console's time, had stayed megabytes away from their callers, without a word.
+- **The other kind of game's code is not in memory** (64 MB, `src/nx_pager.c`): a level load sends the pages only
+  multiplayer or the menu ran to the swap file, a multiplayer map's the campaign's, and reads its own back in one go. Game
+  code in memory: 5.2 MB before; about 4.0 in a campaign level now and 3.2 in a multiplayer map.
+
+On the console, the first 40 seconds at that place, two runs of each program: 16.8 and 15.9 frames a second before, 19.8 and
+19.4 now (it gets easier as the fight there ends: compare the same seconds); on the way there 10.3 and 10.4, 12.2 and 12.9.
+The slowest 10 seconds of the way: 5.8 and 6.8 before, 6.5 and 11.3 now. Waiting for code: 42% of the time before, 26 now;
+instructions: 0.30 a clock and 0.34; misses of the code's addresses: a third of before. The program: 8.76 MB and 7.76.
+
+To record again, when much of the game's code has changed (what changed since is compiled without a recording, and its
+functions count as they did): build with `-DHALO3_XBOX_PROFILE=generate` in the project's own folder (functions of an
+unnamed namespace go by their file's path), run it in xemu on 128 MB (its tables take 4 MB), read them from xemu's monitor
+with `tools/profile_raw.py`, then `llvm-profdata merge --sparse` and `tools/function_order.py`. A place the tours did not
+visit is code that "never ran": it works, and costs a disk read the first time.
+
+## Saving, and two faults it brought out (2026-12-26)
+
+"No storage selected": the program's `XShowDeviceSelectorUI` was an empty stub. It now answers with the port's own data
+folder (`src/xbox_runtime.c`). A checkpoint of the campaign is then also written there, 8 MB in one call, which stopped the
+64 MB console's kernel. Two causes:
+
+- **A memory page given out twice.** `lent_frames_off` (`src/nx_pager.c`) cleared `frame_pins` after it had packed the list
+  of lent pages; a page of `frame_pins` can be lent itself, and its return took the list's last, which stayed on the list.
+  Only where a map load followed another. From then on two owners wrote the same 4 KB, anywhere: a cause that fits the rare
+  crash of 2026-12-23 and a checkpoint whose checksum fails (a skipped cutscene that starts again), proven for neither.
+  Proven on the console: pages marked for a transfer were never given back, 338 at the first level, 713 at the second ("pages
+  still kept (IO GUARD)" in the log), and then every read of 128 KB waited its 4 seconds: the main menu took 216 seconds to
+  load, which looks like a freeze. With the fix, as many level changes: none kept, 2 seconds.
+- **A transfer the pager did not keep in memory.** `src/xbox_storage.c` called the library's own `ReadFile` and `WriteFile`,
+  and one call of 8 MB is more than the pager keeps at once. Now the guarded ones, in pieces of 128 KB (`src/xbox_win32.c`).
+
+Two lines in the log are new, because both faults were silent: `file: a read|write of N bytes FAILED`, and `checkpoint revert
+FAILED, the level starts again: <which check>`. The 4 KB read that fails with error 5 at the start of a multiplayer game is
+the film recorder reading a file it opened to write; harmless.
+
+**Tight levels.** The Covenant's zone set 2 and Halo's last one each lack a few KB of graphics memory at 64 MB (one page not
+loaded: the Mauler's model, the sky's stars); so before this work too. Textures start on 4 KB pages, as the Xbox 360's header
+can only name those, though the NV2A needs 128 bytes: 0.5 MB (Halo) to 0.8 MB (The Covenant) of a map's textures is padding.
+
+## Geometry drawn from copies (2026-12-28)
+
+Crow's Nest, Tsavo Highway, The Storm and Floodgate need 2 to 9 MB more graphics memory in their largest area than a 64 MB
+console has. Triangles are not where to take that from: an area holds all the meshes one could see from anywhere in it, and a
+frame draws 0.4 to 4 MB of them. So these levels' models and their own geometry are where the animations already are, in the
+pager's part of the page cache on the hard disk, and what is drawn is drawn from copies in memory. Nothing else changes in
+them, and the other levels are drawn in place as before.
+
+- **The converter** (`tools64/h3x_resources.py --draw-from-copies`, `recipes.py`) marks the pages of `mode`, `sbsp` and `sLdT`
+  as the processor's (the flag the animations' pages have) and writes in the header, at 0x2FB0, `H3XG` and the KB the pages that
+  stay need at once: the textures and the particle models of the largest area with any one cutscene or designer zone, and
+  1 MB for what objects still in use hold. 6.9 to 7.4 MB.
+- **The pager** (`nx_pager.c`, "GEOMETRY DRAWN FROM COPIES") makes the rest of the graphics memory one block, 11.6 to 12.2 MB.
+- **The renderer** (`render/xr_copies.c`) keeps the vertex and index buffers it draws in it: a ring, the oldest out first,
+  never what this frame or the last one drew. A page placed anew by a change of area makes its addresses' copies stale by a
+  number, so no other thread touches the ring. `render/check/copies_check.c` draws 200,000 meshes against a model of it.
+
+In the emulator, all four toured through their areas and walked for a minute: no exception, nothing refused. The first picture
+of an area copies 1 to 5 MB. Walking, most new things are a few KB, the most in a frame was 1.2 MB. The log's `copies:` line
+says it every 300 frames.
+
+On the console (a minute's walk in each, no exception, nothing refused): the first picture of an area takes 0.2 s (Tsavo) to
+0.6 s (The Storm: 4.2 MB in its worst frame); walking, the copies' worst frame was 23 to 65 ms. Tsavo ran at 12 to 27 frames a second,
+Floodgate at 10 to 29, The Storm at 6 to 20, Crow's Nest at 6 to 17. The stops of 2 to 7 s are the checkpoints' saves, which
+The Ark has as well.
+
+## Six faults upstream's builds pointed at (2026-12-28)
+
+Upstream (compared up to its build 108) had patches for six things that go wrong here too. Each was taken back to its cause;
+none is upstream's code.
+
+- **Busy waits.** One processor and strict priorities: a thread that looks at a lock again and again never lets a holder of a
+  lower priority run. All the port's waits, and the engine's through `SwitchToThread`, sleep a millisecond (`nx_spin_wait`).
+- **Pages several resources share** (`tag_resource_cache_control.cpp`): a page has one reservation, and it was that of the
+  resource the loop came to last. One nobody wanted took it from a page in use, which could then be put out of memory. The
+  wanted ones now claim after all the releases. The Ark's area 7 needs 19,308 KB with those pages, not 19,132.
+- **Surfaces submitted twice.** The engine submits each for both of the Xbox 360's passes and the port draws it in one. The other
+  is left before its matrices, light and state are set (`port_xbox_material_draws`): 44 to 49% of the parts submitted. The
+  gain on the console is not measured (up to 3% in the emulator, within its noise).
+- **Water** (`xr_water.c`): when its room was full, all the meshes were forgotten, also those the GPU was drawing. Now the one
+  drawn longest ago gives its place (`check/water_check.c`).
+- **Cutscenes.** After a hitch the game ran up to five seconds of ticks in one pass: a still picture. A pass now runs what fits
+  in a quarter of a second and owes the rest (`game_time.cpp`, `nx_pace.c`). And a shot's own exposure is applied: the engine
+  turns the actors' lamps up by as much as the shot turns the level down, and only the first half was there.
+- **The crosshair's colours and the motion tracker's dots** (`chud_draw.cpp`), from the retail shaders.
+
+**Tight levels, on a console**: it has 19,776 KB for the graphics, the emulator 19,136. With `HALO3_XBOX_SPLIT_TABLES_KB=384` the
+emulator has the console's. The stop's report now gives what all the required pages need (The Ark 19,308, Halo 19,232).
+
+## Voices over the radio, and how bright the display is (2026-12-28)
+
+- **Radio voices.** A line spoken over the radio leaves its voice twice: from its place (outputs 0 and 4 of the voice, the
+  front and rear submixes) and by the radio, with the distance's loss made up for (output 6, the `environment` submix, to
+  `m_radio_voice`: half to the left, half to the right). `xs_voice_gains` followed outputs 0 and 4 only, so a line that is all radio
+  (`flags` 0, most of them: 100 to 145 lines a level) was silent under the radio's static, and one that is both faded with distance.
+  It follows 6 too. The radio's effect (level, distortion, equalizer) changes a line's loudness by 0.98 to 1.03, measured on 48
+  lines, so there is no level of its own.
+- **The radio's sound** (a band of 1 to 5.3 kHz, distorted) is made when the banks are, not on the console: `h3s_radio` in
+  `tools/h3x_sound_dsp.c` is the game's own effect (`c_xaudio_reverb_voice_effect::process_samples` and the `radio_qn` equalizer).
+  A line heard over the radio alone is kept that way (22 to 145 a level); one heard from its speaker's place too (9 to 117) is kept
+  both ways, one behind the other, and the console plays the one that is most of what is heard as the line starts
+  (`xs_choose_way`). It does not change over when the speaker walks off in the middle of a line. No line's rate went up; a level's
+  bank grows by 0.2 to 3 MB on the disc, nothing in memory but 16 bytes a line kept twice.
+- **The display's curve.** The Xbox 360 shows linear light to the power 1 / (1.95 x the Brightness setting's scale)
+  (`c_rasterizer_LUT_control`); the converter and the renderer make pictures at 1 / 2.2, and they were sent as they were: middle
+  tones up to a fifth too bright, everywhere, and the Brightness setting did nothing. The rest, a power of 1.128 at the middle
+  setting, is now the video output's own table (`nx_gpu_gamma`, `D3DDevice_SetGammaRamp`), which costs nothing. The launcher gets the
+  table back as it was. A screenshot reads the frame before the table and does not show it.
+- **The light was lifted twice.** The converter bakes each area's light at an exposure of its choice, and then wrote one more factor
+  (`coefficients_map_scale[1]`) that brought the area's brightest tenth to full: it undid the choice. A dark hall came out as bright as
+  a sunny yard, 0.7 to 2.2 stops over on most levels and up to 4 in areas of Tsavo Highway and Halo, and nothing counted it. The
+  renderer no longer reads it and the converters write 1; maps made before are right as they are.
+- **One exposure a view.** Areas are baked at different exposures and a view shows several: `port_xbox_area_light` brings each to
+  that of the view's. `port_xbox_view_exposure` is now what the light really has (3.644 / (0.56419 x scale 0), in the original's
+  terms, within 0.08 stops of the converter's intent). The two haze factors fitted by hand for High Ground and Sandtrap had made up for
+  the old count, and are gone.
+- **The exposure adapts.** The game's own exposure (`c_camera_fx_values::update`: the level's target, limits and speed) runs on the
+  picture just shown: `take_picture` (`rxdk/rx_gpu.cpp`) reads 36 x 20 points of it, half of them a frame (300 us), and `xr_game_meter`
+  weighs them as the original's `exposure_downsample` shaders do. Lit surfaces follow the difference from their baked light; the sky,
+  the particles, the water and what is added to the frame follow the exposure itself; glows the camera settings' own share of it
+  (`exposure_result`). It holds while a menu or a fade is over the picture. Up to 2.5 stops up: a surface lit past one has half the
+  colour and combiners that double once more (`xr_state_bright`). `HALO3_XBOX_EXPOSURE=0` turns it off; the log says what it does
+  every ten seconds ("exposure: the picture ...").
+- **On the console (2026-12-28).** The picture settles on the level's own target where its limits let it: Crow's Nest -4.6 to -4.7 stops
+  for -4.64, The Storm -3.9 to -4.0 for -4.18, High Ground -4.8 for -4.47, Sierra 117 -4.3 for -4.32. No fault in ten runs, the frame
+  rate as it was (Sierra 117's start, old and new). Not judged against the original: the painted sky (its reference of half a stop,
+  `SKY_STOPS`, is an estimate) and cutscene shots with an exposure of their own (Crow's Nest's opening: -0.5 to 2 stops, dark).
+
+## The start-up's text (2026-12-28)
+
+- The text screen scrolled by copying the frame buffer up a line, the progress squares with it, which left them in streaks. It now keeps
+  its characters and draws the rows from them (`rxdk/rx_platform.cpp`), above the squares; it reads nothing back from the frame buffer,
+  which is write-combined and slow to read.
+- As soon as the game's font code runs (`shell_initialize`, long before the GPU starts) the text is in the game's own `fixedsys-9`,
+  from its font package by its own look-up and unpacking (`port_xbox_screen_font`), and the squares go: the steps they count are done.
+  A crash report after the GPU has started is in the small font, for its length.
+
+## Glows, emblems and the game's keyboard (2026-12-28)
+
+- **Holograms and what only adds light.** The Matchmaking lobby's Earth was a flat disc. Its material is a hologram (`rmhg`), whose
+  colour is its self-illumination alone, by one of nine rules; each was drawn as one map times one colour. Now `port_xbox_glows`
+  (`render_mesh.cpp`) reads the material by its parameters' names and `xr_glow.c` sets up the NV2A's combiners by the engine's own
+  formulas: the layers' contrast (the Earth's is a power of 3.3), the plasma's three lines, the three channels' colours, the detail and
+  overlay maps, and the edge fade at each vertex (`xr_mesh_glow.vp`). The common shaders that only add light go the same way.
+  `check/glow_check.c` runs the stages against the formulas in linear light.
+- **Adding light.** Pictures are kept as the display shows them, where two lights do not simply add: glows go over the picture by
+  a + b - a x b (`XR_BLEND_SCREEN`), close to what the display shows of their sum.
+- **Left out**: the depth of the layers (parallax wants tangents, which the console's vertices do not have) and the maps that warp
+  others. The thinnest plasma lines come out a little wide; three channels lit at once differ by up to 41 of 255.
+- **Their maps** have classes of their own (`h3x_policy.py`: `glow`, `glow_mask`); a hologram's base map, which it does not show, is
+  4 texels. 0.07 to 0.09 MB more a level.
+- **Emblems** were the background's picture as it is, red, green and blue. The three are shapes: blue the background's, green and red the
+  two of the foreground, each in a colour of the player's (`xr_emblem_setup`, the engine's `player_emblem`), from two textures. The
+  menus' and the HUD's.
+- **The game's keyboard.** `XShowKeyboardUI` answered at once, with nothing: a service tag was "in an invalid format", and a map or a
+  film could not be named. It opens SlopBox Live's keyboard now and answers as the Xbox 360's guide does.
+- **The menus' pictures** were cut to 128 texels a side, some of them an eighth of the original. They are half the original now, the
+  screen's scale: 2.9 MB more in the main menu, which has 13 MB in use where a level has up to 35.
+- **The main menu keeps its surfaces' linear maps as they are.** Taken to the display's terms (`--linear-colours=display`) without the
+  levels' light options, the desert's map and its detail map came out 2.3 and 2.1 times brighter and the ground was all white.
+- **The carnage report froze a 64 MB console**: "THE UI'S MEMORY POOL IS FULL", then a write to address 0. The menus had 1 MB; the report
+  over the lobby and a player's details over that hold 1.5 to 1.75. They have 2.5 now (a game's pool stays 1), and the log says when they
+  hold a quarter of a megabyte more than before. `HALO3_PROBE_NET=alone` hosts, plays and ends a game to test it. The menu's map has
+  11,392 KB left for its graphics and needs 10,680.
+- **Grass on 128 MB.** Decorators were drawn at one player's distance while the rest has the four-player settings: each copy is a draw,
+  1,490 a frame at Guardian's start, six times all the other parts. They have the three-player distance now (0.3), and a copy out of
+  the view's sides is skipped: 78% of them on Sierra 117, 87% on Sandtrap. Without grass the 128 MB build still takes about a tenth more
+  processor time than the 64 MB one (more objects, larger maps). Not measured on a 128 MB console.
+- **Active camouflage** was not drawn at all: a cloaked unit was gone, and while its cloak faded so was its body. It is the engine's
+  own pass now: the body as any other while the cloak is not all in, and over it the picture behind it, shifted by the way each
+  surface faces, by the formula of `active_camo.fx` (the retail maps' compiled shader, disassembled, does the same and does not read
+  the "distortion texture" its extern names). The picture is a copy (`xr_copy_picture`), one a view and frame as on the Xbox 360, in the
+  texture cache, which has the room and takes it back: the screen's size on 128 MB; on 64 MB 320x240 (300 KB), of the part the
+  cloaked things cover, so that a distant one has the screen's own pixels; the whole view at half its sides when the player is cloaked
+  (`xr_game.c`, "active camouflage"). `HALO3_PROBE_CAMO=<seconds>` cloaks every biped by turns; in multiplayer the player's traits
+  take it off again. Not seen on a console yet.
+- **The frame counter.** D-pad up and Y together show or hide it (`counter_buttons`, xbox_runtime.c; the call had gone with
+  nx_input.c when RXDK's input took its place), in the game's own font (`xr_liveui_print`), under the HUD's grenades.
+- **Nobody could be in a party on Xbox LIVE.** An open party is not listed anywhere: a player comes in by an invite alone, and the
+  console had none (`invite.c`, `invite_lobby.cpp` and the poll were left out with the PC's Guide). They are in the build now, and the
+  SlopBox Live screen (`nx_liveui.c`) has the friends page, the invites received and the note that one came. The engine's own party
+  code needed nothing: a party stays together after a game, and "Bring Party" takes it along. The poll (every 5 s on the kept
+  connection) uses 64 KB for a moment instead of the PC's 256: The Covenant has some 220 KB of the kernel's memory free. To test it:
+  `HALO3_PROBE_NET=live` or `=party` hosts, `=wait` is the one invited, and `HALO3_XBOX_INPUT_SCRIPT` presses the buttons.
+- **Recent players**, as in the Xbox 360's Guide: `invite_lobby.cpp` names the lobby's players of other consoles once a UI update
+  (`port_recent_player`), and the SlopBox Live screen lists the last 32 for an invite, also those who are nobody's friend; kept in
+  `T:\sbl_recent.txt`, for one server. A guest is told by the XUID (the headers' `client.guest` is the right to use the file share).
+  An invite the server refuses, a 404 too, no longer turns the invites off: that may be the player, not the route.
+- **Find a player.** The game's own routes have no search, so `port_live_find_players` (live.c) reads the links of the website's
+  (`GET /players?q=`, which is refused with `Accept: application/json`), and the XUID from the player's page there when one is invited
+  or added. It fails if the site changes its links; slopbox_server.py serves the same ones. 88 KB of the kernel's memory for a moment.
+  X adds a friend (`POST /xlive/v1/friends` with `xuid` and `gamertag`): works on slopboxlive.com (tried from the console).
+- **SlopBox Live is one of the game's menus.** Its pages are the game's own screens (`override/extra/guide_menu.cpp`): the start
+  menu with the settings menu's pane, the wide list of the controls page, the dialog, the "in progress" screen and the alert, from
+  tags every map has, so nothing is added to the maps. They have names of their own (0x5B000000 + page), which the window manager's
+  `load_screen` asks for first. `nx_liveui.c` holds what the pages say and do and draws nothing; `xr_liveui.c` draws the keyboard
+  alone, which the game has none of. What there is to know when it is changed:
+  - The string ids of a map's own strings differ from map to map (the pane's description group, the second header): those widgets are
+    found by where they stand, not by id.
+  - The game closes its start menu when the player is another one (a sign-in makes them that) or is not in use, which is the state it
+    puts them in when it asks for a sign-in (a lobby on Xbox LIVE). Ours stays as long as `nx_liveui.c` shows.
+  - The game's own network dialogs wait while ours shows (`last_request_time`), as they do for the Xbox 360's guide.
+  - A title of a dialog has room for some 20 letters (270 units), its text for five lines.
+- **The game's second camera** (`xr_game_camera_begin`, `render_player_view.cpp`): the Spartan in the frame of the Appearance page. It
+  has the scripts' exposure and no tone curve, and none of the main menu's screen effect, whose filter takes off what the materials were
+  drawn brighter by (`exposure_applied`): with that left on the Spartan was twice as bright as it should be.
+- **An object's light had twice the level's unit.** The converter bakes a surface's light E as E / (2 x 0.282 x scale 0), and the
+  shading multiplied an object's constant term by E / (0.282 s0): people, vehicles and weapons stood out pale on every level. Both are
+  the level's now (`port_xbox_object_light_direction` says what a light is multiplied by); compared on the console on Sierra 117 and
+  Crow's Nest. An object at one spot is up to 27 % darker on the screen than before.
+- **The game's dynamic lights** (muzzle flashes, explosions, plasma, headlights; `HALO3_XBOX_DYNAMIC_LIGHTS=0`: none). The list is the
+  engine's (`build_simple_light_draw_list`), and it is in the unit of the level's light: the Xbox 360's shaders add the two up. The
+  game scales it by the glows' exposure over the view's. People and things take the lights into the harmonics they are shaded by
+  (`port_xbox_object_add_lights`); on the level the four that show most are laid over the triangles they reach (`xr_lights.h`). To find
+  those without looking at every vertex near a light, each part and every 96 of its indices have a box: a steady light on Guardian cost
+  more than 20 ms a frame without them and costs 2 with. The boxes are 23 KB. Placement, cone and cost were seen on the console with
+  two lights held still; the game's own on six levels only in the emulator, which has no pictures.
+- **Lights that last** (lamps) are drawn in the menu and its lobbies only. How many the game draws is in its settings by the number
+  of players (`simple_lighting_pass` of the 'perf' tag), and the four-player settings the console takes for the rest fade them all
+  out: the lobbies' figures were black without their lamps. In a level the lamps are in the baked light too; drawing them again
+  took 14 ms of 72 a frame at the start of Tsavo Highway. An object takes a light at the middle of its model, not at its feet, and
+  with all nine terms: with four, a strong lamp took light away from the far side.
+
+## The main menu as the Xbox 360 shows it (2026-12-30)
+
+- **Its light is converted like the levels'**, at the one exposure its camera fx tag holds (0).
+- **Its camera effects were never applied.** The exposure's hook leaves the menu before `setup_camera_fx_parameters`, so the
+  start-up's values stood: a bloom of 0.18 instead of the tag's 0.54, which is the veil over the whole picture.
+- **The bloom** (`xr_game_screen_bloom`) is two of the engine's three sizes, copies of the frame at 40x30 and 5x4 laid over it by
+  "screen", and only for the light a picture gives off itself from 0.3 on: the menu, no level.
+- **The screen effect** has its saturation, colour and contrast. DROPPED: hue.
+- **The blue** is what a television shows. The Xbox 360 converts its ramp to the display's: none for VGA, BT.709 for an HDTV, which
+  the menu's well-known pictures were taken on. `TELEVISION` in `xr_game.c` is that, for the effect's colour alone.
+- 30 frames a second on the 64 MB console, in the menu and in the lobbies.
+
+## Consoles with less memory than ours, and a section's own pages first (2026-12-29)
+
+- **How much of the 64 MB the game gets depends on the BIOS.** Ours (kernel 1.0.5838.1) leaves 44,728 KB after the program is
+  loaded, a tester's (1.0.8008.135) 43,472, the emulator's about 43,850. The pool is what is free less a margin the renderer, the
+  sound and the kernel use up in a level (100 to 350 KB are left on the console), so all of the difference was the page cache's.
+  What the pool is short of `PAGER_POOL_SEEN` now comes off the pager's own memory (1 MB, down to 320 KB) and then off the tables'
+  (1 MB, down to 384 KB): the graphics keep the room the levels were played with down to 1,344 KB less than ours.
+- **A zone set's pages are of two kinds**, by their reservation: 3, what it needs now; 2, what it will need (cutscenes and designer
+  zones of it that are not on yet), read ahead and locked in memory like the first. Halo's zone sets 6 and 7, entered from the one
+  before, stopped with "does not fit" on any console of 64 MB, for a few KB, with 0.5 to 1.3 MB of the second kind in memory. Where
+  the two do not fit together the second go before the load (`xbox_page_cache_forget_later`) and are read when their zone is on.
+- **The report** says what held the memory without being required, and its screen leaves with START (it wanted the power switch).
+- `HALO3_XBOX_POOL_MARGIN_MB` takes KB from 1024 on: in the emulator 11008 is the tester's console.

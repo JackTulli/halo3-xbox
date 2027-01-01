@@ -24,6 +24,9 @@ is classed by how the tags use it:
                         (collisions.cpp collision_get_surface_material), so it stays in the
                         Xbox 360's layout, which that code reads.
         material        any other parameter (specular, environment and so on)
+        glow            the self-illumination map of a material that the console draws as nothing but its glow
+                        (render_mesh.cpp port_xbox_glows: a hologram, or a common shader that only adds light)
+        glow_mask       such a material's noise, mask, overlay and detail maps; a base map it does not read is "material"
         environment     a cube map that only materials use
         cube            any other cube map (the level's own reflection maps, the renderer's)
   by any other tag:
@@ -50,7 +53,7 @@ import h3x_textures  # noqa: E402
 DEFAULTS = {
     "base": "side", "other": "side", "interface": "ui", "lightmap": "side", "blend": "side", "terrain": 256,
     "detail": 32, "self_illum": 32, "change_color": 32, "alpha_test": 32,
-    "bump": 4, "material": 4, "environment": "none", "cube": "none",
+    "glow": "side", "glow_mask": 64, "bump": 4, "material": 4, "environment": "none", "cube": "none",
 }
 NOT_MATERIALS = ("rmt2", "rmdf", "rmop")
 
@@ -66,11 +69,46 @@ def parameter_class(name):
     for word in ("self_illum", "change_color", "alpha_test"):
         if word in n:
             return word
+    # (as tools/h3x_policy.py, for the 128 MB campaign) a plasma glow's noise maps, the first drawn as its grain
+    if "noise" in n and os.environ.get("H3X_GLOW_NOISE"):
+        return "self_illum"
     return "material"
+
+
+GLOW_MASKS = ("self_illum_detail_map", "noise_map_a", "noise_map_b", "alpha_mask_map", "overlay_map", "overlay_detail_map",
+              "overlay_multiply_map")
+
+
+def glow_kind(group, blend, options):
+    """The self-illumination option of a material that is nothing but its glow (render_mesh.cpp port_xbox_glows); 0: not one."""
+    at = 1 if group == "rmhg" else 6 if group == "rmsh" and blend == 1 else None
+    kind = options[at] if at is not None and at < len(options) else 0
+    return kind if kind in (1, 2, 3, 4, 5, 7) or (group == "rmhg" and kind in (8, 9)) else 0
+
+
+def glow_class(kind, blend, name, named):
+    """What a glow's texture is to it (named: the parameters that have a bitmap); None: as in any material."""
+    if name == "self_illum_map":
+        return "glow"
+    if name in GLOW_MASKS or (name.startswith("detail_map") and (kind == 4 or blend == 3)):
+        return "glow_mask"
+    # (without its own map it is drawn by its base map)
+    if name == "base_map" and kind not in (4, 7) and blend != 3 and named & {"self_illum_map", "noise_map_a"}:
+        return "material"
+    return None
+
+
+_USES = {}
 
 
 def material_uses(path):
     """bitmap tag index -> set of (class, parameter name) from the map's materials."""
+    if path not in _USES:
+        _USES[path] = _material_uses(path)
+    return _USES[path]
+
+
+def _material_uses(path):
     import h3mat
     materials = h3mat.Materials(path)
     strings = materials.strings
@@ -109,12 +147,16 @@ def material_uses(path):
         names = [text(value) for value in raw.get(template[0], [])] if template else []
         texture_count, textures_at = materials.block(at + 0x10)
         query = struct.unpack_from(">6h", materials.t, at + 0x74)
-        for i in range(texture_count if textures_at is not None else 0):
-            _, handle, bitmap = materials.reference(textures_at + i * 0x18)
+        blend = struct.unpack_from(">i", materials.t, at + 0x68)[0]
+        option_count, options_at = materials.block(o + 0x10)
+        glow = glow_kind(group, blend, struct.unpack_from(f">{option_count}h", materials.t, options_at) if options_at is not None else ())
+        bitmaps = [materials.reference(textures_at + i * 0x18)[2] for i in range(texture_count if textures_at is not None else 0)]
+        named = {name for name, bitmap in zip(names, bitmaps) if bitmap}
+        for i, bitmap in enumerate(bitmaps):
             if not bitmap:
                 continue
             name = names[i] if i < len(names) else f"#{i}"
-            kind = parameter_class(name)
+            kind = (glow_class(glow, blend, name, named) if glow else None) or parameter_class(name)
             if i == query[0]:
                 kind = "blend"
             elif group == "rmtr" and (kind == "base" or i in query[1:]):

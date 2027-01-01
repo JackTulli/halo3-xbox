@@ -147,8 +147,8 @@ class Reader:
 
 
 def template_names(m, place=0x6C):
-    """'rmt2' tag index -> its textures' parameter names (string ids at +0x6c; see h3x_policy.material_uses); place 0x48: those
-    of its numbers."""
+    """'rmt2' tag index -> its textures' parameter names (string ids at +0x6c; see h3x_policy.material_uses), or its
+    real constants' (+0x48)."""
     from collections import Counter
     import h3mat
     materials = h3mat.Materials(m.path)
@@ -356,8 +356,10 @@ def prepare(m, textures, parts, retail, options, log):
         for c in present:
             base = layers[c]
             placeholder = max(base[0].t.width, base[0].t.height) <= 4 and details[c] is not None
-            # (build 96, --terrain-grain-detail) a base map laid once over the terrain is in the colour texture already
+            # (build 96, --terrain-grain-detail) a base map laid once over the terrain is in the colour texture already;
+            # its detail map is a grain where it repeats often (Isolation's wall has one laid once: its base map is better)
             if details[c] is not None and max(abs(base[1][0]), abs(base[1][1])) <= 1.5 and \
+                    min(abs(details[c][1][0]), abs(details[c][1][1])) >= 8 and \
                     any(fnmatch.fnmatchcase(short.lower(), g.lower()) for g in getattr(options, "terrain_grain_detail", None) or ()):
                 placeholder = True
             grain[c] = (details[c] if placeholder else base) + (placeholder,)
@@ -469,6 +471,15 @@ def hosts(parts, cuts):
     return pool
 
 
+def lists_of(m, entries, textures):
+    """The zone manifests that require every texture of a material (entries: its texture entries, as in the retail map):
+    where the game has it in memory. Its bake has to be loaded there: the host's own lists are another material's."""
+    handles = [m.u32(entries.offset(i) + 12) for i in range(entries.count)]
+    tags = {handle & 0xFFFF for handle in handles if handle != 0xFFFFFFFF}
+    mine = {t.resource for t in textures if t.tag in tags}
+    return tuple(number for number, manifest in enumerate(m.manifests()) if mine <= manifest[2])
+
+
 def short_of_hosts(parts, cuts, options, log):
     """True if there are fewer free bitmap tags than planned materials: then the materials without one are left as
     they are, their maps keep their data, and the textures have to be planned again."""
@@ -555,6 +566,7 @@ def make(m, textures, parts, retail, cuts, options, log):
         # (h3_terrain_layers.py) B's entry as prepare() chose it
         b_layer, b_slot, b_constant = plan["b_layer"], plan["b_slot"], plan["b_constant"]
         entries, constants, at, query = plan["entries"], plan["constants"], plan["at"], plan["query"]
+        options.host_lists[host.resource] = lists_of(m, entries, textures)
         e = entries.offset(b_slot)
         patches.append((e + 12, struct.pack(">I", salts[host.texture.tag] << 16 | host.texture.tag)))
         patches.append((e + 0x10, struct.pack(">H", host.texture.image)))

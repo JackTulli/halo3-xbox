@@ -192,6 +192,8 @@ static void rasterizer_xenon_main_check_live_resolution(D3DDevice *device);
 #define PORT_XBOX_RENDER 1
 extern "C" void xr_game_frame_begin(void);
 extern "C" void xr_game_frame_end(void);
+extern "C" void nx_gpu_gamma(float exponent);   // (nx.h) the video output's table
+extern "C" float k_gamma_setting_scales[];      // (rasterizer_LUT_control.cpp) the brightness setting's five
 
 bool c_rasterizer::begin_frame()
 {
@@ -386,6 +388,13 @@ void c_rasterizer::set_DAC_LUT_curve()
     if (!same)
     {
         g_rasterizer_lut_current = g_rasterizer_lut_desired;
+#ifdef PORT_XBOX_RENDER
+        // The Xbox 360's display turns linear light into its picture with a power of 1 / 1.95, and the player's brightness
+        // setting in it. The renderer and the converter work with 1 / 2.2 throughout: without this step the shadows and the
+        // middle tones were up to a fifth too bright, on every level. (ponytail: a texture stored gamma-encoded comes out
+        // up to 13% dark in its own dark parts, as the 360's textures are nearer a power of 2; the converter could store that)
+        nx_gpu_gamma(2.2f / (k_gamma_setting_scales[PIN(g_rasterizer_lut_desired.m_setting, 0, 4)] * g_rasterizer_lut_desired.m_gamma));
+#endif
         c_render_surface *surface = g_rasterizer_surface_groups[1].get_specialized_surface((c_rasterizer::e_surface)1);
         unsigned int format = surface->description.format & 63;
         if (format == 6)

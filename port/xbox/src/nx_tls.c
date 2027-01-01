@@ -18,7 +18,10 @@ for it, and the log says to set the clock.
 
 #include <xboxkrnl/xboxkrnl.h>
 #include <windows.h>
-#include <lwip/sockets.h>
+#include <winsockx.h>
+#define lwip_select select
+#define lwip_send send
+#define lwip_recv recv
 
 #include <errno.h>
 #include <stdlib.h>
@@ -239,7 +242,7 @@ static void anchors_load(void)
 	if (!__sync_bool_compare_and_swap(&anchors_state, 0, 1))
 	{
 		while (__atomic_load_n(&anchors_state, __ATOMIC_ACQUIRE) != 2)
-			SwitchToThread();
+			nx_spin_wait();
 		return;
 	}
 	list = calloc(TAs_NUM + EXTRA_ANCHOR_LIMIT, sizeof(*list));
@@ -301,7 +304,12 @@ struct live_host_tls
 
 static int would_block(int error)
 {
-	return error == EWOULDBLOCK || error == EAGAIN;
+	return error == WSAEWOULDBLOCK;
+}
+
+static int last_sock_error(void)
+{
+	return WSAGetLastError();
 }
 
 /* waits until the socket can be read (writing 0) or written (writing 1), or the deadline */
@@ -352,7 +360,7 @@ static int run_engine(live_host_tls *tls, int want)
 				br_ssl_engine_sendrec_ack(engine, (size_t)sent);
 				continue;
 			}
-			if (sent < 0 && !would_block(errno))
+			if (sent < 0 && !would_block(last_sock_error()))
 			{
 				br_ssl_engine_close(engine);
 				return LIVE_HOST_FAILED;
@@ -384,7 +392,7 @@ static int run_engine(live_host_tls *tls, int want)
 				br_ssl_engine_fail(engine, BR_ERR_IO);
 				return want == WANT_RECEIVE ? 0 : LIVE_HOST_FAILED;
 			}
-			if (!would_block(errno))
+			if (!would_block(last_sock_error()))
 			{
 				br_ssl_engine_fail(engine, BR_ERR_IO);
 				return LIVE_HOST_FAILED;
@@ -437,7 +445,7 @@ static int session_take(const char *host, br_ssl_session_parameters *session)
 	int found;
 
 	while (__sync_lock_test_and_set(&kept_lock, 1))
-		SwitchToThread();
+		nx_spin_wait();
 	found = kept_session.session_id_len != 0 && !strcmp(kept_host, host);
 	if (found)
 		*session = kept_session;
@@ -450,7 +458,7 @@ static void session_keep(const char *host, const br_ssl_session_parameters *sess
 	if (strlen(host) >= sizeof(kept_host))
 		return;
 	while (__sync_lock_test_and_set(&kept_lock, 1))
-		SwitchToThread();
+		nx_spin_wait();
 	kept_session = *session;
 	strcpy(kept_host, host);
 	__sync_lock_release(&kept_lock);

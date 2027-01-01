@@ -72,6 +72,7 @@ from array import array
 from collections import Counter, defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import h3x_normals  # noqa: E402
 from h3x_map import MapError, MapFile  # noqa: E402
 
 GEOMETRY_TYPE = bytes.fromhex("8aeb8021f60a4164970c709123365545")   # render_geometry_api_resource_definition
@@ -90,6 +91,8 @@ DECLARATION_NAMES = {1: "world", 2: "rigid", 3: "skinned", 4: "lightmap coordina
                      26: "water (a)", 27: "water (b)"}
 # declaration: (retail stride, the 32-bit words of a vertex that stay, the vertex type of the meshes that use it)
 VECTORLESS = {1: (32, (0, 1, 2, 3, 4), 0), 2: (24, (0, 1, 2), 1), 3: (32, (0, 1, 2, 6, 7), 2)}
+# The models' (rigid, skinned) normals go into the positions they keep (h3x_normals.py, build). Not the level's: its light
+# is its lightmap's.
 PRT_STRIDES = {9: 4, 10: 4, 11: 12}
 LIGHT_DECLARATION, LIGHT_STRIDE = 6, 20
 PRT_STREAM = 3                       # s_mesh.vertex_buffer_indices[3]
@@ -364,9 +367,9 @@ def _decide(geometry, shape, classes, light_words):
     if b.kind != "vertex":
         return
     if b.declaration in VECTORLESS:
-        stride, words, vertex_type = VECTORLESS[b.declaration]
         shape.klass = "world" if b.declaration == 1 else "skinned" if b.declaration == 3 else \
             "instances" if geometry.group in LEVEL_GROUPS else "rigid"
+        stride, words, vertex_type = VECTORLESS[b.declaration]
         wanted = (0, vertex_type)
     elif b.declaration in PRT_STRIDES:
         stride, words, shape.klass, wanted = PRT_STRIDES[b.declaration], (), "prt", None
@@ -519,6 +522,9 @@ def build(strip, primary):
         if b.fresh is None and b.offset + b.size > len(primary):
             raise MapError(f"resource {strip.resource} ({strip.geometry.name}): {b.describe()} runs past its part")
         data = bytes(primary[b.offset:b.offset + b.size]) if b.fresh is None else b.fresh
+        if b.kind == "vertex" and h3x_normals.VERTEX_BYTES.get(b.declaration) == b.stride and \
+                strip.geometry.group not in LEVEL_GROUPS:
+            data = h3x_normals.into_positions(data, b.stride)
         if shape.action == "strip":
             data = _take_words(data, b.stride // 4, shape.words)
         if len(data) != shape.size:

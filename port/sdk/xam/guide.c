@@ -3337,8 +3337,12 @@ static void run_effects_now(guide_effects *fx)
                         "This Live server delivers no game invites: share a lobby code instead.";
                     static const char k_unreached[] =
                         "The invite could not be sent: the Live server could not be reached.";
+                    static const char k_refused[] = "The Live server did not take the invite.";
                     copy(pane->notice, sizeof(pane->notice),
-                         result == 1 ? why : result == PORT_LIVE_UNSUPPORTED ? k_unsupported : k_unreached);
+                         result == 1                         ? why
+                         : result == PORT_LIVE_UNSUPPORTED ? k_unsupported
+                         : result == PORT_LIVE_REFUSED     ? k_refused
+                                                           : k_unreached);
                     guide_sound_post(GUIDE_SOUND_ERROR);
                 }
                 changed(fx);

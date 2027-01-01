@@ -8,26 +8,50 @@
 #                the console's own (port/xbox/render).
 # halo3_xbox     the console layer (port/xbox/src: memory, video, GPU push buffer, input, sound, network, crash
 #                screen; after JackTulli/halo-ce-universal port/xbox) and the renderer (port/xbox/render).
-# The XBE is linked by port/xbox/build/link-xbox.sh.
+# The XBE is linked by port/xbox/build/link-xbox-rxdk.py.
 
-if(NOT DEFINED ENV{NXDK_DIR})
-  message(FATAL_ERROR "NXDK_DIR is not set: build inside localhost/halo3-xbox-build (port/xbox/container)")
-endif()
-set(HALO3_NXDK "$ENV{NXDK_DIR}")
 set(HALO3_XBOX "${HALO3_PORT}/xbox")
-message(STATUS "halo3: Xbox build over nxdk at ${HALO3_NXDK}")
-
-# What nxdk's compiler wrapper (bin/nxdk-cc) gives every unit, less -fno-builtin and -nostdlib (the link decides the
-# libraries): its C library (PDCLib), its Win32 subset, its MSVC runtime pieces and the kernel's declarations.
-set(halo3_nxdk_includes
-    "${HALO3_NXDK}/lib"
-    "${HALO3_NXDK}/lib/xboxrt/libc_extensions"
-    "${HALO3_NXDK}/lib/pdclib/platform/xbox/include"
-    "${HALO3_NXDK}/lib/winapi"
-    "${HALO3_NXDK}/lib/xboxrt/vcruntime")
-set(halo3_nxdk_system_includes "${HALO3_NXDK}/lib/pdclib/include")
-set(halo3_nxdk_defines NXDK __STDC__=1)
-set(halo3_nxdk_flags -ffreestanding -U__STDC_NO_THREADS__ -fno-exceptions -Wno-builtin-macro-redefined)
+if(DEFINED ENV{RXDK_LIBS})
+  file(TO_CMAKE_PATH "$ENV{RXDK_LIBS}" HALO3_RXDK_DIR)
+else()
+  set(HALO3_RXDK_DIR "C:/Program Files (x86)/RXDK/xbox")
+endif()
+string(REGEX REPLACE "/+$" "" HALO3_RXDK_DIR "${HALO3_RXDK_DIR}")
+if(NOT EXISTS "${HALO3_RXDK_DIR}/lib/xboxkrnl.lib")
+  message(FATAL_ERROR "RXDK not found at ${HALO3_RXDK_DIR}: set RXDK_LIBS")
+endif()
+message(STATUS "halo3: Xbox build over RXDK at ${HALO3_RXDK_DIR}")
+set(halo3_backend_includes
+    "${HALO3_XBOX}/rxdk/include"
+    "${HALO3_RXDK_DIR}/include")
+set(halo3_backend_system_includes)
+set(halo3_backend_defines _XBOX XBOX _X86_ WIN32_LEAN_AND_MEAN _NTOS_ _MT NDEBUG HALO3_RXDK=1)
+set(halo3_backend_flags
+    -U_DLL
+    -fms-extensions -fms-compatibility -fms-compatibility-version=13.10
+    -fno-exceptions -Wno-builtin-macro-redefined
+    -Wno-microsoft-include -Wno-pragma-pack -Wno-ignored-pragmas
+    -Wno-deprecated-declarations -Wno-writable-strings
+    -Wno-microsoft-cast -Wno-unknown-pragmas -Wno-extra-tokens
+    -Wno-nonportable-include-path -Wno-typedef-redefinition
+    -Wno-comment -Wno-ignored-pragma-intrinsic
+    -Wno-missing-prototype-for-cc -Wno-incompatible-library-redeclaration
+    "SHELL:-include rxdk_compat.h")
+# The kit's headers name one another without regard to capitals. Where file names have them (Linux), clang looks these up in a
+# list that has not (HALO3_XBOX_HEADER_LIST=ON: on Windows too, to try it).
+option(HALO3_XBOX_HEADER_LIST "Find the RXDK's headers through a list without regard to capitals" OFF)
+if(HALO3_XBOX_HEADER_LIST OR NOT CMAKE_HOST_WIN32)
+  file(GLOB_RECURSE halo3_rxdk_headers "${HALO3_RXDK_DIR}/include/*")
+  list(TRANSFORM halo3_rxdk_headers REPLACE "(.+)" "{ 'type': 'file', 'name': '\\1', 'external-contents': '\\1' }")
+  list(JOIN halo3_rxdk_headers ",\n" halo3_rxdk_headers)
+  file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/rxdk-headers.yaml"
+    CONTENT "{ 'version': 0, 'case-sensitive': 'false', 'roots': [\n@halo3_rxdk_headers@\n] }\n" @ONLY)
+  list(APPEND halo3_backend_flags "SHELL:-ivfsoverlay \"${CMAKE_BINARY_DIR}/rxdk-headers.yaml\"")
+endif()
+set(halo3_nxdk_includes ${halo3_backend_includes})
+set(halo3_nxdk_system_includes ${halo3_backend_system_includes})
+set(halo3_nxdk_defines ${halo3_backend_defines})
+set(halo3_nxdk_flags ${halo3_backend_flags})
 
 # The Win32 calls that take a path (the game names the 360's drives: game:\, cache:, ...), the reads and writes
 # (completion ports and the map header hooks), and getenv (nxdk's C library has no environment) reach the console
@@ -43,7 +67,8 @@ set(halo3_xbox_renames
     SetFileInformationByHandle=port_xbox_SetFileInformationByHandle FlushFileBuffers=port_xbox_FlushFileBuffers
     getenv=port_xbox_getenv)
 # HALO3_VMX_INLINE: the vector helpers inline (port/sdk/include/vectorintrinsics.h), for the game and the SDK code
-target_compile_definitions(halo3_game PRIVATE ${halo3_xbox_renames} HALO3_VMX_INLINE=1)
+# XboxKrnlVersion=port_halo3_krnl_version prevents colliding with xboxkrnl.lib's real _XboxKrnlVersion import.
+target_compile_definitions(halo3_game PRIVATE ${halo3_xbox_renames} HALO3_VMX_INLINE=1 XboxKrnlVersion=port_halo3_krnl_version)
 # (h3_fps.py) The game with the compiler's own memcpy, memset, memcmp, strlen and sqrt: the shared flags'
 # -fno-builtin (for the PC port's matching) made every small copy, clear and compare a call, and a call costs the
 # console's emulated processor more than the copy. The same results (sqrt is correctly rounded either way). The
@@ -55,7 +80,7 @@ target_compile_definitions(halo3_game PRIVATE ${halo3_xbox_renames} HALO3_VMX_IN
 # are one 52-byte matrix) or four integer moves for each 16 bytes. The game only runs on threads, whose SSE registers
 # the kernel keeps; the console layer (port/xbox/src), part of which runs in interrupts, does without this.
 # -ffunction-sections: a function a section, so that the link leaves out those nothing calls (/opt:ref) and puts the
-# ones a frame runs side by side (/order, port/xbox/build/function-order.txt).
+# ones a frame runs side by side (tools/order_sections.py, port/xbox/build/function-order.txt).
 target_compile_options(halo3_game PRIVATE "SHELL:-Xclang -target-feature -Xclang -slow-unaligned-mem-16"
   -ffunction-sections)
 target_compile_options(halo3_game PRIVATE -fbuiltin
@@ -79,7 +104,8 @@ target_compile_options(halo3_game PRIVATE -fbuiltin
     -fno-builtin-sincos -fno-builtin-sincosf -fno-builtin-sincosl)
 
 # --- halo3_runtime: the shared runtime files the console keeps ------------------------------------------------------
-# Left out: the in-game Guide and its invites and lobby codes (guide*.c, invite.c, keyboard_ui), Bink video, voice chat
+# Left out: the in-game Guide (guide*.c, keyboard_ui; its game invites, invite.c, stay: port/xbox/src/nx_liveui.c shows
+# them), Bink video, voice chat
 # (xhv), keyboard and mouse devices (their binding table, kbm_bindings.c, stays: the settings reader normalises the
 # binding settings on every machine and uses the table's text), the XMA decoder and Waves effects (the converter turns
 # sound into Xbox ADPCM), DLC packages (stfs), the PC's high-resolution text, the clipboard. xex_crypt.c stays:
@@ -87,7 +113,7 @@ target_compile_options(halo3_game PRIVATE -fbuiltin
 # the client of the Live server (live.c) stay: their host side is the console layer's (port/xbox/src/nx_lan.c,
 # nx_live.c, nx_tls.c), and both are upstream's own, so the console speaks to the PC port's builds and servers.
 set(halo3_xbox_dropped_runtime
-    online/invite.c xam/guide.c xam/guide_ingame.c xam/clipboard.c
+    xam/guide.c xam/guide_ingame.c xam/clipboard.c
     bink/bink_codec.c bink/bink_file.c bink/bink_xmp.c xhv/xhv_codec.c xhv/xhv_voice.c
     input/keyboard_mouse.c
     kernel/stfs.c runtime/hd_font.c)
@@ -117,17 +143,14 @@ message(STATUS "halo3: Xbox runtime: ${halo3_runtime_count} files")
 # into, with resources backed by real allocations; its calls into the PC's Vulkan frontend (port_vk_*) are the
 # console's no-ops (port/xbox/src/vk_null.c) and our renderer draws from the seams (port/xbox/RENDERER.md). The
 # XAudio engine stays too (a software mixer; its host output is port/sdk/audio/audio_xbox.c).
-# D3DX's image file calls stay as well (d3dx_image.cpp and its JPEG and PNG coders): the lobbies decode each map's
-# preview picture (maps/images/*.blf) with D3DXLoadSurfaceFromFileInMemory, and without it Custom Games stopped at
-# "not implemented" as soon as a map with a picture was on the disc.
-# Left out: the PC renderer, Bink, voice chat, the Guide and
-# keyboard screens.
+# Left out: the PC renderer, Bink, voice chat, the Guide and keyboard screens, and D3DX's JPEG and PNG coders (60 KB:
+# the menus' map pictures are converted before, tools/h3x_pictures.py; src/xbox_zero.c refuses the calls).
 file(GLOB halo3_sdk_sources CONFIGURE_DEPENDS "${HALO3_PORT}/sdk/*/*.cpp")
 list(FILTER halo3_sdk_sources EXCLUDE REGEX
-     "/sdk/(d3d/(vulkan|gpu|xenos|d3d12)[^/]*|bink/[^/]*|xhv/[^/]*|online/(guide_ui|keyboard_ui))\\.cpp$")
+     "/sdk/(d3d/(vulkan|gpu|xenos|d3d12|d3dx_(decode|encode|image))[^/]*|bink/[^/]*|xhv/[^/]*|online/(guide_ui|keyboard_ui))\\.cpp$")
 add_library(halo3_sdk OBJECT ${halo3_sdk_sources})
-target_compile_definitions(halo3_sdk PRIVATE ${halo3_defines} PORT_XBOX=1 HALO3_VMX_INLINE=1 ${halo3_xbox_renames})
-target_compile_options(halo3_sdk PRIVATE ${halo3_flags} "SHELL:-include ${HALO3_PORT}/sdk/runtime/port_abi.h")
+target_compile_definitions(halo3_sdk PRIVATE ${halo3_defines} PORT_XBOX=1 HALO3_VMX_INLINE=1 ${halo3_xbox_renames} _In_=)
+target_compile_options(halo3_sdk PRIVATE ${halo3_flags} -include "${HALO3_PORT}/sdk/runtime/port_abi.h")
 target_include_directories(halo3_sdk PRIVATE ${halo3_includes})
 target_include_directories(halo3_sdk SYSTEM PRIVATE ${halo3_system_includes})
 list(LENGTH halo3_sdk_sources halo3_sdk_count)
@@ -135,48 +158,43 @@ message(STATUS "halo3: Xbox SDK implementations: ${halo3_sdk_count} files")
 
 # (h3_v9.py) the data converters (port/data) as the console's: v0.9.0's tag conversion makes no big-endian snapshot
 # there (port/data/cache_swap.cpp, #if defined(PORT_XBOX))
-target_compile_definitions(halo3_data PRIVATE PORT_XBOX=1)
+target_compile_definitions(halo3_data PRIVATE PORT_XBOX=1 ${halo3_backend_defines})
+target_compile_options(halo3_data PRIVATE ${halo3_backend_flags})
+target_include_directories(halo3_data PRIVATE ${halo3_backend_includes})
 
 # --- halo3_xbox: the console layer ----------------------------------------------------------------------------------
-# port/xbox/src: plain C over nxdk's headers (nx.h is its interface: memory, files, threads, the GPU push buffer,
-# video modes, controllers, sound, network, the crash screen, the CRT's printf), after halo-ce-universal's port/xbox.
-# d3d8_nv2a.c is that port's Direct3D 8 device, kept as the renderer's reference until port/xbox/render takes over.
+# port/xbox/src: plain C over RXDK's headers (nx.h is its interface: memory, files, threads, the GPU push buffer,
+# video modes, controllers, sound, network, the crash screen).
 file(GLOB halo3_xbox_sources CONFIGURE_DEPENDS "${HALO3_XBOX}/src/*.c")
-list(FILTER halo3_xbox_sources EXCLUDE REGEX "/d3d8_nv2a\\.c$")
+file(GLOB halo3_xbox_rxdk_sources CONFIGURE_DEPENDS "${HALO3_XBOX}/rxdk/*.cpp")
+list(FILTER halo3_xbox_rxdk_sources EXCLUDE REGEX "/rx_smoke_main\\.cpp$")
+set_source_files_properties(${halo3_xbox_rxdk_sources} PROPERTIES COMPILE_OPTIONS
+    "-std=c++17;-fno-rtti;-fno-threadsafe-statics;-fno-sized-deallocation;-Wno-dynamic-exception-spec")
+list(APPEND halo3_xbox_sources ${halo3_xbox_rxdk_sources})
 # port/xbox/render: the console's renderer (xr.h; port/xbox/render/README.md), plain C over nx.h as well
 file(GLOB halo3_xbox_render_sources CONFIGURE_DEPENDS "${HALO3_XBOX}/render/*.c")
 add_library(halo3_xbox OBJECT ${halo3_xbox_sources} ${halo3_xbox_render_sources})
 # (h3_fps.py) the renderer's files with the compiler's own memcpy, memset and memcmp (small copies and compares of
 # its state caches inline); not port/xbox/src, whose nx_string.c is the memcpy itself
 set_source_files_properties(${halo3_xbox_render_sources} PROPERTIES COMPILE_OPTIONS "-fbuiltin")
-target_compile_definitions(halo3_xbox PRIVATE ${halo3_nxdk_defines} PORT_XBOX=1
-                           "USBH_USE_EXTERNAL_CONFIG=\"usbh_config_xbox.h\"")
-# The image's lwIP was built with these options (container/Containerfile); several change its structures (the
-# loopback fields and client data of struct netif, the socket table that sizes fd_set), so the files that include
-# its headers are compiled with the same ones.
-file(STRINGS "${HALO3_XBOX}/container/nxdk-patches/lwip-options.txt" halo3_lwip_options_text)
-separate_arguments(halo3_lwip_options UNIX_COMMAND "${halo3_lwip_options_text}")
+target_compile_definitions(halo3_xbox PRIVATE ${halo3_nxdk_defines} PORT_XBOX=1)
 # -mno-implicit-float: no SSE register behind the code's back (structure copies, zeroed locals). Some of this runs
-# from interrupts and deferred calls (controllers, sound, the copy routines nxdk's drivers call), where the
+# from interrupts and deferred calls (controllers, sound, the copy routines), where the
 # kernel has not saved the interrupted thread's floating-point state.
-# (build 94) -ffunction-sections: as for the game's units above (/opt:ref and /order in link-xbox.sh)
-target_compile_options(halo3_xbox PRIVATE ${halo3_nxdk_flags} -fms-extensions -mno-implicit-float -ffunction-sections
-                       ${halo3_lwip_options})
-# Control D of port/xbox/tests: the whole executable with nxdk's hello sample as its first act (nx_crash.c).
+# (build 94) -ffunction-sections: as for the game's units above (/opt:ref in link-xbox-rxdk.py, tools/order_sections.py)
+target_compile_options(halo3_xbox PRIVATE ${halo3_nxdk_flags} -fms-extensions -mno-implicit-float -ffunction-sections)
+# Control D of port/xbox/tests: the whole executable with a hello loop as its first act (nx_crash.c).
 option(HALO3_XBOX_CONTROL "Build the start-up control: the executable prints hello and runs nothing else" OFF)
 if(HALO3_XBOX_CONTROL)
   target_compile_definitions(halo3_xbox PRIVATE NX_CONTROL_HELLO=1)
 endif()
-target_include_directories(halo3_xbox PRIVATE "${HALO3_XBOX}/src" "${HALO3_XBOX}/include" ${halo3_nxdk_includes}
-                           "${HALO3_NXDK}/lib/net/lwip/src/include" "${HALO3_NXDK}/lib/net/nforceif/include"
-                           "${HALO3_NXDK}/lib/usb/libusbohci/inc" "${HALO3_NXDK}/lib/usb/libusbohci_xbox/"
-                           "${HALO3_XBOX}/third_party/bearssl/inc")
-target_include_directories(halo3_xbox SYSTEM PRIVATE ${halo3_nxdk_system_includes})
+target_include_directories(halo3_xbox PRIVATE "${HALO3_XBOX}/rxdk" "${HALO3_XBOX}/src" "${HALO3_XBOX}/include"
+                           ${halo3_nxdk_includes} "${HALO3_XBOX}/third_party/bearssl/inc")
 
 # --- halo3_bearssl: TLS for the console's HTTPS (port/xbox/src/nx_tls.c; port/xbox/third_party/bearssl/README.md) ---
-# For the Pentium III over nxdk's C library: none of BearSSL's x86 extensions or system services (nx_tls.c gives it
+# For the Pentium III over the RXDK's C library: none of BearSSL's x86 extensions or system services (nx_tls.c gives it
 # the clock and the entropy), each function and datum in a section of its own so that the link (/opt:ref) keeps only
-# what nx_tls.c reaches. link-xbox.sh links its objects with the console layer's.
+# what nx_tls.c reaches. link-xbox-rxdk.py links its objects with the console layer's.
 file(GLOB halo3_bearssl_sources CONFIGURE_DEPENDS "${HALO3_XBOX}/third_party/bearssl/src/*.c"
      "${HALO3_XBOX}/third_party/bearssl/src/*/*.c")
 add_library(halo3_bearssl OBJECT ${halo3_bearssl_sources})
@@ -191,5 +209,40 @@ target_compile_options(halo3_bearssl PRIVATE ${halo3_nxdk_flags} -mno-implicit-f
 target_include_directories(halo3_bearssl PRIVATE "${HALO3_XBOX}/third_party/bearssl/inc"
                            "${HALO3_XBOX}/third_party/bearssl/src" ${halo3_nxdk_includes})
 target_include_directories(halo3_bearssl SYSTEM PRIVATE ${halo3_nxdk_system_includes})
+# -fdata-sections lets MSVC link.exe /opt:ref strip dead static/global arrays across all targets.
+target_compile_options(halo3_game PRIVATE -fdata-sections)
+target_compile_options(halo3_sdk PRIVATE -fdata-sections)
+target_compile_options(halo3_runtime PRIVATE -fdata-sections)
+target_compile_options(halo3_data PRIVATE -fdata-sections)
+target_compile_options(halo3_xbox PRIVATE -fdata-sections)
+set_target_properties(halo3_game halo3_sdk halo3_data halo3_xbox halo3_bearssl halo3_runtime
+                      PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
 # (built with the console layer, so the scripts that build "halo3_xbox" build it too)
 target_sources(halo3_xbox PRIVATE $<TARGET_OBJECTS:halo3_bearssl>)
+# The console's processor waits for code from memory 4 clocks in 10 in a full scene (its own counters, 2026-12-30: 16 KB of
+# first cache, 128 KB of second for code and data, 32 pages of addresses). So the code is made small and what runs is put
+# together, by the compiler's profile (tools/profile_raw.py has how it is recorded): how often each way through the code
+# ran in a tour of levels. At the heaviest place of Halo's last run on the console: 19.6 frames a second, 16.4 with -O2 and
+# no profile; and 1.1 MB less code in memory (SMALL_CONSOLE.md, "The code laid out by a recording").
+# -Os: smaller code everywhere; what is called most is still copied into its callers, but not up to the compiler's 3,000
+# instructions. -hot-cold-split: the ways that never ran leave their functions, and with the functions that never ran
+# leave the console's memory (tools/order_sections.py, tools/lent_range.py).
+# HALO3_XBOX_PROFILE: a profile, "generate" for the program that records one, or nothing.
+set(HALO3_XBOX_PROFILE "${CMAKE_CURRENT_LIST_DIR}/halo3.profdata" CACHE STRING "The compiler's profile, or generate")
+# (a static function goes by its file's name, whatever folder the project is in)
+set(halo3_profile_flags -Os "SHELL:-mllvm -static-func-full-module-prefix=false" "SHELL:-mllvm -hot-cold-split=true"
+  "SHELL:-mllvm -hot-callsite-threshold=250")
+if(HALO3_XBOX_PROFILE STREQUAL "generate")
+  list(APPEND halo3_profile_flags -fprofile-generate "SHELL:-mllvm -disable-vp=true")
+  target_compile_definitions(halo3_xbox PRIVATE HALO3_PROFILE_GENERATE=1)
+elseif(HALO3_XBOX_PROFILE)
+  # (a new recording compiles everything again)
+  file(SHA1 "${HALO3_XBOX_PROFILE}" halo3_profile_sum)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${HALO3_XBOX_PROFILE}")
+  # (code changed since the recording is compiled without: no warning for each function)
+  list(APPEND halo3_profile_flags "-fprofile-use=${HALO3_XBOX_PROFILE}" -DHALO3_PROFILE_SUM=${halo3_profile_sum}
+    -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-backend-plugin)
+endif()
+foreach(target halo3_game halo3_runtime halo3_xbox)
+  target_compile_options(${target} PRIVATE ${halo3_profile_flags})
+endforeach()

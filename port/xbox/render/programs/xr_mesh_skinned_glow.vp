@@ -1,0 +1,97 @@
+!!VP1.1
+# XR_MESH_SKINNED_GLOW.VP
+#
+# xr_mesh_glow.vp for a mesh of many nodes: the position and the normal are blended from its four nodes as in
+# xr_mesh_skinned_shaded.vp (the nodes must end below c[65] too: 53 at most).
+SLT R1, v[OPOS], c[80].w;
+MAD R0, R1, c[82], v[OPOS];
+MUL R0, R0, c[83];
+ADD R0, R0, c[84];
+MAD R4, v[NRML], c[92].x, c[92].y;
+MOV R5, v[WGHT];
+DP4 R7.x, R5, c[92].z;
+RCP R7.x, R7.x;
+MUL R5, R5, R7.x;
+MAD R10.xy, v[TEX2].zwww, c[66].x, c[66].y;
+MAX R6.xy, R10, -R10;
+ADD R10.z, c[66].z, -R6.x;
+ADD R10.z, R10.z, -R6.y;
+MIN R6.z, R10.z, c[80].w;
+SGE R6.xy, R10, c[80].w;
+MAD R6.xy, R6, c[66].x, c[66].y;
+MAD R10.xy, R6, R6.z, R10;
+ARL A0.x, R4.x;
+DP4 R6.x, R0, c[A0.x - 64];
+DP4 R6.y, R0, c[A0.x - 63];
+DP4 R6.z, R0, c[A0.x - 62];
+MUL R2.xyz, R6, R5.x;
+DP3 R6.x, R10, c[A0.x - 64];
+DP3 R6.y, R10, c[A0.x - 63];
+DP3 R6.z, R10, c[A0.x - 62];
+MUL R11.xyz, R6, R5.x;
+ARL A0.x, R4.y;
+DP4 R6.x, R0, c[A0.x - 64];
+DP4 R6.y, R0, c[A0.x - 63];
+DP4 R6.z, R0, c[A0.x - 62];
+MAD R2.xyz, R6, R5.y, R2;
+DP3 R6.x, R10, c[A0.x - 64];
+DP3 R6.y, R10, c[A0.x - 63];
+DP3 R6.z, R10, c[A0.x - 62];
+MAD R11.xyz, R6, R5.y, R11;
+ARL A0.x, R4.z;
+DP4 R6.x, R0, c[A0.x - 64];
+DP4 R6.y, R0, c[A0.x - 63];
+DP4 R6.z, R0, c[A0.x - 62];
+MAD R2.xyz, R6, R5.z, R2;
+DP3 R6.x, R10, c[A0.x - 64];
+DP3 R6.y, R10, c[A0.x - 63];
+DP3 R6.z, R10, c[A0.x - 62];
+MAD R11.xyz, R6, R5.z, R11;
+ARL A0.x, R4.w;
+DP4 R6.x, R0, c[A0.x - 64];
+DP4 R6.y, R0, c[A0.x - 63];
+DP4 R6.z, R0, c[A0.x - 62];
+MAD R2.xyz, R6, R5.w, R2;
+DP3 R6.x, R10, c[A0.x - 64];
+DP3 R6.y, R10, c[A0.x - 63];
+DP3 R6.z, R10, c[A0.x - 62];
+MAD R11.xyz, R6, R5.w, R11;
+MOV R2.w, R0.w;
+ADD R10.xyz, c[75], -R2;
+DP4 R3.x, R2, c[76];
+DP4 R3.y, R2, c[77];
+DP4 R3.z, R2, c[78];
+DP4 R3.w, R2, c[79];
+MUL R3.xyz, R3, c[80];
+RCC R1.x, R3.w;
+MAD o[HPOS].xyz, R3, R1.x, c[81];
+MOV o[HPOS].w, R3.w;
+SLT R1, v[TEX0], c[80].w;
+MAD R0, R1, c[85], v[TEX0];
+MUL R2, R0, c[69];
+ADD o[TEX1], R2, c[70];
+MUL R2, R0, c[71];
+ADD o[TEX2], R2, c[72];
+MUL R2, R0, c[73];
+ADD o[TEX3], R2, c[74];
+MUL R0, R0, c[86];
+ADD o[TEX0], R0, c[87];
+# the blended normal, made a unit again
+MOV R5.xyz, R11;
+DP3 R5.w, R5, R5;
+RSQ R5.w, R5.w;
+MUL R5.xyz, R5, R5.w;
+# the cosine to the eye, either side of the surface, to the edge's power
+DP3 R10.w, R10, R10;
+RSQ R10.w, R10.w;
+MUL R10.xyz, R10, R10.w;
+DP3 R7.x, R5, R10;
+MAX R7.x, R7.x, -R7.x;
+MOV R8.xz, c[66].z;
+MAX R8.y, R7.x, c[66].w;
+MOV R8.w, c[75].w;
+LIT R8, R8;
+MUL R6.xyz, R8.z, c[67];
+ADD o[COL0].xyz, R6, c[68];
+MOV o[COL0].w, c[68].w;
+END

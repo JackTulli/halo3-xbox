@@ -493,6 +493,7 @@ bool game_time_update(float world_seconds_elapsed, float *game_seconds_elapsed_o
     // The original Xbox: what the pace log reports (time the limit dropped, in ticks)
     bool limited = false;
     float game_ticks_dropped = 0.0f;
+    long ticks_owed_limit = 0;
 
     game_time_update_pause_state();
     if (game_is_cooperative())
@@ -532,7 +533,18 @@ bool game_time_update(float world_seconds_elapsed, float *game_seconds_elapsed_o
                 game_ticks_limit = game_ticks_limit <= film_ticks ? game_ticks_limit : film_ticks;
         }
         else
+        {
             game_ticks_limit = globals->ticks_per_second * 5;
+            // The original Xbox: a cutscene keeps to its sound, and the game lets it run all the ticks it owes in one pass, up
+            // to five seconds of them. Here that was a still picture for a second or more after every hitch, and what those
+            // ticks took was owed again. So a pass runs what fits in a quarter of a second and still owes the rest (below)
+            if (unrestricted_time)
+            {
+                ticks_owed_limit = game_ticks_limit;
+                const long maximum_ticks = xbox_pace_cutscene_ticks();
+                game_ticks_limit = game_ticks_limit <= maximum_ticks ? game_ticks_limit : maximum_ticks;
+            }
+        }
 
         if (!match_remote_time && !unrestricted_time)
         {
@@ -549,27 +561,6 @@ bool game_time_update(float world_seconds_elapsed, float *game_seconds_elapsed_o
 
         game_seconds_elapsed = world_seconds_elapsed * globals->rate_scale;
         game_ticks = game_seconds_elapsed * (float)globals->ticks_per_second + globals->leftover_ticks;
-        // (port/xbox, build 102) in a cutscene Halo runs every tick that real time asks for, as many as five seconds of
-        // them, before the next picture, to keep it with its sound. Where a tick costs nearly a tick's time that never
-        // ends: 150 ticks a picture, one picture in five seconds. The console's limit for those too (nx_pace.c); the ticks
-        // it holds back are owed, sixty at most, and run as soon as there is time for them
-        static float port_xbox_ticks_owed = 0.0f;
-        const long cutscene_ticks = unrestricted_time && !match_remote_time ? xbox_pace_cutscene_ticks() : 0;
-        if (cutscene_ticks > 0)
-        {
-            game_ticks += port_xbox_ticks_owed;
-            port_xbox_ticks_owed = 0.0f;
-            if (game_ticks_limit > cutscene_ticks)
-                game_ticks_limit = cutscene_ticks;
-            if (game_ticks > (float)game_ticks_limit + 1.0f)
-            {
-                port_xbox_ticks_owed = game_ticks - (float)game_ticks_limit;
-                if (port_xbox_ticks_owed > 60.0f)
-                    port_xbox_ticks_owed = 60.0f;
-            }
-        }
-        else
-            port_xbox_ticks_owed = 0.0f;
         game_ticks_target = (long)game_ticks;
         if (match_remote_time)
         {
@@ -603,6 +594,12 @@ bool game_time_update(float world_seconds_elapsed, float *game_seconds_elapsed_o
             // The original Xbox: the pace log
             limited = true;
             game_ticks_dropped = game_ticks - (float)game_ticks_limit;
+            if (ticks_owed_limit)
+            {
+                game_ticks_leftover = game_ticks_dropped < (float)ticks_owed_limit ? game_ticks_dropped : (float)ticks_owed_limit;
+                game_ticks_dropped -= game_ticks_leftover;
+                limited = game_ticks_dropped > 0.0f;
+            }
         }
         else
             game_ticks_elapsed = game_ticks_target;

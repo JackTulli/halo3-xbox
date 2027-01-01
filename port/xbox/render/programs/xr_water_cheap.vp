@@ -38,34 +38,4 @@ MUL R1.y, R1.x, R1.x;
 MUL R1.y, R1.y, R1.x;
 MOV o[COL0].xyz, v[COL0].w;
 MAD o[COL0].w, R1.y, c[85].z, c[85].w;
-#
-# (build 108) The air between the water and the eye: xr_mesh.vp's fog, line for line (c[59] to c[64]).
-ADD R4.xyz, v[OPOS], c[59];
-DP3 R4.w, R4, R4;
-RSQ R5.x, R4.w;
-MAD R5.y, R4.w, R5.x, c[59].w;
-MAX R5.y, R5.y, c[80].w;
-MAD R5.z, v[OPOS].z, c[61].x, c[61].y;
-MAX R5.z, R5.z, c[80].w;
-MUL R6.xy, R5.z, c[61].zwzw;
-EXP R7.z, R6.x;
-EXP R8.z, R6.y;
-MUL R7.z, R7.z, c[62].x;
-MAD R7.z, R8.z, c[62].y, R7.z;
-MUL R7.z, R7.z, R5.y;
-EXP R7.z, R7.z;
-MOV o[FOGC].x, R7.z;
-DP3 R9.x, R4, c[60];
-MUL R9.x, R9.x, R5.x;
-MAD R9.y, R9.x, R9.x, c[60].w;
-MAD R9.z, R9.x, c[62].z, c[62].w;
-RSQ R9.w, R9.z;
-MUL R10.x, R9.w, R9.w;
-MUL R9.z, R10.x, R9.w;
-MUL R10.x, R9.y, c[63].w;
-MAD R10.x, R9.z, c[64].w, R10.x;
-RSQ R10.y, R10.x;
-MUL R11.xyz, R9.y, c[63];
-MAD R11.xyz, R9.z, c[64], R11;
-MUL o[COL1].xyz, R11, R10.y;
 END

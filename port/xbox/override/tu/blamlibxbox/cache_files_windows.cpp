@@ -68,6 +68,7 @@ static void port_xbox_copy_said(const char *what, const char *map, long a, long 
 // only once the scan has made the slot files (port_xbox_cache_layout_done), so a cache cut off in the middle is made
 // again at the next start. No marker and no slot file (a new drive): the marker is written after the scan, nothing said.
 extern "C" int xbox_cache_layout_on(void);                   // xbox_storage.c (h3_campaign.py)
+extern "C" int xbox_maps_in_place(void);                     // xbox_storage.c
 static const char k_port_xbox_layout_marker[] = "cache0:\\h3x_cache_layout.txt";
 static const char k_port_xbox_layout[] = "h3x-cache-layout-1";
 static bool port_xbox_layout_marker_due;
@@ -990,7 +991,10 @@ bool s_cache_files_windows_stream_state::read(c_basic_buffer<void> source, c_bas
 // @address 0x1f33e8 cache_files_windows_initialize
 extern "C" void cache_files_windows_initialize(void)
 {
-    CACHE_FILES_OVERRIDE = !CACHE_FILES_ENABLED || !g_utility_drive_mounted;
+    // (the original Xbox: and from a folder on its hard disk, where a copy saves nothing)
+    CACHE_FILES_OVERRIDE = !CACHE_FILES_ENABLED || !g_utility_drive_mounted || xbox_maps_in_place();
+    if (CACHE_FILES_OVERRIDE)
+        nx_print("halo3-xbox: maps are read where they are, not copied to the cache (HALO3_XBOX_MAPS_IN_PLACE)\n");
     memset(&xenon_game_state_globals, 0, sizeof(xenon_game_state_globals));
     memset(&g_cache_files_windows_pending_load, 0, sizeof(g_cache_files_windows_pending_load));
     xenon_game_state_globals.active_file_index = -1;
@@ -1846,6 +1850,19 @@ extern "C" bool cache_files_windows_update_map_copy()
     return success;
 }
 
+// The original Xbox: one campaign level fits its cache at a time (xbox_storage.c cache_layout), where the Xbox 360 has two
+// slots. While no level runs the loader keeps Arrival copied ahead (loading.cpp loading_get_next_scenario_path, priority
+// 4), also from inside the wait for another level's copy (priority 2): with both on the disc the two took the one slot
+// from each other for ever (seen on the console, 2026-12-23). The level that is waited for goes first: from its request
+// on, nothing is copied ahead over it.
+extern "C" int xbox_cache_layout_on(void);     // xbox_storage.c
+static bool port_xbox_is_level(const char *path, const char *level, const char *file);
+static bool port_xbox_other_level_wanted;
+static bool port_xbox_is_intro(const char *path)
+{
+    return port_xbox_is_level(path, "levels\\solo\\005_intro\\005_intro", "005_intro.map");
+}
+
 // @address 0x81c70 cache_files_windows_request_map_load
 extern "C" long cache_files_windows_request_map_load(const char *path, long level)
 {
@@ -1853,6 +1870,8 @@ extern "C" long cache_files_windows_request_map_load(const char *path, long leve
     long status = cache_files_windows_get_map_status(path);
     c_static_string<256> canonical_path;
     cache_files_windows_get_canonical_map_path(path, &canonical_path);
+    if (level == 2)
+        port_xbox_other_level_wanted = !port_xbox_is_intro(path);
     if (status == 0)
     {
         bool request = false;
@@ -1916,6 +1935,9 @@ extern "C" void cache_files_windows_process_loading_requests(void)
         cache_files_windows_cancel_map_request(intro_path.get_string());
         return;
     }
+
+    if (xbox_cache_layout_on() && port_xbox_other_level_wanted && port_xbox_is_intro(next.path))
+        return;
 
     if (next.has_path)
     {

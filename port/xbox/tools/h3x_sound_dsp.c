@@ -7,10 +7,12 @@
                 overlap tail comes from a flush. (h3s_decode_stream: one stream of a multi-stream sound;
                 h3s_decode_folded: a quad or 5.1 sound's streams folded to stereo.)
    h3s_resample float PCM from one rate to another (windowed sinc, 16 taps a side, cut off below the lower Nyquist).
+   h3s_radio    a line as it sounds over the game's radio.
    h3s_adpcm    16-bit IMA ADPCM in the console's block layout (port/xbox/src/nx_sound.c decodes it): 64 frames a
                 block; a block holds, for each channel in turn, 4 bytes of state (the sample before the block,
                 little-endian int16, then the step index, then 0) and 32 bytes of 4-bit codes, low nibble first.
                 The encoder decodes as it goes, so its state is the decoder's own. */
+#define _USE_MATH_DEFINES /* (M_PI, with Microsoft's headers) */
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -22,7 +24,9 @@
 #include <malloc.h>
 #define h3s_aligned_alloc(alignment, size) _aligned_malloc((size), (alignment))
 #define h3s_aligned_free _aligned_free
+#define EXPORT __declspec(dllexport)
 #else
+#define EXPORT
 #define h3s_aligned_alloc aligned_alloc
 #define h3s_aligned_free free
 #endif
@@ -31,7 +35,7 @@
    (quad: two stereo streams, front and rear; 5.1: three, front, centre and LFE, rear -- their packets interleaved by
    the packets' skip counts), channels: that stream's (1 or 2); out: channels x capacity floats, planar. Returns the
    decoded samples per channel (frames x 512 after the delay, plus the flushed tail), or -1. */
-long h3s_decode_stream(const unsigned char *data, const unsigned *sizes, unsigned chunk_count, unsigned rate,
+EXPORT long h3s_decode_stream(const unsigned char *data, const unsigned *sizes, unsigned chunk_count, unsigned rate,
 	unsigned channels, unsigned stream, float *out, unsigned long capacity)
 {
 	static float samples[2 * XMA_SAMPLES_PER_FRAME];
@@ -83,7 +87,7 @@ full:
 }
 
 /* a mono or stereo sound: its only stream */
-long h3s_decode(const unsigned char *data, const unsigned *sizes, unsigned chunk_count, unsigned rate, unsigned channels,
+EXPORT long h3s_decode(const unsigned char *data, const unsigned *sizes, unsigned chunk_count, unsigned rate, unsigned channels,
 	float *out, unsigned long capacity)
 {
 	return h3s_decode_stream(data, sizes, chunk_count, rate, channels, 0, out, capacity);
@@ -93,7 +97,7 @@ long h3s_decode(const unsigned char *data, const unsigned *sizes, unsigned chunk
    console's stereo output folds its six channels (xaudio_engine.cpp: the centre and the rear at -3 dB into each side,
    the LFE left out); scaled down only where the sum would clip. out: 2 x capacity floats, planar. Returns the samples
    per channel (the longest stream's), or -1 when the front stream does not decode. */
-long h3s_decode_folded(const unsigned char *data, const unsigned *sizes, unsigned chunk_count, unsigned rate,
+EXPORT long h3s_decode_folded(const unsigned char *data, const unsigned *sizes, unsigned chunk_count, unsigned rate,
 	unsigned streams, float *out, unsigned long capacity)
 {
 	float *part = (float *)malloc(2 * capacity * sizeof(float)), peak = 0.0f;
@@ -142,7 +146,7 @@ long h3s_decode_folded(const unsigned char *data, const unsigned *sizes, unsigne
 }
 
 /* frames XMA frames hold in one chunk's data (stream 0): its sample count is this x 512 */
-long h3s_frame_count(const unsigned char *data, unsigned bytes)
+EXPORT long h3s_frame_count(const unsigned char *data, unsigned bytes)
 {
 	xma_cursor cursor;
 	long frames = 0;
@@ -162,7 +166,53 @@ static double sinc(double x)
    taps for 1024 fractional positions are worked out once a call. */
 #define TAPS 16
 #define PHASES 1024
-long h3s_resample(const float *in, long count, double rate_in, double rate_out, float *out, long capacity)
+/* what a sound has over a frequency: the loudest 50 ms of that against the loudest 50 ms of the whole, as a ratio of
+their energies (an eighth order Butterworth high pass; windows every 25 ms) */
+EXPORT double h3s_treble(const float *in, long count, double rate, double from)
+{
+	static const double q[4] = { 0.50979558, 0.60134489, 0.89997622, 2.5629154 };
+	double b[4], a1[4], a2[4], z1[4] = { 0 }, z2[4] = { 0 };
+	double w = 2.0 * M_PI * from / rate, all = 0.0, high = 0.0, all_before = 0.0, high_before = 0.0, all_most = 0.0, high_most = 0.0;
+	long n, hop = (long)(rate * 0.025);
+	int k;
+
+	if (from >= rate / 2.0 || hop < 1)
+		return 0.0;
+	for (k = 0; k < 4; k++)
+	{
+		double alpha = sin(w) / (2.0 * q[k]), a0 = 1.0 + alpha;
+
+		b[k] = (1.0 + cos(w)) / 2.0 / a0;
+		a1[k] = -2.0 * cos(w) / a0;
+		a2[k] = (1.0 - alpha) / a0;
+	}
+	for (n = 0; n < count; n++)
+	{
+		double x = in[n];
+
+		all += x * x;
+		for (k = 0; k < 4; k++)
+		{
+			double y = b[k] * x + z1[k];
+
+			z1[k] = -2.0 * b[k] * x - a1[k] * y + z2[k];
+			z2[k] = b[k] * x - a2[k] * y;
+			x = y;
+		}
+		high += x * x;
+		if ((n + 1) % hop == 0 || n + 1 == count)
+		{
+			all_most = all + all_before > all_most ? all + all_before : all_most;
+			high_most = high + high_before > high_most ? high + high_before : high_most;
+			all_before = all;
+			high_before = high;
+			all = high = 0.0;
+		}
+	}
+	return all_most > 0.0 ? high_most / all_most : 0.0;
+}
+
+EXPORT long h3s_resample(const float *in, long count, double rate_in, double rate_out, float *out, long capacity)
 {
 	static float table[PHASES + 1][2 * TAPS];
 	double ratio = rate_out / rate_in, cutoff = ratio < 1.0 ? ratio * 0.95 : 0.95;
@@ -205,6 +255,72 @@ long h3s_resample(const float *in, long count, double rate_in, double rate_out, 
 	return produced;
 }
 
+/* A line as it sounds over the radio, in place, at 48 kHz: the game's radio effect (sound_xaudio_xenon.cpp,
+c_xaudio_reverb_voice_effect with the settings its environment voice is made with), sample by sample: brought to an even
+level (a 5 ms average) for a curve that bends its peaks, the line's own level given back, 1.6 times; then its equalizer
+(radio_qn, sdk/audio/waves_bypass.c: low cut 1037 Hz, a bell of 3 dB at 2327 Hz, high cut 5301 Hz). */
+EXPORT void h3s_radio(float *samples, long count)
+{
+	static const double band[3][3] = { { 4, 1037.0, 0.0 }, { 0, 2327.0, 2.7 }, { 3, 5301.0, 0.0 } };
+	const double x = -0.33, y = 0.54, z = 0.54, knee = 0.88, most = 1.26, level = 0.57;
+	const double below = x * x * x * x - (x * x * x * 3 + x * z * 8) - x * z * z * 8 - x * x * x * z * 3 +
+		((z * 2 + 11) * z + 2) * x * x + z * z * 6;
+	const double c4 = (y * 3 + (y * z * 3 + (x * 4 - z * 3 - 3) - x * y * 4)) / below * -0.5;
+	const double c3 = (x * x * 3 + (y * z * 2 + (y * z * z * 2 - z * z * 2) - z * 2 - x * x * y * 3) + y * 2 - 2) / below;
+	const double c2 = (x * 9 + (y * z * 8 + (x * z * 9 + ((y * 8 - 8) * z * z - x * y * z * 9) - z * 8) - x * y * 9) - 8 +
+		y * 8) / below * x * -0.5;
+	const double c1 = ((z * 2 + 2) * x * x * y * z + ((y * 2 + x * x * y) * x * x + (x * x * z * 9 - x * z * z * 8) -
+		x * x * x * y * 3) - x * x * x * y * z * 3 - x * z * 8 + z * z * 6) / below;
+	double before[256] = { 0 }, after[256] = { 0 }, sum_before = 0.0, sum_after = 0.0;
+	long n;
+	int k;
+
+	for (n = 0; n < count; n++)
+	{
+		const int at = (int)(n & 255);
+		double sample = samples[n], size, bent, average, now;
+
+		sum_before += fabs(sample) - before[at];
+		before[at] = fabs(sample);
+		average = sum_before / 256.0;
+		size = fabs(level / (average + 0.0001) * sample);
+		bent = ((c4 * size + c3) * size + c2) * size * size + c1 * size;
+		bent = bent > most ? most : bent;
+		sample *= size > 0.0 ? (knee + 1.0) * bent / size : 0.0;
+		sum_after += fabs(sample) - after[at];
+		after[at] = fabs(sample);
+		now = sum_after / 256.0;
+		samples[n] = (float)(now > 1e-9 ? sample * average / now * 1.6 : 0.0);
+	}
+	for (k = 0; k < 3; k++)
+	{
+		const double w = 2.0 * M_PI * band[k][1] / 48000.0, s = sin(w), c = cos(w);
+		double b0, b1, b2, a0, a1 = -2.0 * c, a2, x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0;
+
+		if (band[k][0] == 0.0)
+		{
+			const double a = pow(10.0, 3.0 / 40.0), alpha = s / (2.0 * band[k][2]);
+
+			b0 = 1.0 + alpha * a, b1 = a1, b2 = 1.0 - alpha * a, a0 = 1.0 + alpha / a, a2 = 1.0 - alpha / a;
+		}
+		else
+		{
+			const double alpha = s * sqrt(0.5);
+
+			b0 = b2 = band[k][0] == 3.0 ? (1.0 - c) * 0.5 : (1.0 + c) * 0.5;
+			b1 = band[k][0] == 3.0 ? 2.0 * b0 : -2.0 * b0;
+			a0 = 1.0 + alpha, a2 = 1.0 - alpha;
+		}
+		for (n = 0; n < count; n++)
+		{
+			const double in = samples[n], out = (b0 * in + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2) / a0;
+
+			x2 = x1, x1 = in, y2 = y1, y1 = out;
+			samples[n] = (float)out;
+		}
+	}
+}
+
 static const int step_table[89] = {
 	7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107,
 	118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
@@ -239,7 +355,7 @@ static int adpcm_step(int *predictor, int *index, int code)
 
 /* in: planar floats (channels x stride), frames of them; out: (frames + 63) / 64 blocks of 36 bytes a channel.
    Returns the bytes written. Each code is the one of the 16 whose decoded sample is nearest the input. */
-long h3s_adpcm(const float *in, long stride, unsigned channels, long frames, unsigned char *out)
+EXPORT long h3s_adpcm(const float *in, long stride, unsigned channels, long frames, unsigned char *out)
 {
 	int predictor[2] = { 0, 0 }, index[2] = { 0, 0 };
 	long block, written = 0, blocks = (frames + 63) / 64;
@@ -289,7 +405,7 @@ long h3s_adpcm(const float *in, long stride, unsigned channels, long frames, uns
 }
 
 /* the console's decoder, for the tool's own check: blocks back to planar floats */
-long h3s_adpcm_decode(const unsigned char *in, unsigned channels, long frames, float *out, long stride)
+EXPORT long h3s_adpcm_decode(const unsigned char *in, unsigned channels, long frames, float *out, long stride)
 {
 	long block, blocks = (frames + 63) / 64, read = 0;
 	unsigned c;
